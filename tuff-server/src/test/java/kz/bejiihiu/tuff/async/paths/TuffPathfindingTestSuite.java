@@ -16,7 +16,7 @@ import org.junit.platform.suite.api.SuiteDisplayName;
 @Suite(failIfNoTests = false)
 @SuiteDisplayName("Tuff pathfinding tests")
 @IncludeTags("AllFeatures")
-@SelectClasses({SectionSnapshotCacheTest.class, PathfindingMetricsTest.class, PathSearchParityTest.class})
+@SelectClasses({SectionSnapshotCacheTest.class, PathfindingMetricsTest.class, PathSearchParityTest.class, PathfindingWiringTest.class})
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffPathfindingTestSuite {
 }
