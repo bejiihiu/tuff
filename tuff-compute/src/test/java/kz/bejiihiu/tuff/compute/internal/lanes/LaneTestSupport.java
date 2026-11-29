@@ -74,7 +74,7 @@ final class LaneTestSupport {
     }
 
     static ConsumerPolicy weighted(final double weight) {
-        return new ConsumerPolicy(true, ConsumerPolicy.ConcurrencyLimit.automatic(), -1, weight,
+        return new ConsumerPolicy(ConsumerPolicy.ConcurrencyLimit.automatic(), -1, weight,
             OverflowPolicy.REJECT, Duration.ZERO);
     }
 
@@ -83,12 +83,12 @@ final class LaneTestSupport {
     }
 
     static ConsumerPolicy bounded(final int permits, final int maxQueued, final OverflowPolicy overflow) {
-        return new ConsumerPolicy(true, ConsumerPolicy.ConcurrencyLimit.absolute(permits), maxQueued, 1.0d,
+        return new ConsumerPolicy(ConsumerPolicy.ConcurrencyLimit.absolute(permits), maxQueued, 1.0d,
             overflow, Duration.ZERO);
     }
 
     static ConsumerPolicy expiring(final int permits, final Duration maxQueueWait) {
-        return new ConsumerPolicy(true, ConsumerPolicy.ConcurrencyLimit.absolute(permits), -1, 1.0d,
+        return new ConsumerPolicy(ConsumerPolicy.ConcurrencyLimit.absolute(permits), -1, 1.0d,
             OverflowPolicy.REJECT, maxQueueWait);
     }
 
@@ -515,7 +515,6 @@ final class LaneTestSupport {
 
         ComputeSettings build() {
             return new ComputeSettings(
-                true,
                 this.workers,
                 this.queue,
                 this.scheduling,

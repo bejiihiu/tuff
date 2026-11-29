@@ -37,7 +37,7 @@ class SamplerRestartScenarioTest {
     void aStoppedSamplerKeepsTheCacheAndARestartMeasuresAgain() {
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16,
-            ScenarioFixtures.settings(false, 1, false, ScenarioFixtures.pressure(false), true),
+            ScenarioFixtures.settings(1, ScenarioFixtures.pressure()),
             ScenarioFixtures.compute(1, -1, 2)
         );
         final Lease first = harness.controller.acquire(LeaseRequest.immediate(PoolId.COMPUTE, harness.deadline()));

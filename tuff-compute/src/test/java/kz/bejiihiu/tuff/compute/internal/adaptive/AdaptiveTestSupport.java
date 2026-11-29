@@ -45,7 +45,6 @@ final class AdaptiveTestSupport {
      * Builds full settings around one adaptive section.
      *
      * @param workers           worker section
-     * @param enabled           whether adaptive concurrency is enabled
      * @param minLimit          adaptive minimum
      * @param maxLimit          adaptive maximum, {@code -1} for the worker ceiling
      * @param minSamples        samples required per window
@@ -56,7 +55,6 @@ final class AdaptiveTestSupport {
      */
     static ComputeSettings settings(
         final ComputeSettings.Workers workers,
-        final boolean enabled,
         final int minLimit,
         final int maxLimit,
         final int minSamples,
@@ -65,14 +63,12 @@ final class AdaptiveTestSupport {
         final double targetUtilization
     ) {
         return new ComputeSettings(
-            true,
             workers,
             ComputeSettings.QueueSettings.defaults(),
             ComputeSettings.Scheduling.defaults(),
             ComputeSettings.Consumers.defaults(),
             ComputeSettings.Metrics.defaults(),
             new ComputeSettings.Adaptive(
-                enabled,
                 minLimit,
                 maxLimit,
                 WINDOW,
@@ -80,6 +76,7 @@ final class AdaptiveTestSupport {
                 increaseStep,
                 decreaseFactor,
                 targetUtilization),
+            ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(30));
     }
 

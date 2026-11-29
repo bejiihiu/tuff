@@ -53,36 +53,6 @@ public record RegionReliefSettings(
     }
 
     /**
-     * Creates the settings of a caller that still passes the removed offloading switch.
-     *
-     * @param enabled              ignored, offloading always runs
-     * @param maxInFlightPerRegion accepted requests one region may have outstanding
-     * @param reservedCores        cores the pool keeps for relief
-     * @param consumerPolicy       policy of the {@code region-relief} consumer
-     * @deprecated relief has no off switch; the inline path is its failure mode, not a mode.
-     */
-    @Deprecated(forRemoval = true)
-    public RegionReliefSettings(
-        final boolean enabled,
-        final int maxInFlightPerRegion,
-        final int reservedCores,
-        final ConsumerPolicy consumerPolicy
-    ) {
-        this(maxInFlightPerRegion, reservedCores, consumerPolicy);
-    }
-
-    /**
-     * Reports whether relief work may be offloaded.
-     *
-     * @return always {@code true}
-     * @deprecated the inline path is a fallback, not a configured mode.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
-    }
-
-    /**
      * Returns the defaults: eight requests per region, one reserved core and the dedicated consumer
      * policy.
      *
@@ -196,45 +166,6 @@ public record RegionReliefSettings(
             if (staleAfter.isZero() || staleAfter.isNegative()) {
                 throw new IllegalArgumentException("staleAfter must be positive, got " + staleAfter);
             }
-        }
-
-        /**
-         * Creates the trigger policy of a caller that still passes the removed switch.
-         *
-         * @param enabled       ignored, the trigger always runs
-         * @param overrun       body duration or start lag that counts as an overrun
-         * @param enterOverruns consecutive overrun bodies that open a window
-         * @param exitCalm      consecutive calm bodies that close an open window
-         * @param cooldown      time a region must stay calm before the next window
-         * @param maxWindows    windows one region may open inside one rate window
-         * @param rateWindow    length of the sliding rate window
-         * @param staleAfter    silence after which a region's state is forgotten
-         * @deprecated the trigger has no off switch; a region without work units simply has nothing to
-         *     open a window for.
-         */
-        @Deprecated(forRemoval = true)
-        public Trigger(
-            final boolean enabled,
-            final Duration overrun,
-            final int enterOverruns,
-            final int exitCalm,
-            final Duration cooldown,
-            final int maxWindows,
-            final Duration rateWindow,
-            final Duration staleAfter
-        ) {
-            this(overrun, enterOverruns, exitCalm, cooldown, maxWindows, rateWindow, staleAfter);
-        }
-
-        /**
-         * Reports whether overrun bodies may open a relief window.
-         *
-         * @return always {@code true}
-         * @deprecated the trigger has no off switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean enabled() {
-            return true;
         }
 
         /**

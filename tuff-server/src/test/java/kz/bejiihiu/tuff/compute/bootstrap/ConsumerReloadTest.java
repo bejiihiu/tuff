@@ -24,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ConsumerReloadTest {
 
     private static final ConsumerPolicy BASE = new ConsumerPolicy(
-        true,
         ConsumerPolicy.ConcurrencyLimit.automatic(),
         -1,
         1.0d,
@@ -33,7 +32,7 @@ class ConsumerReloadTest {
     );
 
     private static ConsumerPolicy weighted(final double weight) {
-        return new ConsumerPolicy(BASE.enabled(), BASE.concurrencyLimit(), BASE.maxQueuedTasks(), weight,
+        return new ConsumerPolicy(BASE.concurrencyLimit(), BASE.maxQueuedTasks(), weight,
             BASE.overflowPolicy(), BASE.maxQueueWait());
     }
 
@@ -146,13 +145,13 @@ class ConsumerReloadTest {
     ) {
         final ComputeSettings defaults = ComputeSettings.defaults();
         return new ComputeSettings(
-            true,
             new ComputeSettings.Workers(2, 1, 2, Duration.ofSeconds(5L), "Tuff Compute Reload Test"),
             new ComputeSettings.QueueSettings(64, overflow),
             defaults.scheduling(),
             new ComputeSettings.Consumers(defaultPolicy, overrides, true),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             Duration.ofSeconds(1L)
         );
     }

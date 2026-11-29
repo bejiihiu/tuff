@@ -112,13 +112,13 @@ class LimitedConsumerSchedulerTest {
     private static ComputeSettings settings(final Map<String, ConsumerPolicy> overrides) {
         final ComputeSettings defaults = ComputeSettings.defaults();
         return new ComputeSettings(
-            true,
             new ComputeSettings.Workers(2, 1, 2, Duration.ofSeconds(5L), "Tuff Compute Limit Test"),
             new ComputeSettings.QueueSettings(1024, defaults.queue().overflowPolicy()),
             defaults.scheduling(),
             new ComputeSettings.Consumers(ConsumerPolicy.defaults(), overrides, true),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             Duration.ofSeconds(1L)
         );
     }

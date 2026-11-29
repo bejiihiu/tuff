@@ -56,7 +56,7 @@ class KairosGateTest {
     }
 
     @Test
-    void theRetiredFlagCannotHoldKairosBack() throws IOException {
+    void aRetiredKairosFlagIsNotAProblem() throws IOException {
         final Path file = this.directory.resolve("tuff.yml");
 
         Files.writeString(file, """
@@ -69,8 +69,6 @@ class KairosGateTest {
             """, StandardCharsets.UTF_8);
         final ThreadsConfig.ThreadsLoadResult selected = new ThreadsConfig(file).load();
         assertTrue(selected.problems().isEmpty(), () -> "a retired key is not a problem: " + selected.problems());
-        assertTrue(selected.settings().regionExecution().kairosUnstable(),
-            "the removed switch cannot report an off state");
         assertEquals(2, KairosGate.kernel().catchUpCapTicks(),
             "the Kairos block is read whether or not the old flag is present");
     }

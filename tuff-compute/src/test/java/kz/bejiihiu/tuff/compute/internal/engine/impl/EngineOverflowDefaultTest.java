@@ -185,7 +185,6 @@ class EngineOverflowDefaultTest {
 
     private static ConsumerPolicy dropOldestPolicy() {
         return new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             -1,
             1.0d,

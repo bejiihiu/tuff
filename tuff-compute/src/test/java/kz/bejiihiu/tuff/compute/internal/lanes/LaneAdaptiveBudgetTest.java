@@ -154,7 +154,6 @@ class LaneAdaptiveBudgetTest {
     void adaptiveShrinksAnIdlePlatformPoolDespiteVirtualBacklog() throws Exception {
         final LaneTestSupport.FakeClock clock = new LaneTestSupport.FakeClock();
         final ComputeSettings.Adaptive adaptive = new ComputeSettings.Adaptive(
-            true,
             1,
             -1,
             Duration.ofSeconds(1L),

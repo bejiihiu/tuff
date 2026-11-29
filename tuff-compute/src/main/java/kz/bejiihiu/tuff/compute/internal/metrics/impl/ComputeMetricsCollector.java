@@ -279,11 +279,6 @@ public final class ComputeMetricsCollector implements MetricsCollector {
     }
 
     @Override
-    public boolean enabled() {
-        return true;
-    }
-
-    @Override
     public void onSubmitted(final QueueEntry entry) {
         final GlobalCounters current = this.counters;
         if (current != null) {

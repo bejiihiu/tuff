@@ -454,13 +454,13 @@ class ComputeReportTest {
     private static AsyncComputeScheduler startScheduler() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         final ComputeSettings settings = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(2, 1, 2, Duration.ofSeconds(5L), "Tuff Compute Test"),
             new ComputeSettings.QueueSettings(QUEUE_CAPACITY, OverflowPolicy.REJECT),
             defaults.scheduling(),
             defaults.consumers(),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             Duration.ofSeconds(1L)
         );
         final AsyncComputeScheduler scheduler = ComputeSchedulers.create(settings, ComputeClock.system(), 2);

@@ -195,7 +195,7 @@ class BudgetPlannerTest {
     @Test
     void reserveIsNeverBelowOne() {
         final ThreadManagementSettings.Resources noReserve =
-            new ThreadManagementSettings.Resources(true, 0, -1);
+            new ThreadManagementSettings.Resources(0, -1);
         final BudgetPlanner planner = new BudgetPlanner(
             new FakeTopology(16), noReserve, BudgetDeductions.none()
         );

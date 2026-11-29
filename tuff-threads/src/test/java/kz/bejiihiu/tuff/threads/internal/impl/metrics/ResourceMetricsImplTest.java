@@ -128,13 +128,11 @@ class ResourceMetricsImplTest {
     }
 
     @Test
-    @SuppressWarnings("removal") // the deprecated accessor is pinned until the server stops calling it
     void theSamplerAlwaysRuns() {
         final MetricsFixtures.FakePools pools = new MetricsFixtures.FakePools(spec(COMPUTE, 1), spec(REGION, 0));
         this.registry.put(COMPUTE, thread(7L, "compute-1", COMPUTE, Thread.State.RUNNABLE));
         final ResourceMetricsImpl metrics = this.metrics(pools, MetricsConfig.defaults());
 
-        assertTrue(metrics.enabled(), "collection is unconditional");
         final ResourceSnapshot snapshot = metrics.snapshot();
         assertEquals(2, snapshot.pools().size(), "registered pools are published");
         assertEquals(1, snapshot.totalThreads());

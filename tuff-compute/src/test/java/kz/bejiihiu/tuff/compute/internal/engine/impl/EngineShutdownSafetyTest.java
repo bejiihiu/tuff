@@ -49,7 +49,6 @@ class EngineShutdownSafetyTest {
         final AtomicBoolean releaseContinuation = new AtomicBoolean();
 
         compute.registerConsumer(ComputeConsumer.of("expiring", new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             -1,
             1.0d,
@@ -112,7 +111,6 @@ class EngineShutdownSafetyTest {
         final AtomicReference<Thread> continuationThread = new AtomicReference<>();
         try {
             compute.registerConsumer(ComputeConsumer.of("dropper", new ConsumerPolicy(
-                true,
                 ConsumerPolicy.defaults().concurrencyLimit(),
                 1,
                 1.0d,

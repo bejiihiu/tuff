@@ -189,7 +189,7 @@ class RegionReliefTest {
     @Test
     void theInFlightCapTurnsTheNextRequestInline() throws Exception {
         final ConsumerPolicy singleSlot = new ConsumerPolicy(
-            true, ConsumerPolicy.ConcurrencyLimit.absolute(1), 8, 1.0d, OverflowPolicy.REJECT, Duration.ZERO
+            ConsumerPolicy.ConcurrencyLimit.absolute(1), 8, 1.0d, OverflowPolicy.REJECT, Duration.ZERO
         );
         this.start(reliefSettings(2), 1, singleSlot);
         final TestOwner owner = new TestOwner();

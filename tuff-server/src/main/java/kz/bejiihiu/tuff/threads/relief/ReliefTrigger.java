@@ -95,19 +95,6 @@ public final class ReliefTrigger implements TickObserver {
     }
 
     /**
-     * Creates a trigger of a caller that still passes the removed relief switch.
-     *
-     * @param settings      trigger policy
-     * @param reliefEnabled ignored; the trigger always runs and an unoffloadable submission is the
-     *                      relief path's own failure handling
-     * @deprecated there is no relief switch to combine with; call {@link #ReliefTrigger(RegionReliefSettings.Trigger)}
-     */
-    @Deprecated(forRemoval = true)
-    public ReliefTrigger(final RegionReliefSettings.Trigger settings, final boolean reliefEnabled) {
-        this(settings);
-    }
-
-    /**
      * Creates a trigger with an explicit clock, used by tests to keep time deterministic.
      *
      * @param settings  trigger policy

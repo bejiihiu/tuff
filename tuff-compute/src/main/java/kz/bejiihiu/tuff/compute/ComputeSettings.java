@@ -74,62 +74,6 @@ public record ComputeSettings(
     }
 
     /**
-     * Creates settings of a caller that still passes the removed {@code enabled} switch.
-     *
-     * @param enabled             ignored, the scheduler always runs
-     * @param workers             worker pool sizing
-     * @param queue               queue sizing
-     * @param scheduling          dispatch strategy
-     * @param consumers           consumer policies
-     * @param metrics             metrics options
-     * @param adaptive            adaptive concurrency options
-     * @param lanes               lane options
-     * @param shutdownGracePeriod shutdown grace period
-     * @deprecated the scheduler has no off switch; call the canonical constructor instead.
-     */
-    @Deprecated(forRemoval = true)
-    public ComputeSettings(
-        final boolean enabled,
-        final Workers workers,
-        final QueueSettings queue,
-        final Scheduling scheduling,
-        final Consumers consumers,
-        final Metrics metrics,
-        final Adaptive adaptive,
-        final Lanes lanes,
-        final Duration shutdownGracePeriod
-    ) {
-        this(workers, queue, scheduling, consumers, metrics, adaptive, lanes, shutdownGracePeriod);
-    }
-
-    /**
-     * Creates settings of a caller that predates the lane model.
-     *
-     * @param enabled             ignored, the scheduler always runs
-     * @param workers             worker pool sizing
-     * @param queue               queue sizing
-     * @param scheduling          dispatch strategy
-     * @param consumers           consumer policies
-     * @param metrics             metrics options
-     * @param adaptive            adaptive concurrency options
-     * @param shutdownGracePeriod shutdown grace period
-     * @deprecated lanes are always configured; pass {@link Lanes#defaults()} explicitly.
-     */
-    @Deprecated(forRemoval = true)
-    public ComputeSettings(
-        final boolean enabled,
-        final Workers workers,
-        final QueueSettings queue,
-        final Scheduling scheduling,
-        final Consumers consumers,
-        final Metrics metrics,
-        final Adaptive adaptive,
-        final Duration shutdownGracePeriod
-    ) {
-        this(workers, queue, scheduling, consumers, metrics, adaptive, Lanes.defaults(), shutdownGracePeriod);
-    }
-
-    /**
      * Returns the defaults that match a fresh {@code config/tuff.yml}.
      *
      * @return the default settings
@@ -147,17 +91,6 @@ public record ComputeSettings(
             // server without the key reports a timeout that the operator never configured
             Duration.ofSeconds(5)
         );
-    }
-
-    /**
-     * Reports that the scheduler runs.
-     *
-     * @return always {@code true}
-     * @deprecated the scheduler has no off switch; a stopped engine is a state, not a setting.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
     }
 
     /**
@@ -363,40 +296,6 @@ public record ComputeSettings(
         }
 
         /**
-         * Creates the scheduling options of a caller that still passes the removed switches.
-         *
-         * @param strategy      how the next task is chosen
-         * @param workStealing  ignored, the queue preselects across every consumer
-         * @param priorityAging ignored, aging is unconditional
-         * @param agingInterval how long a task waits before it gains one aging step
-         * @param maxAgingBoost maximum aging levels
-         * @param idleWait      how long an idle worker waits for work
-         * @deprecated the two switches are gone; call the canonical constructor instead.
-         */
-        @Deprecated(forRemoval = true)
-        public Scheduling(
-            final Strategy strategy,
-            final boolean workStealing,
-            final boolean priorityAging,
-            final Duration agingInterval,
-            final int maxAgingBoost,
-            final Duration idleWait
-        ) {
-            this(strategy, agingInterval, maxAgingBoost, idleWait);
-        }
-
-        /**
-         * Reports whether waiting tasks gain effective priority.
-         *
-         * @return always {@code true}
-         * @deprecated aging has no switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean priorityAging() {
-            return true;
-        }
-
-        /**
          * Returns the default scheduling options.
          *
          * @return weighted fair scheduling, one second aging steps and a fifty millisecond idle wait
@@ -530,49 +429,6 @@ public record ComputeSettings(
         }
 
         /**
-         * Creates the metrics options of a caller that still passes the removed switches.
-         *
-         * @param enabled              ignored, counters and gauges are always collected
-         * @param jfrEnabled           whether JFR events are emitted
-         * @param throughputWindow     rolling window for throughput and averages
-         * @param sampleCpuUtilization ignored, the CPU estimate always runs
-         * @param sampleInterval       how often gauges are sampled
-         * @deprecated collection has no switch; call the canonical constructor instead.
-         */
-        @Deprecated(forRemoval = true)
-        public Metrics(
-            final boolean enabled,
-            final boolean jfrEnabled,
-            final Duration throughputWindow,
-            final boolean sampleCpuUtilization,
-            final Duration sampleInterval
-        ) {
-            this(jfrEnabled, throughputWindow, sampleInterval);
-        }
-
-        /**
-         * Reports that counters and gauges are collected.
-         *
-         * @return always {@code true}
-         * @deprecated collection has no switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean enabled() {
-            return true;
-        }
-
-        /**
-         * Reports whether CPU utilisation is estimated.
-         *
-         * @return always {@code true}
-         * @deprecated the estimate has no switch; it is coarse by design, not optional.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean sampleCpuUtilization() {
-            return true;
-        }
-
-        /**
          * Returns the default metrics options.
          *
          * @return JFR off, ten second window, one second sampling
@@ -644,44 +500,6 @@ public record ComputeSettings(
         }
 
         /**
-         * Creates the adaptive options of a caller that still passes the removed switch.
-         *
-         * @param enabled           ignored, the controller always steers
-         * @param minConcurrency    lowest limit the controller may pick
-         * @param maxConcurrency    highest limit, or {@code -1} for the worker ceiling
-         * @param sampleWindow      window over which samples are aggregated
-         * @param minSamples        finished tasks needed before the limit may move
-         * @param increaseStep      additive increase
-         * @param decreaseFactor    multiplicative decrease
-         * @param targetUtilization utilisation the controller aims for
-         * @deprecated automatic concurrency has no off switch.
-         */
-        @Deprecated(forRemoval = true)
-        public Adaptive(
-            final boolean enabled,
-            final int minConcurrency,
-            final int maxConcurrency,
-            final Duration sampleWindow,
-            final int minSamples,
-            final double increaseStep,
-            final double decreaseFactor,
-            final double targetUtilization
-        ) {
-            this(minConcurrency, maxConcurrency, sampleWindow, minSamples, increaseStep, decreaseFactor, targetUtilization);
-        }
-
-        /**
-         * Reports whether the controller may move the limit.
-         *
-         * @return always {@code true}
-         * @deprecated the controller has no off switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean enabled() {
-            return true;
-        }
-
-        /**
          * Returns the default adaptive options.
          *
          * @return one to the worker ceiling, five second window, twenty samples, gentle AIMD steps
@@ -734,17 +552,6 @@ public record ComputeSettings(
         }
 
         /**
-         * Returns the lane options.
-         *
-         * @return the same as {@link #defaults()}
-         * @deprecated the virtual lane cannot be removed; this alias only keeps old callers compiling.
-         */
-        @Deprecated(forRemoval = true)
-        public static Lanes withoutVirtual() {
-            return defaults();
-        }
-
-        /**
          * Virtual lane options.
          *
          * <p>The lane always exists, always routes {@link ComputePriority#LOW} and always lets
@@ -785,29 +592,6 @@ public record ComputeSettings(
             }
 
             /**
-             * Creates the lane options of a caller that still passes the removed switches.
-             *
-             * @param enabled         ignored, the lane always exists
-             * @param lowPriority     ignored, LOW always runs on the lane
-             * @param normalSpill     ignored, NORMAL always spills when the thresholds are met
-             * @param maxConcurrent   hard limit of concurrent virtual tasks
-             * @param spillWait       wait before a NORMAL task may spill
-             * @param spillQueueDepth queue depth that makes a NORMAL task eligible
-             * @deprecated the lane has no switches; call the canonical constructor instead.
-             */
-            @Deprecated(forRemoval = true)
-            public Virtual(
-                final boolean enabled,
-                final boolean lowPriority,
-                final boolean normalSpill,
-                final int maxConcurrent,
-                final Duration spillWait,
-                final int spillQueueDepth
-            ) {
-                this(maxConcurrent, spillWait, spillQueueDepth);
-            }
-
-            /**
              * Returns the default virtual lane: sixty four concurrent tasks, fifty millisecond spill
              * wait and a sixty four deep NORMAL queue trigger.
              *
@@ -815,62 +599,6 @@ public record ComputeSettings(
              */
             public static Virtual defaults() {
                 return new Virtual(64, Duration.ofMillis(50L), 64);
-            }
-
-            /**
-             * Reports whether the lane exists.
-             *
-             * @return always {@code true}
-             * @deprecated the lane has no off switch.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean enabled() {
-                return true;
-            }
-
-            /**
-             * Reports whether the lane routes {@code LOW} tasks.
-             *
-             * @return always {@code true}
-             * @deprecated routing has no switch.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean lowPriority() {
-                return true;
-            }
-
-            /**
-             * Reports whether NORMAL work may spill onto the lane.
-             *
-             * @return always {@code true}
-             * @deprecated the spill has thresholds, not a switch.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean normalSpill() {
-                return true;
-            }
-
-            /**
-             * Checks whether the lane is allowed to take {@link ComputePriority#LOW} work.
-             *
-             * @return always {@code true}
-             * @deprecated the lane always routes LOW; kept while callers migrate to the unconditional
-             *     routing of the engine.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean servesLow() {
-                return true;
-            }
-
-            /**
-             * Checks whether NORMAL work may spill onto the lane.
-             *
-             * @return always {@code true}
-             * @deprecated the spill has thresholds, not a switch.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean allowsSpill() {
-                return true;
             }
         }
     }

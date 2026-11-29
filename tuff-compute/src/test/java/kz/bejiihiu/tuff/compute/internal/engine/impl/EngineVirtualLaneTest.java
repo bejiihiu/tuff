@@ -125,7 +125,6 @@ class EngineVirtualLaneTest {
             compute.registerConsumer(ComputeConsumer.of(
                 "expiring",
                 new ConsumerPolicy(
-                    true,
                     ConsumerPolicy.ConcurrencyLimit.automatic(),
                     -1,
                     1.0d,

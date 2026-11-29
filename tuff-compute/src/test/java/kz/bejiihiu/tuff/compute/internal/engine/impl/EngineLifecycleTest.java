@@ -145,36 +145,6 @@ class EngineLifecycleTest {
     }
 
     @Test
-    void theRemovedSwitchCannotKeepThePoolFromStarting() throws Exception {
-        final ComputeSettings defaults = settings().defaultLane().build();
-        // the deprecated compatibility constructor is the only way to still pass the removed key
-        final ComputeSettings withRemovedSwitch = new ComputeSettings(
-            false,
-            defaults.workers(),
-            defaults.queue(),
-            defaults.scheduling(),
-            defaults.consumers(),
-            defaults.metrics(),
-            defaults.adaptive(),
-            defaults.lanes(),
-            defaults.shutdownGracePeriod()
-        );
-        final String prefix = defaults.workers().threadNamePrefix();
-        final AsyncComputeScheduler compute = startedScheduler(withRemovedSwitch, new EngineTestSupport.FakeClock());
-        try {
-            assertEquals(SchedulerState.RUNNING, compute.state());
-            assertTrue(compute.settings().enabled(), "the accessor is a constant, the key cannot disable anything");
-            assertFalse(engineThreadNames(prefix).isEmpty(), "workers start whatever the old key said");
-            assertEquals(1, compute.submit(() -> 1).get(10L, TimeUnit.SECONDS));
-        } finally {
-            compute.shutdown();
-            assertTrue(assertAwait(compute, Duration.ofSeconds(10)));
-        }
-        assertEquals(SchedulerState.TERMINATED, compute.state());
-        awaitNoEngineThreads(prefix, Duration.ofSeconds(5));
-    }
-
-    @Test
     void shutdownIsIdempotentInEveryOrder() {
         final AsyncComputeScheduler compute = startedScheduler(
             settings().fixedWorkers(2).defaultLane().build(),

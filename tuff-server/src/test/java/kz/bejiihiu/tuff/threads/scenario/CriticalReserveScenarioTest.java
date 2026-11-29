@@ -30,7 +30,7 @@ class CriticalReserveScenarioTest {
     void aComputeBurstCannotLeasePastTheCriticalReserve() {
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16,
-            ScenarioFixtures.settings(true, 1, false, ScenarioFixtures.pressure(false), true),
+            ScenarioFixtures.settings(1, ScenarioFixtures.pressure()),
             ScenarioFixtures.compute(1, -1, 20),
             ScenarioFixtures.network(2, 2)
         );
@@ -68,7 +68,7 @@ class CriticalReserveScenarioTest {
     void anUnsatisfiedNetworkMinimumKeepsItsCoresAndIsReported() {
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16,
-            ScenarioFixtures.settings(true, 1, false, ScenarioFixtures.pressure(false), true),
+            ScenarioFixtures.settings(1, ScenarioFixtures.pressure()),
             ScenarioFixtures.compute(1, -1, 20),
             ScenarioFixtures.network(3, 2)
         );
@@ -109,7 +109,7 @@ class CriticalReserveScenarioTest {
     void whenTheReserveEatsEverythingTheSharedPoolGetsZeroInsteadOfAnInventedCore() {
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             4,
-            ScenarioFixtures.settings(true, 1, false, ScenarioFixtures.pressure(false), true),
+            ScenarioFixtures.settings(1, ScenarioFixtures.pressure()),
             ScenarioFixtures.compute(1, -1, 5),
             ScenarioFixtures.network(3, 2)
         );

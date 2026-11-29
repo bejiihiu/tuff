@@ -159,10 +159,10 @@ class EngineExpiryEvictionTest {
     }
 
     private static ConsumerPolicy expiringPolicy(final Duration maxQueueWait) {
-        return new ConsumerPolicy(true, ConsumerPolicy.defaults().concurrencyLimit(), -1, 1.0d, OverflowPolicy.REJECT, maxQueueWait);
+        return new ConsumerPolicy(ConsumerPolicy.defaults().concurrencyLimit(), -1, 1.0d, OverflowPolicy.REJECT, maxQueueWait);
     }
 
     private static ConsumerPolicy dropOldestPolicy() {
-        return new ConsumerPolicy(true, ConsumerPolicy.defaults().concurrencyLimit(), 1, 1.0d, OverflowPolicy.DROP_OLDEST, Duration.ZERO);
+        return new ConsumerPolicy(ConsumerPolicy.defaults().concurrencyLimit(), 1, 1.0d, OverflowPolicy.DROP_OLDEST, Duration.ZERO);
     }
 }

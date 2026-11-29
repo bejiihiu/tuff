@@ -25,16 +25,6 @@ import kz.bejiihiu.tuff.compute.internal.queue.QueueEntry;
 public interface MetricsCollector {
 
     /**
-     * Reports that counters and gauges are maintained.
-     *
-     * <p>Collection is unconditional; the method stays on the contract so callers can keep asking
-     * without a branch, and it always answers {@code true}.
-     *
-     * @return always {@code true}
-     */
-    boolean enabled();
-
-    /**
      * Records an accepted submission.
      *
      * @param entry the queued entry

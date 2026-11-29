@@ -269,10 +269,8 @@ final class EngineTestSupport {
             true
         );
         private ComputeSettings.Metrics metrics = new ComputeSettings.Metrics(
-            true,
             false,
             Duration.ofSeconds(10),
-            false,
             Duration.ofMillis(20)
         );
         private ComputeSettings.Adaptive adaptive = ComputeSettings.Adaptive.defaults();

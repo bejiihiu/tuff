@@ -26,27 +26,26 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Scenario 5: the switches that used to turn a feature off cannot turn it off any more.
+ * Scenario 5: tick pressure, load shedding and metrics are unconditional.
  *
- * <p>The three retired keys - tick pressure, load shedding and metrics - are still accepted by the
- * hand-written settings of these scenarios as {@code false}, because that is exactly how a reader
- * still passing the old value behaves. The invariant is the opposite of the old one: pressure decides,
- * shedding withholds and the sampler measures even when the removed argument says otherwise.
+ * <p>These scenarios build the layer from the canonical settings there is no switch for any of the
+ * three any more. The invariant is that pressure decides, shedding withholds and the sampler measures
+ * on a plain default configuration.
  */
 @Timeout(120)
 class AlwaysOnScenarioTest {
 
     @Test
-    void theRemovedPressureSwitchStillYieldsCores() {
+    void pressureYieldsCoresWhenRegionsLag() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, true, ScenarioFixtures.pressure(false), true
+            1, ScenarioFixtures.pressure()
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.network(1, 1)
         );
         final ComputeSettings compute = ComputeSettings.defaults();
         final TickPressureMonitor monitor = new TickPressureMonitor(
-            ScenarioFixtures.pressure(false), harness.controller::usableCores
+            ScenarioFixtures.pressure(), harness.controller::usableCores
         );
         final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
             harness.runtime, compute, monitor, ScenarioFixtures.noReserve()
@@ -62,16 +61,16 @@ class AlwaysOnScenarioTest {
         }
 
         assertNotNull(monitor.snapshot(), "the monitor always publishes its decision");
-        assertEquals(1, monitor.reserve(), "a lagging region yields a core whatever the removed switch said");
+        assertEquals(1, monitor.reserve(), "a lagging region yields a core");
         assertFalse(engine.budgets().isEmpty(), "the reserve must reach the engine");
         assertEquals(adapter.processors(), engine.budgets().getLast(),
             "the applied budget and the printed one are the same number");
     }
 
     @Test
-    void theRemovedSheddingSwitchStillWithholdsACore() {
+    void sheddingWithholdsACoreUnderAParkedCriticalRequest() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, false, ScenarioFixtures.pressure(false), true
+            1, ScenarioFixtures.pressure()
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.compute(1, -1, 4), ScenarioFixtures.network(1, 1)
@@ -116,9 +115,9 @@ class AlwaysOnScenarioTest {
     }
 
     @Test
-    void theRemovedMetricsSwitchCannotStopTheSamplerFromMeasuring() {
+    void theSamplerAlwaysMeasuresEveryRegisteredProbe() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, false, ScenarioFixtures.pressure(false), false
+            1, ScenarioFixtures.pressure()
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.compute(1, -1, 2), ScenarioFixtures.service()

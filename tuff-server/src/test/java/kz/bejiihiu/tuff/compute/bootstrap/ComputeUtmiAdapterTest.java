@@ -109,25 +109,6 @@ class ComputeUtmiAdapterTest {
     }
 
     @Test
-    void theRemovedComputeSwitchCannotLeaveThePoolObserved() {
-        final ThreadManagerRuntime started = this.startPassingTheRemovedSwitches();
-        final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
-
-        assertTrue(adapter.isManaged(), "the pool is managed whatever the retired key said");
-        final PoolSpec compute = started.manager().pools().spec(PoolId.COMPUTE).orElseThrow();
-        assertEquals(CoverageLevel.L4, compute.coverage(), "the engine always takes its threads from here");
-
-        final String prefix = settings.workers().threadNamePrefix();
-        final Thread thread = adapter.platform(prefix, true).newThread(() -> { });
-        assertEquals(prefix + "-1", thread.getName(), "the operational name is the legacy one");
-        assertTrue(thread.isDaemon());
-        assertEquals(Optional.of(PoolId.COMPUTE), started.manager().poolOf(thread),
-            "the provider creates the worker, so the layer accounts it");
-        startAndJoin(thread);
-    }
-
-    @Test
     void aManagedLayerCreatesTheWorkersAndKeepsTheLegacyNames() {
         final ThreadManagerRuntime started = this.start();
         final ComputeSettings settings = ComputeSettings.defaults();
@@ -426,7 +407,7 @@ class ComputeUtmiAdapterTest {
         final ThreadManagerRuntime started = this.start();
         this.registerService(started);
         final ThreadManagementSettings.AsyncCompute.TickPressure policy =
-            new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.25d, 19.0d, 19.5d, 3, 2, 16, 2);
+            new ThreadManagementSettings.AsyncCompute.TickPressure(0.25d, 19.0d, 19.5d, 3, 2, 16, 2);
         final TickPressureMonitor monitor = new TickPressureMonitor(policy, started.manager().resources()::usableCores);
         // the reserve is a number, not a mode: eight in flight, five cores kept for relief
         final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
@@ -447,21 +428,6 @@ class ComputeUtmiAdapterTest {
             "pressure keeps the five reserved cores and the headroom unit");
         assertEquals(Math.max(0, poolBudget - (minThreads + 6)), monitor.snapshot().reserve(),
             "the ceiling is the pool budget minus the floor the reserve creates");
-    }
-
-    @Test
-    void theRemovedLaneSwitchCannotGiveTheLaneAway() {
-        final ThreadManagerRuntime started = this.start(16);
-        final ComputeSettings settings = withVirtualLane(ComputeSettings.defaults(), false);
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
-
-        assertTrue(adapter.isManaged());
-        final PoolSpec virtual = started.manager().pools().spec(PoolId.COMPUTE_VIRTUAL).orElseThrow();
-        assertEquals(CoverageLevel.L2, virtual.coverage(), "the lane's threads are accounted whatever was passed");
-        assertEquals(1, virtual.budget().resolveCores(started.manager().resources().usableCores()),
-            "the lane always declares its one pump thread");
-        assertEquals(settings.lanes().virtual().maxConcurrent(), virtual.maxThreads(),
-            "the retired switch cannot shrink the lane's permits");
     }
 
     @Test
@@ -622,22 +588,6 @@ class ComputeUtmiAdapterTest {
         return this.start(FIXED_CORES);
     }
 
-    /**
-     * Starts a layer whose configuration still carries the retired compute switches.
-     *
-     * <p>Every switched component is passed {@code false}; the point of the test that uses this is
-     * that the layer ignores them.
-     *
-     * @return the running runtime
-     */
-    private ThreadManagerRuntime startPassingTheRemovedSwitches() {
-        this.runtime = new DefaultThreadManagerFactory(
-            new SystemMonotonicClock(), topology(FIXED_CORES), new JfrThreadSink()
-        ).create(settingsWithRemovedSwitches());
-        this.runtime.start();
-        return this.runtime;
-    }
-
     private ThreadManagerRuntime start(final int cores) {
         this.runtime = new DefaultThreadManagerFactory(
             new SystemMonotonicClock(), topology(cores), new JfrThreadSink()
@@ -699,20 +649,6 @@ class ComputeUtmiAdapterTest {
         };
     }
 
-    private static ComputeSettings withVirtualLane(final ComputeSettings base, final boolean enabled) {
-        return new ComputeSettings(
-            base.enabled(),
-            base.workers(),
-            base.queue(),
-            base.scheduling(),
-            base.consumers(),
-            base.metrics(),
-            base.adaptive(),
-            enabled ? ComputeSettings.Lanes.defaults() : ComputeSettings.Lanes.withoutVirtual(),
-            base.shutdownGracePeriod()
-        );
-    }
-
     private static ThreadManagementSettings.AsyncCompute.TickPressure pressurePolicy() {
         return new ThreadManagementSettings.AsyncCompute.TickPressure(
             0.25d, 19.0d, 19.5d, 3, 5, 2, 1
@@ -739,7 +675,6 @@ class ComputeUtmiAdapterTest {
     private static ComputeSettings pressureTestSettings() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         return new ComputeSettings(
-            true,
             new ComputeSettings.Workers(-1, 2, -1, Duration.ofMillis(150L), "Tuff Compute Pressure Test"),
             defaults.queue(),
             defaults.scheduling(),
@@ -830,22 +765,6 @@ class ComputeUtmiAdapterTest {
             }
         }
         return last;
-    }
-
-    private static ThreadManagementSettings settingsWithRemovedSwitches() {
-        return new ThreadManagementSettings(
-            false,
-            new ThreadManagementSettings.Resources(false, 1, -1, false),
-            ThreadManagementSettings.Lifecycle.defaults(),
-            ThreadManagementSettings.RegionExecution.defaults(),
-            new ThreadManagementSettings.AsyncCompute(false, -1, ThreadManagementSettings.AsyncCompute.TickPressure.defaults()),
-            new ThreadManagementSettings.Pools(
-                ThreadManagementSettings.PoolSettings.defaults(),
-                ThreadManagementSettings.PoolSettings.defaults(),
-                new ThreadManagementSettings.PoolSettings(false, true)
-            ),
-            new ThreadManagementSettings.Metrics(false, false, false)
-        );
     }
 
     private static void startAndJoin(final Thread thread) {

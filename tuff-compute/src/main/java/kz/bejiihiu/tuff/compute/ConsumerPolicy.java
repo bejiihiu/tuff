@@ -68,40 +68,6 @@ public record ConsumerPolicy(
     }
 
     /**
-     * Creates the policy of a caller that still passes the removed {@code enabled} switch.
-     *
-     * @param enabled          ignored, a consumer cannot be disabled
-     * @param concurrencyLimit how many tasks may execute concurrently
-     * @param maxQueuedTasks   upper bound on queued tasks, or {@code -1}
-     * @param fairShareWeight  relative dispatch weight
-     * @param overflowPolicy   what happens when the consumer cannot queue more work
-     * @param maxQueueWait     maximum queue wait before a task is cancelled
-     * @deprecated a consumer has no off switch; call the canonical constructor instead.
-     */
-    @Deprecated(forRemoval = true)
-    public ConsumerPolicy(
-        final boolean enabled,
-        final ConcurrencyLimit concurrencyLimit,
-        final int maxQueuedTasks,
-        final double fairShareWeight,
-        final OverflowPolicy overflowPolicy,
-        final Duration maxQueueWait
-    ) {
-        this(concurrencyLimit, maxQueuedTasks, fairShareWeight, overflowPolicy, maxQueueWait);
-    }
-
-    /**
-     * Reports whether the consumer may submit.
-     *
-     * @return always {@code true}
-     * @deprecated a consumer cannot be disabled; unregister it instead.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
-    }
-
-    /**
      * Returns the policy used for consumers that are registered without an explicit one.
      *
      * <p>It allows the whole execution capacity, does not bound the queue on its own, uses a fair

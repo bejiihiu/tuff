@@ -23,16 +23,6 @@ import java.util.Optional;
 public interface ResourceMetrics {
 
     /**
-     * Reports that collection is running.
-     *
-     * @return always {@code true}; collection has no off switch
-     * @deprecated the question has one answer now; a snapshot with {@code -1} fields says "nothing was
-     *     measured yet", not "measurement is off".
-     */
-    @Deprecated(forRemoval = true)
-    boolean enabled();
-
-    /**
      * Takes a consistent snapshot of the whole thread layer.
      *
      * <p>The returned instance describes one moment: pool and thread entries agree with each other even

@@ -72,7 +72,6 @@ final class TestSupport {
         final Duration maxQueueWait
     ) {
         return new ConsumerPolicy(
-            true,
             ConsumerPolicy.ConcurrencyLimit.automatic(),
             maxQueuedTasks,
             weight,

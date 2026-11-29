@@ -127,7 +127,7 @@ class FlightJfrRecorderTest {
             recording.enable(TaskRejectedEvent.class);
             recording.start();
             final ComputeMetricsCollector collector = new ComputeMetricsCollector(
-                MetricsFixtures.settings(true, true, Duration.ofSeconds(10), false, Duration.ofHours(1)),
+                MetricsFixtures.settings(true, Duration.ofSeconds(10), Duration.ofHours(1)),
                 new MetricsFixtures.FakeClock(),
                 new FlightJfrRecorder()
             );

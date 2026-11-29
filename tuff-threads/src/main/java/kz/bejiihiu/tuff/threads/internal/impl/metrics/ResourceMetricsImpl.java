@@ -46,13 +46,6 @@ public final class ResourceMetricsImpl implements ResourceMetrics {
     }
 
     @Override
-    @Deprecated(forRemoval = true)
-    @SuppressWarnings("removal")
-    public boolean enabled() {
-        return true;
-    }
-
-    @Override
     public ResourceSnapshot snapshot() {
         return this.sampler.current();
     }

@@ -155,7 +155,6 @@ class EngineSubmissionTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final ConsumerPolicy bounded = new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             1,
             1.0d,

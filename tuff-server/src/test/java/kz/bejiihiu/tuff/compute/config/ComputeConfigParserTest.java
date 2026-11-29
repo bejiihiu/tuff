@@ -136,8 +136,6 @@ class ComputeConfigParserTest {
         assertEquals(
             new ComputeSettings.Scheduling(
                 ComputeSettings.Scheduling.Strategy.PRIORITY,
-                true,
-                false,
                 Duration.ofMillis(250),
                 5,
                 Duration.ofMillis(25)
@@ -149,7 +147,6 @@ class ComputeConfigParserTest {
         assertFalse(consumers.allowDynamicRegistration());
         assertEquals(
             new ConsumerPolicy(
-                true,
                 ConsumerPolicy.ConcurrencyLimit.absolute(2),
                 64,
                 1.5d,
@@ -160,7 +157,6 @@ class ComputeConfigParserTest {
         );
         assertEquals(
             new ConsumerPolicy(
-                false,
                 ConsumerPolicy.ConcurrencyLimit.relative(0.25d),
                 128,
                 3.0d,

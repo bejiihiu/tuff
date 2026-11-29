@@ -43,23 +43,23 @@ class SnapshotConsistencyScenarioTest {
     @Test
     void snapshotControllerAndPressureDecisionDescribeTheSameMoment() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, true, ScenarioFixtures.pressure(true), true
+            1, ScenarioFixtures.pressure()
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.network(1, 1), ScenarioFixtures.service()
         );
         final ComputeSettings compute = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(-1, 1, COMPUTE_CAP, Duration.ofSeconds(30), "Tuff Compute Worker"),
             ComputeSettings.QueueSettings.defaults(),
             ComputeSettings.Scheduling.defaults(),
             ComputeSettings.Consumers.defaults(),
             ComputeSettings.Metrics.defaults(),
             ComputeSettings.Adaptive.defaults(),
+            ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(30)
         );
         final TickPressureMonitor monitor = new TickPressureMonitor(
-            ScenarioFixtures.pressure(true), harness.controller::usableCores
+            ScenarioFixtures.pressure(), harness.controller::usableCores
         );
         final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
             harness.runtime, compute, monitor, ScenarioFixtures.noReserve()

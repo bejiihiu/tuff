@@ -598,7 +598,7 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             + ", virtual=" + virtual
             + ", queued=" + this.queue.size() + '/' + this.queue.capacity()
             + ", consumers=" + this.registry.size()
-            + ", metrics=" + (collector != null && collector.enabled()) + ']';
+            + ", metrics=" + (collector != null) + ']';
     }
 
     /**

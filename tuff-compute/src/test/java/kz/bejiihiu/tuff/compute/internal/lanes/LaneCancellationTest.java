@@ -156,7 +156,6 @@ class LaneCancellationTest {
     @Test
     void evictionCancelsTheOldestQueuedLowTask() throws Exception {
         final ConsumerPolicy dropOldest = new ConsumerPolicy(
-            true,
             ConsumerPolicy.ConcurrencyLimit.absolute(4),
             -1,
             1.0d,

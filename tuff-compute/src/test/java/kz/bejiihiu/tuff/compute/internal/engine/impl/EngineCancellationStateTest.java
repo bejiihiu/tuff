@@ -130,7 +130,6 @@ class EngineCancellationStateTest {
         compute.start();
         try {
             compute.registerConsumer(ComputeConsumer.of("expiring", new ConsumerPolicy(
-                true,
                 ConsumerPolicy.defaults().concurrencyLimit(),
                 -1,
                 1.0d,
@@ -171,7 +170,6 @@ class EngineCancellationStateTest {
         );
         try {
             compute.registerConsumer(ComputeConsumer.of("dropper", new ConsumerPolicy(
-                true,
                 ConsumerPolicy.defaults().concurrencyLimit(),
                 1,
                 1.0d,

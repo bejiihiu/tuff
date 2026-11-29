@@ -17,17 +17,13 @@ import java.util.Objects;
  * thread counts are counts of threads, not cores: the controller resolves cores from the topology and
  * the reserve, then applies the counts.
  *
- * <p>The accessors that used to expose a removed switch are kept as deprecated constants for one
- * release window so callers outside this module keep compiling. They always answer the always-on
- * value and nothing in the layer branches on them any more.
- *
  * <p>The whole section is restart only, and the model does not pretend otherwise. The bootstrap parses
  * it once, the runtime registers its pool set and bakes its sampling policy in {@code start()}, and no
  * reconfigure call reaches a live manager: a changed key is listed by {@code /tuff reload} as "takes
  * effect after a restart", never applied on the fly.
  *
  * @param resources       processor reserve and global concurrency limits
- * @param lifecycle       thread creation policy; kept as a marker, both old switches are unconditional
+ * @param lifecycle       thread creation policy; a marker, the factory and the sampler are always on
  * @param regionExecution how Folia's region tick pool is treated
  * @param asyncCompute    the compute pool's tick pressure policy
  * @param executionPools  the specialised pools; kept as a marker, they are all managed
@@ -57,31 +53,6 @@ public record ThreadManagementSettings(
     }
 
     /**
-     * Creates the settings of a reader that still passes the removed {@code enabled} switch.
-     *
-     * @param enabled         ignored, the manager always runs
-     * @param resources       processor reserve and global limits
-     * @param lifecycle       thread creation policy
-     * @param regionExecution how the region tick pool is treated
-     * @param asyncCompute    tick pressure policy of the compute pool
-     * @param executionPools  specialised pools
-     * @param metrics         metrics detail switches
-     * @deprecated the manager has no off switch; call the canonical constructor instead.
-     */
-    @Deprecated(forRemoval = true)
-    public ThreadManagementSettings(
-        final boolean enabled,
-        final Resources resources,
-        final Lifecycle lifecycle,
-        final RegionExecution regionExecution,
-        final AsyncCompute asyncCompute,
-        final Pools executionPools,
-        final Metrics metrics
-    ) {
-        this(resources, lifecycle, regionExecution, asyncCompute, executionPools, metrics);
-    }
-
-    /**
      * Returns the defaults that match a fresh {@code config/tuff.yml}.
      *
      * <p>Every feature is on: pools are managed, region execution is wrapped, Kairos is elastic and
@@ -98,39 +69,6 @@ public record ThreadManagementSettings(
             Pools.defaults(),
             Metrics.defaults()
         );
-    }
-
-    /**
-     * Reports that the manager runs.
-     *
-     * @return always {@code true}
-     * @deprecated there is no disabled manager any more; the accessor only keeps old callers compiling.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
-    }
-
-    /**
-     * Reports whether capacity is managed somewhere.
-     *
-     * @return always {@code true}
-     * @deprecated every pool is managed, so the question has one answer; keep the enum free of it.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean anyManagementEnabled() {
-        return true;
-    }
-
-    /**
-     * Reports whether the compute engine's capacity is managed by the thread layer.
-     *
-     * @return always {@code true}
-     * @deprecated the compute pool is always managed; the adapter decides how, not a key.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean computeManaged() {
-        return true;
     }
 
     /**
@@ -173,60 +111,6 @@ public record ThreadManagementSettings(
         }
 
         /**
-         * Creates resource settings of a reader that still passes the removed topology switch.
-         *
-         * @param cpuAware           ignored, sizing is always topology aware
-         * @param reserveCores       cores kept out of the managed budget
-         * @param maxConcurrentTasks global cap on concurrent leased tasks, or {@code -1}
-         * @param loadShedding       ignored, load shedding is always evaluated
-         * @deprecated the switch is gone; only the numbers are part of the schema.
-         */
-        @Deprecated(forRemoval = true)
-        public Resources(
-            final boolean cpuAware,
-            final int reserveCores,
-            final int maxConcurrentTasks,
-            final boolean loadShedding
-        ) {
-            this(reserveCores, maxConcurrentTasks);
-        }
-
-        /**
-         * Creates resource settings of a reader that predates the shedding switch.
-         *
-         * @param cpuAware           ignored, sizing is always topology aware
-         * @param reserveCores       cores kept out of the managed budget
-         * @param maxConcurrentTasks global cap on concurrent leased tasks, or {@code -1}
-         * @deprecated the topology switch is gone; call the canonical constructor instead.
-         */
-        @Deprecated(forRemoval = true)
-        public Resources(final boolean cpuAware, final int reserveCores, final int maxConcurrentTasks) {
-            this(reserveCores, maxConcurrentTasks);
-        }
-
-        /**
-         * Reports that sizing reads the live topology.
-         *
-         * @return always {@code true}
-         * @deprecated sizing has no static-table mode any more.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean cpuAware() {
-            return true;
-        }
-
-        /**
-         * Reports that the load shedding policy is configured.
-         *
-         * @return always {@code true}
-         * @deprecated the policy is always evaluated; whether it can fire is {@code SheddingReport.state()}.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean loadShedding() {
-            return true;
-        }
-
-        /**
          * Returns the default resource settings.
          *
          * @return one reserved core and no global task cap
@@ -240,43 +124,9 @@ public record ThreadManagementSettings(
      * Thread creation and monitoring policy.
      *
      * <p>The record is a marker: new server owned threads always come from the central factory and
-     * thread state is always sampled. It exists so the outer tree keeps its shape for one release.
+     * thread state is always sampled. It exists so the outer tree keeps its shape.
      */
     public record Lifecycle() {
-
-        /**
-         * Creates the lifecycle policy of a reader that still passes the removed switches.
-         *
-         * @param centralizedThreadFactory ignored, the factory is mandatory
-         * @param monitorThreads           ignored, monitoring is always on
-         * @deprecated there is nothing left to configure here.
-         */
-        @Deprecated(forRemoval = true)
-        public Lifecycle(final boolean centralizedThreadFactory, final boolean monitorThreads) {
-            this();
-        }
-
-        /**
-         * Reports that new server owned threads come from the provider.
-         *
-         * @return always {@code true}
-         * @deprecated the rule has no switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean centralizedThreadFactory() {
-            return true;
-        }
-
-        /**
-         * Reports that thread states are sampled.
-         *
-         * @return always {@code true}
-         * @deprecated monitoring has no switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean monitorThreads() {
-            return true;
-        }
 
         /**
          * Returns the default lifecycle policy.
@@ -325,115 +175,6 @@ public record ThreadManagementSettings(
         }
 
         /**
-         * Creates region settings of a reader that still passes the removed switches and the grid
-         * exponent.
-         *
-         * @param managed                 ignored, the pool is always registered at L2
-         * @param preserveFoliaScheduling ignored, Folia always owns tick order
-         * @param scheduler               scheduler variant Folia runs
-         * @param threads                 fixed tick thread count, or {@code -1}
-         * @param gridExponent            ignored, the grid belongs to {@code paper-global.yml}
-         * @param kairosUnstable          ignored, the Kairos path has no opt in
-         * @param kairos                  limits of the Kairos fund
-         * @param metricsJfr              whether every tick body is recorded
-         * @deprecated the switches and the grid exponent are gone; only the numbers remain.
-         */
-        @Deprecated(forRemoval = true)
-        public RegionExecution(
-            final boolean managed,
-            final boolean preserveFoliaScheduling,
-            final RegionScheduler scheduler,
-            final int threads,
-            final int gridExponent,
-            final boolean kairosUnstable,
-            final Kairos kairos,
-            final boolean metricsJfr
-        ) {
-            this(scheduler, threads, kairos, metricsJfr);
-        }
-
-        /**
-         * Creates region settings without the per-tick recording switch.
-         *
-         * @param managed                 ignored
-         * @param preserveFoliaScheduling ignored
-         * @param scheduler               scheduler variant Folia runs
-         * @param threads                 fixed tick thread count, or {@code -1}
-         * @param gridExponent            ignored
-         * @param kairosUnstable          ignored
-         * @param kairos                  limits of the Kairos fund
-         * @deprecated the switches are gone; recording is a diagnostics key, not a region switch.
-         */
-        @Deprecated(forRemoval = true)
-        public RegionExecution(
-            final boolean managed,
-            final boolean preserveFoliaScheduling,
-            final RegionScheduler scheduler,
-            final int threads,
-            final int gridExponent,
-            final boolean kairosUnstable,
-            final Kairos kairos
-        ) {
-            this(scheduler, threads, kairos, false);
-        }
-
-        /**
-         * Creates region settings without Kairos limits and recording.
-         *
-         * @param managed                 ignored
-         * @param preserveFoliaScheduling ignored
-         * @param scheduler               scheduler variant Folia runs
-         * @param threads                 fixed tick thread count, or {@code -1}
-         * @param gridExponent            ignored
-         * @param kairosUnstable          ignored
-         * @deprecated the switches are gone; call the canonical constructor instead.
-         */
-        @Deprecated(forRemoval = true)
-        public RegionExecution(
-            final boolean managed,
-            final boolean preserveFoliaScheduling,
-            final RegionScheduler scheduler,
-            final int threads,
-            final int gridExponent,
-            final boolean kairosUnstable
-        ) {
-            this(scheduler, threads, Kairos.defaults(), false);
-        }
-
-        /**
-         * Reports that the region pool is registered at L2.
-         *
-         * @return always {@code true}
-         * @deprecated there is no observation-only registration any more.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean managed() {
-            return true;
-        }
-
-        /**
-         * Reports that Folia keeps tick order.
-         *
-         * @return always {@code true}
-         * @deprecated the invariant has no switch; turning it off was never supported.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean preserveFoliaScheduling() {
-            return true;
-        }
-
-        /**
-         * Reports that the experimental Kairos path may start.
-         *
-         * @return always {@code true}
-         * @deprecated the opt in is gone; the scheduler is chosen in {@code paper-global.yml}.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean kairosUnstable() {
-            return true;
-        }
-
-        /**
          * Returns the default region execution settings.
          *
          * @return EDF, automatic thread count, default Kairos limits, no per-tick recording
@@ -472,36 +213,6 @@ public record ThreadManagementSettings(
                         "spawnRatePerSecond must be at least 1, got " + spawnRatePerSecond
                     );
                 }
-            }
-
-            /**
-             * Creates the fund limits of a reader that still passes the removed elasticity switch.
-             *
-             * @param elastic              ignored, the fund is always elastic
-             * @param maxThreads           ceiling of the fund, or {@code -1}
-             * @param keepAliveSeconds     idle time before a runner may retire
-             * @param spawnRatePerSecond   new tick threads the supervisor may start per second
-             * @deprecated the fund has no fixed mode any more.
-             */
-            @Deprecated(forRemoval = true)
-            public Kairos(
-                final boolean elastic,
-                final int maxThreads,
-                final int keepAliveSeconds,
-                final int spawnRatePerSecond
-            ) {
-                this(maxThreads, keepAliveSeconds, spawnRatePerSecond);
-            }
-
-            /**
-             * Reports whether the fund may grow and shrink.
-             *
-             * @return always {@code true}
-             * @deprecated the fixed fund was a prototype mode, not a supported deployment.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean elastic() {
-                return true;
             }
 
             /**
@@ -559,53 +270,6 @@ public record ThreadManagementSettings(
          */
         public AsyncCompute {
             Objects.requireNonNull(tickPressure, "tickPressure");
-        }
-
-        /**
-         * Creates compute settings of a reader that still passes the removed switches.
-         *
-         * @param managed      ignored, the pool is always managed
-         * @param maxThreads   ignored, the worker keys of {@code async-compute} own the ceiling
-         * @param tickPressure the pressure policy
-         * @deprecated the aliases and the duplicate ceiling are gone.
-         */
-        @Deprecated(forRemoval = true)
-        public AsyncCompute(final boolean managed, final int maxThreads, final TickPressure tickPressure) {
-            this(tickPressure);
-        }
-
-        /**
-         * Creates compute settings with the default tick pressure policy.
-         *
-         * @param managed    ignored
-         * @param maxThreads ignored
-         * @deprecated the switches are gone; call the canonical constructor instead.
-         */
-        @Deprecated(forRemoval = true)
-        public AsyncCompute(final boolean managed, final int maxThreads) {
-            this(TickPressure.defaults());
-        }
-
-        /**
-         * Reports that the compute pool is managed by this layer.
-         *
-         * @return always {@code true}
-         * @deprecated the adapter always registers the pool.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean managed() {
-            return true;
-        }
-
-        /**
-         * Returns the ceiling recorded on the observed compute pool spec.
-         *
-         * @return always {@code -1}: the engine's worker keys own the real ceiling
-         * @deprecated the duplicate ceiling was never read by the engine.
-         */
-        @Deprecated(forRemoval = true)
-        public int maxThreads() {
-            return -1;
         }
 
         /**
@@ -691,44 +355,6 @@ public record ThreadManagementSettings(
             }
 
             /**
-             * Creates the policy of a reader that still passes the removed switch.
-             *
-             * @param enabled           ignored, the policy is always evaluated
-             * @param enterLagFraction  lag share that starts pressure
-             * @param enterMinTps       slowest region TPS that starts pressure
-             * @param exitMinTps        slowest region TPS that counts as calm
-             * @param exitWindows       calm samples needed before a core is returned
-             * @param cooldownSeconds   minimum time between two reserve changes
-             * @param maxReserveCores   most cores the pool may give up
-             * @param stepCores         cores moved per decision
-             * @deprecated the policy has no off switch.
-             */
-            @Deprecated(forRemoval = true)
-            public TickPressure(
-                final boolean enabled,
-                final double enterLagFraction,
-                final double enterMinTps,
-                final double exitMinTps,
-                final int exitWindows,
-                final int cooldownSeconds,
-                final int maxReserveCores,
-                final int stepCores
-            ) {
-                this(enterLagFraction, enterMinTps, exitMinTps, exitWindows, cooldownSeconds, maxReserveCores, stepCores);
-            }
-
-            /**
-             * Reports that the pressure policy runs.
-             *
-             * @return always {@code true}
-             * @deprecated the policy is always evaluated; a calm cluster simply never moves it.
-             */
-            @Deprecated(forRemoval = true)
-            public boolean enabled() {
-                return true;
-            }
-
-            /**
              * Returns the shipped policy.
              *
              * @return a quarter of the regions lagging or a region below 19 TPS starts it, three calm
@@ -753,8 +379,8 @@ public record ThreadManagementSettings(
      * Treatment of the execution pools that are not region execution.
      *
      * <p>Network, chunk system and compute each keep their own threads, queue and lifecycle; they are
-     * always registered at L2. The sections stay in the tree as markers for one release so the
-     * remaining callers that ask "is this pool managed" keep compiling.
+     * always registered at L2. The sections stay in the tree as markers so a reader sees the pools
+     * the layer claims, and neither carries a key any more.
      *
      * @param network      network event loop pools
      * @param chunkSystem  chunk generation and chunk IO pools
@@ -774,19 +400,6 @@ public record ThreadManagementSettings(
         }
 
         /**
-         * Creates the pool settings of a configuration that predates the compute section.
-         *
-         * @param network      network event loop pools
-         * @param chunkSystem  chunk generation and chunk IO pools
-         * @throws NullPointerException if a section is {@code null}
-         * @deprecated the compute section has no keys left, the marker is always the same.
-         */
-        @Deprecated(forRemoval = true)
-        public Pools(final PoolSettings network, final PoolSettings chunkSystem) {
-            this(network, chunkSystem, PoolSettings.defaults());
-        }
-
-        /**
          * Returns the default settings for the specialised pools.
          *
          * @return the marker instance of every pool
@@ -803,40 +416,6 @@ public record ThreadManagementSettings(
      * traded away. Owners still create their own threads; this is a registration claim, not a merge.
      */
     public record PoolSettings() {
-
-        /**
-         * Creates the pool settings of a reader that still passes the removed switches.
-         *
-         * @param managed                ignored, the pool is always managed
-         * @param preserveSpecialization ignored, specialisation is never traded away
-         * @deprecated there is nothing left to configure per pool.
-         */
-        @Deprecated(forRemoval = true)
-        public PoolSettings(final boolean managed, final boolean preserveSpecialization) {
-            this();
-        }
-
-        /**
-         * Reports that the pool is registered at L2.
-         *
-         * @return always {@code true}
-         * @deprecated every specialised pool is managed.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean managed() {
-            return true;
-        }
-
-        /**
-         * Reports that the pool keeps its own threads.
-         *
-         * @return always {@code true}
-         * @deprecated the invariant has no switch.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean preserveSpecialization() {
-            return true;
-        }
 
         /**
          * Returns the marker instance of a specialised pool.
@@ -859,30 +438,6 @@ public record ThreadManagementSettings(
      *                  thread list from snapshots but keeps pool totals
      */
     public record Metrics(boolean perPool, boolean perThread) {
-
-        /**
-         * Creates metrics settings of a reader that still passes the removed switch.
-         *
-         * @param enabled   ignored, collection is always on
-         * @param perPool   whether per pool counters are published
-         * @param perThread whether per thread snapshots are published
-         * @deprecated collection has no switch.
-         */
-        @Deprecated(forRemoval = true)
-        public Metrics(final boolean enabled, final boolean perPool, final boolean perThread) {
-            this(perPool, perThread);
-        }
-
-        /**
-         * Reports that metrics are collected.
-         *
-         * @return always {@code true}
-         * @deprecated collection has no switch; {@link #perPool()} and {@link #perThread()} are detail.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean enabled() {
-            return true;
-        }
 
         /**
          * Returns the default metrics settings.

@@ -24,7 +24,7 @@ class AdaptiveConcurrencyConcurrencyTest {
     void concurrentEvaluateRecordAndQueueStateKeepTheInvariants() throws Exception {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller = new AimdAdaptiveConcurrencyController(
-            settings(automatic(1, 16), true, 1, 16, 2, 0.5d, 0.5d, 0.8d),
+            settings(automatic(1, 16), 1, 16, 2, 0.5d, 0.5d, 0.8d),
             clock,
             4,
             AdaptiveTestSupport.PROCESSORS,

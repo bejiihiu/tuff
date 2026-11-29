@@ -41,25 +41,9 @@ class TickPressureMonitorTest {
     private static final long SECOND = TimeUnit.SECONDS.toNanos(1L);
 
     @Test
-    void theRemovedSwitchCannotStopTheMonitorFromApplyingAReserve() {
-        // the policy object still accepts the retired value; the monitor has to ignore it
-        final RecordingSink sink = new RecordingSink(2);
-        final TickPressureMonitor monitor = new TickPressureMonitor(policy(false), () -> 8);
-        monitor.bind(sink);
-
-        monitor.evaluate(lagging(), 0L);
-
-        assertTrue(sink.maxReserveCalls > 0, "the ceiling is always asked for");
-        assertEquals(List.of(1), sink.reserves, "the reserve reaches the pool whatever the retired switch said");
-        assertNotNull(monitor.snapshot());
-        assertEquals(1, monitor.snapshot().reserve());
-        assertEquals(TickPressureController.Reason.LAG_ENTER, monitor.snapshot().reason());
-    }
-
-    @Test
     void everyReserveChangeReachesTheSinkWithTheBudgetAfterIt() {
         final RecordingSink sink = new RecordingSink(2);
-        final TickPressureMonitor monitor = new TickPressureMonitor(policy(true), () -> 8);
+        final TickPressureMonitor monitor = new TickPressureMonitor(policy(), () -> 8);
         monitor.bind(sink);
 
         monitor.evaluate(lagging(), 0L);
@@ -97,7 +81,7 @@ class TickPressureMonitorTest {
 
     @Test
     void anUnboundMonitorStillPublishesTheDecision() {
-        final TickPressureMonitor monitor = new TickPressureMonitor(policy(true), () -> 8);
+        final TickPressureMonitor monitor = new TickPressureMonitor(policy(), () -> 8);
 
         monitor.evaluate(lagging(), 0L);
 
@@ -117,7 +101,7 @@ class TickPressureMonitorTest {
     @Test
     void theSignalIsReadFromTheRegionPoolOfTheSnapshot() {
         final RecordingSink sink = new RecordingSink(2);
-        final TickPressureMonitor monitor = new TickPressureMonitor(policy(true), () -> 8);
+        final TickPressureMonitor monitor = new TickPressureMonitor(policy(), () -> 8);
         monitor.bind(sink);
 
         monitor.onSample(snapshotWithRegions(), 0L);
@@ -130,7 +114,7 @@ class TickPressureMonitorTest {
     @Test
     void aSnapshotWithoutRegionsChangesNothing() {
         final RecordingSink sink = new RecordingSink(2);
-        final TickPressureMonitor monitor = new TickPressureMonitor(policy(true), () -> 8);
+        final TickPressureMonitor monitor = new TickPressureMonitor(policy(), () -> 8);
         monitor.bind(sink);
 
         monitor.onSample(snapshotWithoutRegions(), 0L);
@@ -144,7 +128,7 @@ class TickPressureMonitorTest {
     @Test
     void aStoppedMonitorIgnoresLaterPasses() {
         final RecordingSink sink = new RecordingSink(2);
-        final TickPressureMonitor monitor = new TickPressureMonitor(policy(true), () -> 8);
+        final TickPressureMonitor monitor = new TickPressureMonitor(policy(), () -> 8);
         monitor.bind(sink);
         monitor.evaluate(lagging(), 0L);
         assertEquals(List.of(1), sink.reserves);
@@ -181,8 +165,8 @@ class TickPressureMonitorTest {
         return new TickSignal(true, 4, 0.0d, 20.0d, 2.0d);
     }
 
-    private static ThreadManagementSettings.AsyncCompute.TickPressure policy(final boolean enabled) {
-        return new ThreadManagementSettings.AsyncCompute.TickPressure(enabled, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
+    private static ThreadManagementSettings.AsyncCompute.TickPressure policy() {
+        return new ThreadManagementSettings.AsyncCompute.TickPressure(0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
     }
 
     private static ResourceSnapshot snapshotWithRegions() {

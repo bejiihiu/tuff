@@ -142,14 +142,13 @@ class ObserveOnlyComputeParityTest {
 
     private static ComputeSettings fixedSettings() {
         return new ComputeSettings(
-            true,
             new ComputeSettings.Workers(FIXED_WORKERS, FIXED_WORKERS, FIXED_WORKERS, Duration.ofSeconds(30), PREFIX),
             ComputeSettings.QueueSettings.defaults(),
             ComputeSettings.Scheduling.defaults(),
             ComputeSettings.Consumers.defaults(),
             ComputeSettings.Metrics.defaults(),
             ComputeSettings.Adaptive.defaults(),
-            ComputeSettings.Lanes.withoutVirtual(),
+            ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(5)
         );
     }

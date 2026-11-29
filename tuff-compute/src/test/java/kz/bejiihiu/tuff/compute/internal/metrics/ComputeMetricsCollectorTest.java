@@ -43,7 +43,7 @@ class ComputeMetricsCollectorTest {
     @Test
     void countsLifecycleEventsAndLatencies() {
         final MetricsFixtures.FakeClock clock = new MetricsFixtures.FakeClock();
-        final ComputeMetricsCollector collector = this.collector(true, false, clock);
+        final ComputeMetricsCollector collector = this.collector(false, clock);
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 4);
 
         for (long taskId = 1L; taskId <= 3L; taskId++) {
@@ -88,7 +88,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void separatesExpiredAndEvictedCancellations() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         collector.onConsumerRegistered(MetricsFixtures.consumer("path"), 2);
         collector.onSubmitted(MetricsFixtures.entry(1L, "path", ComputePriority.HIGH));
         collector.onSubmitted(MetricsFixtures.entry(2L, "path", ComputePriority.LOW));
@@ -109,7 +109,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void breaksRejectionsDownByReasonAndConsumer() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         collector.onConsumerRegistered(MetricsFixtures.consumer("ai"), 2);
 
         collector.onRejected("ai", ComputeRejectedException.Reason.QUEUE_FULL);
@@ -130,7 +130,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void keepsPerConsumerCountersIsolated() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 4);
         collector.onConsumerRegistered(MetricsFixtures.consumer("path"), 4);
 
@@ -157,7 +157,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void consumerLifecycleKeepsTheLastSnapshotUntilUnregistered() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         final ComputeConsumer enabled = MetricsFixtures.consumer("ai");
         collector.onConsumerRegistered(enabled, 3);
         assertTrue(collector.consumerMetrics("ai").enabled());
@@ -179,7 +179,7 @@ class ComputeMetricsCollectorTest {
     void consumerLimitsFollowTheLiveCapacity() {
         final AtomicInteger capacity = new AtomicInteger(10);
         final ComputeMetricsCollector collector = new ComputeMetricsCollector(
-            MetricsFixtures.settings(true, false, Duration.ofSeconds(1), false, Duration.ofHours(1)),
+            MetricsFixtures.settings(false, Duration.ofSeconds(1), Duration.ofHours(1)),
             new MetricsFixtures.FakeClock(),
             new FlightJfrRecorder(),
             SchedulerMetrics.LaneMetrics::disabled,
@@ -208,7 +208,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void snapshotsAreImmutableAndDoNotFollowLaterEvents() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 1);
         collector.onSubmitted(MetricsFixtures.entry(1L, "chunk", ComputePriority.NORMAL));
         collector.onStarted(MetricsFixtures.entry(1L, "chunk", ComputePriority.NORMAL), 5L);
@@ -224,9 +224,8 @@ class ComputeMetricsCollectorTest {
     }
 
     @Test
-    void collectionCannotBeTurnedOffByTheRemovedSwitch() {
-        // the deprecated metrics section still passes the removed switch as false and is ignored
-        final ComputeMetricsCollector collector = this.collector(false, false, new MetricsFixtures.FakeClock());
+    void collectionAlwaysTracksEveryConsumerSubmission() {
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
 
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 1);
         collector.onSubmitted(MetricsFixtures.entry(1L, "chunk", ComputePriority.NORMAL));
@@ -237,8 +236,6 @@ class ComputeMetricsCollectorTest {
 
         final SchedulerMetrics snapshot = collector.schedulerMetrics();
 
-        assertTrue(collector.enabled(), "collection is unconditional");
-        assertTrue(snapshot.enabled());
         assertEquals(1L, snapshot.submittedTasks());
         assertEquals(1L, snapshot.completedTasks());
         assertEquals(1L, snapshot.rejectedTasks());
@@ -248,7 +245,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void queueAndWorkerGaugesFollowSamples() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
 
         collector.onQueueState(7, 100);
         collector.onWorkerState(4, 3, 1, 2);
@@ -271,7 +268,7 @@ class ComputeMetricsCollectorTest {
     @Test
     void throughputIsSampledFromCompletionCounters() {
         final MetricsFixtures.FakeClock clock = new MetricsFixtures.FakeClock();
-        final ComputeMetricsCollector collector = this.collector(true, false, clock);
+        final ComputeMetricsCollector collector = this.collector(false, clock);
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 2);
 
         long taskId = 1L;
@@ -303,23 +300,19 @@ class ComputeMetricsCollectorTest {
     }
 
     @Test
-    void cpuUtilizationIsNaNWhenDisabledAndPlausibleWhenEnabled() {
-        final ComputeMetricsCollector disabled = this.collector(true, false, new MetricsFixtures.FakeClock());
-        assertTrue(Double.isNaN(disabled.schedulerMetrics().cpuUtilization()));
+    void cpuUtilizationIsNaNUntilTheFirstSampleAndThenWhateverTheProbeReports() {
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
+        assertTrue(Double.isNaN(collector.schedulerMetrics().cpuUtilization()));
 
-        final ComputeMetricsCollector enabled = this.newCollector(
-            MetricsFixtures.settings(true, false, Duration.ofSeconds(10), true, Duration.ofHours(1)),
-            new MetricsFixtures.FakeClock()
-        );
-        enabled.sampleNow();
-        final double load = enabled.schedulerMetrics().cpuUtilization();
+        collector.sampleNow();
+        final double load = collector.schedulerMetrics().cpuUtilization();
         assertTrue(Double.isNaN(load) || (load >= 0.0d && load <= 1.0d));
     }
 
     @Test
     @Timeout(30)
     void concurrentHooksKeepEveryCounterExact() throws InterruptedException {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         collector.onConsumerRegistered(MetricsFixtures.consumer("a"), 8);
         collector.onConsumerRegistered(MetricsFixtures.consumer("b"), 8);
         final int threads = 8;
@@ -362,7 +355,7 @@ class ComputeMetricsCollectorTest {
 
     @Test
     void withdrawnSubmissionLeavesNoTrace() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
+        final ComputeMetricsCollector collector = this.collector(false, new MetricsFixtures.FakeClock());
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 4);
         final var entry = MetricsFixtures.entry(1L, "chunk", ComputePriority.HIGH);
         collector.onSubmitted(entry);
@@ -375,9 +368,9 @@ class ComputeMetricsCollectorTest {
         assertEquals(0L, snapshot.consumer("chunk").orElseThrow().submittedTasks());
     }
 
-    private ComputeMetricsCollector collector(final boolean metrics, final boolean jfr, final MetricsFixtures.FakeClock clock) {
+    private ComputeMetricsCollector collector(final boolean jfr, final MetricsFixtures.FakeClock clock) {
         return this.newCollector(
-            MetricsFixtures.settings(metrics, jfr, Duration.ofSeconds(1), false, Duration.ofHours(1)),
+            MetricsFixtures.settings(jfr, Duration.ofSeconds(1), Duration.ofHours(1)),
             clock
         );
     }

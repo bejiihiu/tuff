@@ -105,7 +105,7 @@ class ThreadsConfigParserTest {
 
         assertTrue(parsed.problems().isEmpty(), () -> "unexpected problems: " + parsed.problems());
         assertEquals(
-            new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.5d, 18.5d, 19.8d, 4, 9, 3, 2),
+            new ThreadManagementSettings.AsyncCompute.TickPressure(0.5d, 18.5d, 19.8d, 4, 9, 3, 2),
             parsed.settings().tickPressure()
         );
     }

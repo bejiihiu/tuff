@@ -453,8 +453,8 @@ public final class ComputeReport {
      */
     static String describeLaneSettings(final ComputeSettings.Lanes.Virtual virtual) {
         final StringBuilder out = new StringBuilder(INDENT).append("lane settings: virtual lane enabled, ");
-        out.append(virtual.lowPriority() ? "LOW on the virtual lane" : "LOW on the platform workers");
-        out.append(", ").append(virtual.normalSpill() ? "NORMAL spills when saturated" : "NORMAL never spills");
+        out.append("LOW on the virtual lane");
+        out.append(", NORMAL spills when saturated");
         out.append(", max-concurrent ").append(virtual.maxConcurrent());
         out.append(", spill after ").append(virtual.spillWait().toMillis()).append(" ms");
         if (virtual.spillQueueDepth() == 0) {

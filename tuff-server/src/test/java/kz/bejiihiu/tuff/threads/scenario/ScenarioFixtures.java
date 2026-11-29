@@ -368,11 +368,6 @@ final class ScenarioFixtures {
     static final class RefusingMetrics implements ResourceMetrics {
 
         @Override
-        public boolean enabled() {
-            throw new UnsupportedOperationException("the scenario reads the sampler, not the manager metrics");
-        }
-
-        @Override
         public ResourceSnapshot snapshot() {
             throw new UnsupportedOperationException("the scenario reads the sampler, not the manager metrics");
         }
@@ -576,29 +571,21 @@ final class ScenarioFixtures {
     }
 
     static ThreadManagementSettings settings(
-        final boolean computeManaged,
         final int reserveCores,
-        final boolean loadShedding,
-        final ThreadManagementSettings.AsyncCompute.TickPressure pressure,
-        final boolean metricsEnabled
+        final ThreadManagementSettings.AsyncCompute.TickPressure pressure
     ) {
         return new ThreadManagementSettings(
-            true,
-            new ThreadManagementSettings.Resources(true, reserveCores, -1, loadShedding),
+            new ThreadManagementSettings.Resources(reserveCores, -1),
             ThreadManagementSettings.Lifecycle.defaults(),
             ThreadManagementSettings.RegionExecution.defaults(),
-            new ThreadManagementSettings.AsyncCompute(computeManaged, -1, pressure),
-            new ThreadManagementSettings.Pools(
-                ThreadManagementSettings.PoolSettings.defaults(),
-                ThreadManagementSettings.PoolSettings.defaults(),
-                new ThreadManagementSettings.PoolSettings(computeManaged, true)
-            ),
-            new ThreadManagementSettings.Metrics(metricsEnabled, true, true)
+            new ThreadManagementSettings.AsyncCompute(pressure),
+            ThreadManagementSettings.Pools.defaults(),
+            ThreadManagementSettings.Metrics.defaults()
         );
     }
 
-    static ThreadManagementSettings.AsyncCompute.TickPressure pressure(final boolean enabled) {
-        return new ThreadManagementSettings.AsyncCompute.TickPressure(enabled, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
+    static ThreadManagementSettings.AsyncCompute.TickPressure pressure() {
+        return new ThreadManagementSettings.AsyncCompute.TickPressure(0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
     }
 
     /**

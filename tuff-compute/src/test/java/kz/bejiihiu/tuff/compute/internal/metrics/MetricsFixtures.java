@@ -39,7 +39,6 @@ final class MetricsFixtures {
         return ComputeConsumer.of(
             id,
             new ConsumerPolicy(
-                false,
                 defaults.concurrencyLimit(),
                 defaults.maxQueuedTasks(),
                 defaults.fairShareWeight(),
@@ -50,21 +49,19 @@ final class MetricsFixtures {
     }
 
     static ComputeSettings settings(
-        final boolean metricsEnabled,
         final boolean jfrEnabled,
         final Duration throughputWindow,
-        final boolean sampleCpu,
         final Duration sampleInterval
     ) {
         final ComputeSettings defaults = ComputeSettings.defaults();
         return new ComputeSettings(
-            defaults.enabled(),
             defaults.workers(),
             defaults.queue(),
             defaults.scheduling(),
             defaults.consumers(),
-            new ComputeSettings.Metrics(metricsEnabled, jfrEnabled, throughputWindow, sampleCpu, sampleInterval),
+            new ComputeSettings.Metrics(jfrEnabled, throughputWindow, sampleInterval),
             defaults.adaptive(),
+            defaults.lanes(),
             defaults.shutdownGracePeriod()
         );
     }

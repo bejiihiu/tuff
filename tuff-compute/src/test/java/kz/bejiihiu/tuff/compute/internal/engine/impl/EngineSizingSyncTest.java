@@ -161,7 +161,6 @@ class EngineSizingSyncTest {
     @Test
     void snapshotsExposeEvictionsAndCancellationReasons() throws Exception {
         final ConsumerPolicy dropOldest = new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             1,
             1.0d,

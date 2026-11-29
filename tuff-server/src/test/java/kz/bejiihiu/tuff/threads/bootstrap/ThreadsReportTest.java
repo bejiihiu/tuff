@@ -301,7 +301,7 @@ class ThreadsReportTest {
     @Test
     void theReserveLineExplainsTheCriticalReserveAndTheShed() {
         final SheddingReport report = new SheddingReport(
-            2, true, SheddingReport.State.SHEDDING, 1, List.of(PoolId.COMPUTE),
+            2, SheddingReport.State.SHEDDING, 1, List.of(PoolId.COMPUTE),
             "load shedding withholding 1 core(s) from compute while a critical pool waits; "
                 + "2 core(s) held for the critical lanes"
         );
@@ -310,8 +310,7 @@ class ThreadsReportTest {
         );
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         final ThreadManagementSettings settings = new ThreadManagementSettings(
-            defaults.enabled(),
-            new ThreadManagementSettings.Resources(true, 1, -1, true),
+            new ThreadManagementSettings.Resources(1, -1),
             defaults.lifecycle(),
             defaults.regionExecution(),
             defaults.asyncCompute(),
@@ -341,7 +340,7 @@ class ThreadsReportTest {
     @Test
     void aDormantSheddingPolicySaysWhyItCannotFire() {
         final SheddingReport dormant = new SheddingReport(
-            1, true, SheddingReport.State.DORMANT, 0, List.of(),
+            1, SheddingReport.State.DORMANT, 0, List.of(),
             "1 core(s) held for the critical lanes; load shedding on but dormant: no critical pool can "
                 + "lease capacity (region and network are at most L2), so the trigger cannot fire"
         );
@@ -362,13 +361,12 @@ class ThreadsReportTest {
     void anEmptyPoolListWithPerPoolOffIsNotReportedAsNoPools() {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         final ThreadManagementSettings settings = new ThreadManagementSettings(
-            defaults.enabled(),
             defaults.resources(),
             defaults.lifecycle(),
             defaults.regionExecution(),
             defaults.asyncCompute(),
             defaults.executionPools(),
-            new ThreadManagementSettings.Metrics(true, false, true)
+            new ThreadManagementSettings.Metrics(false, true)
         );
         final ResourceSnapshot snapshot = new ResourceSnapshot(
             Instant.EPOCH, 8, 1, 2, 1, 1, 2, 0.0d, 0.0d, -1.0d, List.of(), List.of(), Set.of()
@@ -386,8 +384,7 @@ class ThreadsReportTest {
     private static ThreadManagementSettings settingsWithShedding() {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         return new ThreadManagementSettings(
-            defaults.enabled(),
-            new ThreadManagementSettings.Resources(true, 1, -1, true),
+            new ThreadManagementSettings.Resources(1, -1),
             defaults.lifecycle(),
             defaults.regionExecution(),
             defaults.asyncCompute(),
@@ -399,13 +396,12 @@ class ThreadsReportTest {
     private static ThreadManagementSettings settingsWithPressure() {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         final ThreadManagementSettings.AsyncCompute.TickPressure policy =
-            new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
+            new ThreadManagementSettings.AsyncCompute.TickPressure(0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
         return new ThreadManagementSettings(
-            defaults.enabled(),
             defaults.resources(),
             defaults.lifecycle(),
             defaults.regionExecution(),
-            new ThreadManagementSettings.AsyncCompute(false, -1, policy),
+            new ThreadManagementSettings.AsyncCompute(policy),
             defaults.executionPools(),
             defaults.metrics()
         );

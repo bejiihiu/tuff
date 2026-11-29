@@ -39,7 +39,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     @Test
     void newControllerDoesNothingUntilStarted() {
         final TestComputeClock clock = new TestComputeClock();
-        final ComputeSettings settings = settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d);
+        final ComputeSettings settings = settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d);
         final AimdAdaptiveConcurrencyController controller = new AimdAdaptiveConcurrencyController(
             settings, clock, 3, AdaptiveTestSupport.PROCESSORS, null, OptionalDouble::empty);
 
@@ -59,7 +59,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     @Test
     void startIsIdempotentAndResetsTheWindow() {
         final TestComputeClock clock = new TestComputeClock();
-        final ComputeSettings settings = settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d);
+        final ComputeSettings settings = settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d);
         final AimdAdaptiveConcurrencyController controller = new AimdAdaptiveConcurrencyController(
             settings, clock, 2, AdaptiveTestSupport.PROCESSORS, null, OptionalDouble::empty);
 
@@ -74,7 +74,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void growsUnderSustainedBacklog() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
+            controller(settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
 
         int previous = controller.currentLimit();
         for (int window = 0; window < 6; window++) {
@@ -96,7 +96,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void shrinksWhenThePoolStaysIdle() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 8);
+            controller(settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 8);
 
         int previous = controller.currentLimit();
         for (int window = 0; window < 6; window++) {
@@ -116,7 +116,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void respectsTheConfiguredCeiling() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 4, 1, 0.5d, 0.5d, 0.8d), clock, 2);
+            controller(settings(automatic(1, 8), 1, 4, 1, 0.5d, 0.5d, 0.8d), clock, 2);
 
         for (int window = 0; window < 8; window++) {
             clock.advance(WINDOW);
@@ -133,7 +133,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void respectsTheConfiguredFloor() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(3, 8), true, 3, 8, 1, 0.5d, 0.5d, 0.8d), clock, 6);
+            controller(settings(automatic(3, 8), 3, 8, 1, 0.5d, 0.5d, 0.8d), clock, 6);
 
         for (int window = 0; window < 6; window++) {
             clock.advance(WINDOW);
@@ -150,7 +150,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void cooldownPreventsRapidResizes() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
+            controller(settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
 
         clock.advance(WINDOW);
         feed(controller, 20, 5L, 100L);
@@ -176,9 +176,9 @@ class AimdAdaptiveConcurrencyControllerTest {
     @Test
     void theControllerAlwaysSteers() {
         final TestComputeClock clock = new TestComputeClock();
-        // the removed switch is still passed here, and it must not be able to freeze the controller
+        // there is no off switch left to pass; a load window must always steer the controller
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), false, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 4);
+            controller(settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 4);
 
         assertEquals(4, controller.currentLimit());
 
@@ -193,7 +193,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void explicitWorkerCountWinsOverAdaptiveSizing() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(fixed(4), true, 1, -1, 1, 0.5d, 0.5d, 0.8d), clock, 4);
+            controller(settings(fixed(4), 1, -1, 1, 0.5d, 0.5d, 0.8d), clock, 4);
 
         for (int window = 0; window < 5; window++) {
             clock.advance(WINDOW);
@@ -208,7 +208,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void extremeMetricsStayInsideTheBounds() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 1, 1.0d, 0.5d, 0.8d), clock, 2);
+            controller(settings(automatic(1, 8), 1, 8, 1, 1.0d, 0.5d, 0.8d), clock, 2);
 
         for (int window = 0; window < 6; window++) {
             clock.advance(WINDOW);
@@ -228,7 +228,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void failedSamplesAreDropped() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 4);
+            controller(settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 4);
 
         for (int i = 0; i < 50; i++) {
             controller.recordSample(1_000_000L, 2_000_000L, true);
@@ -245,7 +245,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void zeroExecutionTimeDoesNotDivideByZero() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 4);
+            controller(settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 4);
 
         clock.advance(WINDOW);
         feed(controller, 5, 0L, 0L);
@@ -261,7 +261,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void snapshotReportsTheLastWindow() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
+            controller(settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
 
         clock.advance(WINDOW);
         feed(controller, 20, 5L, 100L);
@@ -283,7 +283,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     void stopFreezesTheLimit() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 3);
+            controller(settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 3);
 
         controller.stop();
         clock.advance(WINDOW);
@@ -298,7 +298,7 @@ class AimdAdaptiveConcurrencyControllerTest {
     @Test
     void idleShrinkUsesBusyWorkersWhenTheyAreKnown() {
         final TestComputeClock clock = new TestComputeClock();
-        final ComputeSettings settings = settings(automatic(1, 8), true, 1, 8, 1, 0.5d, 0.5d, 0.8d);
+        final ComputeSettings settings = settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d);
         final AtomicInteger busy = new AtomicInteger(8);
         final AimdAdaptiveConcurrencyController controller = new AimdAdaptiveConcurrencyController(
             settings, clock, 8, AdaptiveTestSupport.PROCESSORS, busy::get, OptionalDouble::empty);
@@ -355,15 +355,15 @@ class AimdAdaptiveConcurrencyControllerTest {
     }
 
     private static ComputeSettings jfrSettings() {
-        final ComputeSettings base = settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d);
+        final ComputeSettings base = settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d);
         return new ComputeSettings(
-            base.enabled(),
             base.workers(),
             base.queue(),
             base.scheduling(),
             base.consumers(),
             new ComputeSettings.Metrics(true, Duration.ofSeconds(10), Duration.ofSeconds(1)),
             base.adaptive(),
+            base.lanes(),
             base.shutdownGracePeriod());
     }
 }

@@ -62,29 +62,6 @@ public record SheddingReport(
     }
 
     /**
-     * Creates a report of a caller that still passes the removed switch.
-     *
-     * @param criticalReserveCores cores the non critical pools may not take
-     * @param enabled              ignored, the policy is always evaluated
-     * @param state                what the policy is doing
-     * @param shedCores            cores withheld right now
-     * @param pools                pools whose capacity is reduced
-     * @param summary              one printable line
-     * @deprecated the policy has no off switch; call the canonical constructor instead.
-     */
-    @Deprecated(forRemoval = true)
-    public SheddingReport(
-        final int criticalReserveCores,
-        final boolean enabled,
-        final State state,
-        final int shedCores,
-        final List<PoolId> pools,
-        final String summary
-    ) {
-        this(criticalReserveCores, state, shedCores, pools, summary);
-    }
-
-    /**
      * Creates the report of a controller that reserves nothing and sheds nothing.
      *
      * <p>Used by hand-built snapshots and by implementations that do not do capacity sharing. It is a
