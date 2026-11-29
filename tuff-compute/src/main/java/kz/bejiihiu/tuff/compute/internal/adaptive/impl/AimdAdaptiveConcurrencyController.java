@@ -85,6 +85,38 @@ import org.jspecify.annotations.Nullable;
  *     from saturation fast, probe towards it slowly.</li>
  * </ul>
  *
+ * <h2>One sizing policy: pressure and congestion</h2>
+ *
+ * <p>This controller is the only component that decides how big the pool is, and every decision comes
+ * from exactly one of two signals. The sample gate chooses between them, so they never disagree
+ * inside one window:
+ *
+ * <ul>
+ *     <li><b>queue pressure</b> - the window finished no task (fewer than {@code minSamples}) but the
+ *     queue holds at least {@link #pressureDepth()} waiting entries. That is a stalled pool: work
+ *     cannot start, usually because the running bodies block on each other or on the outside world,
+ *     so there is no latency to measure and the queue depth is the only honest input. It grows by the
+ *     same bounded additive step as AIMD, stops at {@code maxLimit}, and is a no-op while the process
+ *     has no CPU headroom;</li>
+ *     <li><b>congestion (AIMD)</b> - tasks do finish, so wait and execution time are measurable. A
+ *     short queue with filled slots grows, a queue that hurts shrinks, an idle pool shrinks only
+ *     after {@value #IDLE_WINDOWS_BEFORE_SHRINK} quiet windows.</li>
+ * </ul>
+ *
+ * <p>Neither signal can produce a size on its own: both write through {@link #apply(int,
+ * DecisionReason)}, and the engine applies the single returned number under one lock. So there is
+ * exactly one writer of the pool size at any moment, never a pressure grower racing a latency
+ * shrinker, and the oscillating case the dead band covers is unreachable by construction.
+ *
+ * <p>Hysteresis, in order of the three places it lives:
+ * <ul>
+ *     <li>pressure needs the depth to reach the current limit, and that bar rises with every grow, so
+ *     a grown pool immediately looks less pressed;</li>
+ *     <li>the gap between "grow" (depth at the limit) and "shrink from idleness" (depth zero for
+ *     three windows) is a dead band that absorbs bursty load;</li>
+ *     <li>the decision interval is the cooldown: no second size change inside one window.</li>
+ * </ul>
+ *
  * <p>Everything time related goes through {@link ComputeClock}, which makes the whole state machine
  * testable without a single sleep.
  *
@@ -100,7 +132,10 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>The controller owns no thread. {@link #start()} only arms the evaluation window; the engine's
  * timer calls {@link #evaluate()} and pushes the returned number into the worker pool, the
- * concurrency gate and the quota controller. {@link #stop()} freezes the limit where it is.
+ * concurrency gate and the quota controller. {@link #stop()} freezes the limit where it is. When the
+ * engine has to apply a number other than the decision (the worker floor or the processor budget
+ * clamped it) it reports that back through {@link #syncAppliedLimit(int)}, so the next decision
+ * starts from what is really running instead of re-asking for a size the pool refused.
  */
 public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurrencyController {
 
@@ -380,6 +415,19 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
     }
 
     @Override
+    public void syncAppliedLimit(final int appliedLimit) {
+        Preconditions.checkAtLeast(appliedLimit, 1, "appliedLimit");
+        this.decisionLock.lock();
+        try {
+            final int clamped = Math.clamp(appliedLimit, this.minLimit, this.maxLimit);
+            this.current = clamped;
+            this.desired = clamped;
+        } finally {
+            this.decisionLock.unlock();
+        }
+    }
+
+    @Override
     public void recordSample(final long queueWaitNanos, final long executionNanos, final boolean failed) {
         if (failed) {
             this.failedSamples.incrementAndGet();
@@ -435,12 +483,21 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
         this.idleWindows = idle ? this.idleWindows + 1 : 0;
 
         if (window.totalSamples() < this.minSamples) {
-            if (idle && this.idleWindows >= IDLE_WINDOWS_BEFORE_SHRINK) {
-                if (!this.shrink(DecisionReason.SHRINK_IDLE)) {
-                    this.hold(DecisionReason.AT_MINIMUM);
+            if (idle) {
+                if (this.idleWindows >= IDLE_WINDOWS_BEFORE_SHRINK) {
+                    if (!this.shrink(DecisionReason.SHRINK_IDLE)) {
+                        this.hold(DecisionReason.AT_MINIMUM);
+                    }
+                } else {
+                    this.hold(DecisionReason.HOLD_IDLE_PENDING);
                 }
+                return this.current;
+            }
+            if (this.stalled(window)) {
+                this.growUnderPressure();
             } else {
-                this.hold(idle ? DecisionReason.HOLD_IDLE_PENDING : DecisionReason.INSUFFICIENT_SAMPLES);
+                // some work waits, but not enough to prove the pool is the bottleneck: do nothing
+                this.hold(DecisionReason.INSUFFICIENT_SAMPLES);
             }
             return this.current;
         }
@@ -615,13 +672,67 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
             this.hold(DecisionReason.HOLD_CAUTIOUS);
             return;
         }
-        this.grow();
+        this.grow(DecisionReason.GROW_BACKLOG);
     }
 
-    private void grow() {
+    /**
+     * Checks whether a window without completions still describes a pool that is too small.
+     *
+     * <p>At least {@link #pressureDepth()} entries have to wait for a slot. Below that the pool is
+     * merely behind by a moment, which is not worth a thread; above it the workers are the limit.
+     *
+     * @param window aggregated window
+     * @return {@code true} when the queue is over the pressure depth
+     */
+    private boolean stalled(final Window window) {
+        return window.queueSeen() && window.maxQueued() >= this.pressureDepth();
+    }
+
+    /**
+     * Queue depth, in waiting tasks, from which a stalled pool counts as being under pressure.
+     *
+     * <p>One full generation of work per slot is the bar: with fewer entries waiting, one worker
+     * completing a task is enough to dig the queue out. The bar moves with the limit, so a grow
+     * immediately makes the same backlog look less pressing. That is the hysteresis of the pressure
+     * signal, and the reason it climbs one step at a time instead of jumping to the ceiling.
+     *
+     * @return the depth that counts as pressure, at least {@code 2}
+     */
+    private int pressureDepth() {
+        return Math.max(2, this.current);
+    }
+
+    /**
+     * Grows the pool for a stalled backlog, with the same bounds and slow start as a congestion grow.
+     *
+     * <p>No utilisation or wait check here: the whole point of the signal is that no task finished,
+     * so there is nothing to measure but the depth. The CPU guard stays, because a machine that is
+     * already full cannot profit from another thread even when the queue is deep.
+     */
+    private void growUnderPressure() {
+        if (this.cpuBudgetExhausted()) {
+            this.growthWindows = 0;
+            this.hold(DecisionReason.HOLD_CPU_BUDGET);
+            return;
+        }
+        if (this.current >= this.maxLimit) {
+            this.growthWindows = 0;
+            this.hold(DecisionReason.AT_MAXIMUM);
+            return;
+        }
+        this.growthWindows++;
+        final int required = this.cautiousGrowth ? GROWTH_WINDOWS_AFTER_SHRINK : 1;
+        if (this.growthWindows < required) {
+            this.hold(DecisionReason.HOLD_CAUTIOUS);
+            return;
+        }
+        this.grow(DecisionReason.GROW_PRESSURE);
+    }
+
+    private void grow(final DecisionReason reason) {
         final int step = Math.clamp((int) Math.round(this.current * this.increaseStep), 1, MAX_INCREASE_STEP);
         final int next = Math.min(this.maxLimit, this.current + step);
-        this.apply(next, DecisionReason.GROW_BACKLOG);
+        this.apply(next, reason);
         this.growthWindows = 0;
         this.cautiousGrowth = false;
     }
@@ -755,6 +866,12 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
          * Growing because of a backlog with short waits, filled slots and CPU headroom.
          */
         GROW_BACKLOG,
+
+        /**
+         * Growing because the queue holds more waiting work than the pool has slots and no task
+         * finished in the window, so there is no latency signal to read.
+         */
+        GROW_PRESSURE,
 
         /**
          * Shrinking because the queue wait grew relative to service time.

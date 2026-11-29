@@ -79,6 +79,20 @@ public interface AdaptiveConcurrencyController {
     }
 
     /**
+     * Records the limit the engine actually applied when it had to differ from the decision.
+     *
+     * <p>The engine owns the pool and the quota, so it is the one that knows whether a requested size
+     * fitted the worker floor and the processor budget. Without this the controller would keep a
+     * number the pool never took and push it again on the next evaluation, which shows up as a resize
+     * nobody asked for.
+     *
+     * @param appliedLimit size the pool actually runs at, at least {@code 1}
+     */
+    default void syncAppliedLimit(final int appliedLimit) {
+        // a controller that cannot be out of step with the pool keeps its own number
+    }
+
+    /**
      * Records one finished task.
      *
      * <p>Samples are aggregated in a fixed size window. Samples for tasks that were cancelled after

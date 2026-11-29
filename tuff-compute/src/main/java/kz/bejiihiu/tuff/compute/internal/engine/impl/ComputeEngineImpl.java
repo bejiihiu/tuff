@@ -156,12 +156,23 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     private volatile int workerCeiling;
 
     /**
-     * Serializes every writer of the pool size: submission driven growth, janitor autoscaling,
-     * adaptive decisions and budget changes. The pool size, its concurrency gate and the quota
-     * controller's total limit are moved together inside this lock, so a limit can never be left
-     * behind on either side of a resize.
+     * Serializes every writer of the pool size: adaptive decisions (queue pressure and congestion),
+     * processor budget changes and the shutdown that freezes both. The pool size, its concurrency
+     * gate and the quota controller's total limit are moved together inside this lock, so a limit can
+     * never be left behind on either side of a resize.
+     *
+     * <p>The stop of the pool is a write of the same state, which is why it takes this lock too,
+     * instead of relying on the pool noticing a shutdown flag halfway through a resize. There is
+     * exactly one writer at any moment: the adaptive decision owner either writes here or never runs.
      */
     private final Object sizingLock = new Object();
+
+    /**
+     * Set under {@link #sizingLock} right before the pool is stopped. Every later writer is a no-op,
+     * so a resize can never race the stop or resurrect a pool that is going down. Volatile because
+     * the adaptive path reads it before it takes the lock, to skip a decision it could not apply.
+     */
+    private volatile boolean sizingFrozen;
 
     private final ComputeQueue queue;
     private final QuotaController quota;
@@ -612,14 +623,14 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     void evaluateAdaptiveNow() {
         final AdaptiveConcurrencyController controller = this.adaptive;
         final DynamicWorkerPool currentPool = this.pool;
-        if (controller == null || currentPool == null || this.workersDeferred) {
+        if (controller == null || currentPool == null || this.workersDeferred || this.sizingFrozen) {
             return;
         }
         final int requested = controller.evaluate();
-        // the processor budget is a hard ceiling for the controller's decisions; the controller still
-        // owns the short-term limit inside that ceiling
-        final int budgetTarget = this.settings.workers().resolveThreadCount(this.processorBudget);
-        final int limit = Math.min(requested, budgetTarget);
+        // the processor budget is a hard ceiling, not the size the budget resolved at construction: an
+        // automatic pool starts one processor short and is allowed to grow into the rest when the
+        // queue asks for it. Capping at resolveThreadCount would freeze the pool at its start size.
+        final int limit = Math.min(requested, this.ceilingFor(this.processorBudget));
         if (limit == this.appliedLimit.get()) {
             return;
         }
@@ -1165,9 +1176,19 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             return;
         }
         synchronized (this.sizingLock) {
+            if (this.sizingFrozen) {
+                // the pool is going down; a size chosen a moment ago must not reopen it
+                return;
+            }
             currentPool.resize(target);
             // the pool owns the min/max clamp, so the limit follows the applied size, not the request
             final int applied = currentPool.desiredWorkers();
+            final AdaptiveConcurrencyController controller = this.adaptive;
+            if (controller != null && controller.currentLimit() != applied) {
+                // the request was clamped (worker floor, processor budget, pool ceiling): tell the
+                // controller what is really running, or it would repeat the same request every window
+                controller.syncAppliedLimit(applied);
+            }
             currentPool.setConcurrencyLimit(applied);
             // the quota resolves relative limits against the total execution capacity, so the
             // virtual lane permits are part of the number too
@@ -1250,10 +1271,15 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
                 this.terminated.countDown();
                 return;
             }
-            if (immediate) {
-                currentPool.shutdownNow();
-            } else {
-                currentPool.shutdown();
+            // the stop is a write of the pool like any resize: same lock, and it freezes every later
+            // writer so a decision taken a moment ago cannot grow the pool while it goes down
+            synchronized (this.sizingLock) {
+                this.sizingFrozen = true;
+                if (immediate) {
+                    currentPool.shutdownNow();
+                } else {
+                    currentPool.shutdown();
+                }
             }
             final long graceNanos = Durations.toNanosSaturated(gracePeriod);
             final Thread thread = this.threads.named(
@@ -1381,6 +1407,11 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     private void abortStart() {
+        synchronized (this.sizingLock) {
+            // startup failed after the runtime existed: freeze sizing before the pool goes away, the
+            // same way a normal shutdown does
+            this.sizingFrozen = true;
+        }
         this.stopAdaptiveTimer();
         this.stopJanitor();
         final VirtualLane lane = this.virtualLane;
