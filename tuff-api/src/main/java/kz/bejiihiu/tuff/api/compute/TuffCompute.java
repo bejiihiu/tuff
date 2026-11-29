@@ -19,7 +19,7 @@ import org.jspecify.annotations.Nullable;
  * <pre>{@code
  * final AsyncComputeScheduler compute = TuffCompute.scheduler().orElse(null);
  * if (compute == null) {
- *     getLogger().warning("Tuff compute is disabled; using the synchronous fallback");
+ *     getLogger().warning("Tuff compute is unavailable; using the synchronous fallback");
  *     return;
  * }
  * final CompletableFuture<Pathfinder.PathResult> route = compute.submit(ComputePriority.NORMAL, () -> plan(snapshot));
@@ -27,8 +27,11 @@ import org.jspecify.annotations.Nullable;
  * }</pre>
  *
  * <p>All methods here are thread safe. The accessor is intentionally independent of the Bukkit
- * services system: the engine exists before plugins are enabled, may be disabled entirely by
- * configuration, and is not owned by any plugin.
+ * services system: the engine exists before plugins are enabled and is not owned by any plugin.
+ *
+ * <p>Every server runs the engine. {@code config/tuff.yml} carries limits only, so there is no
+ * configuration that produces a server without it: an empty accessor always means "failed to start",
+ * "not installed yet" or "shutting down", never "configured off".
  *
  * <p>Next to the scheduler, the bootstrap publishes an optional {@link ReliefApi} with
  * {@link #installRelief(ReliefApi)}. It is a separate entry on purpose: relief work has its own
@@ -47,9 +50,9 @@ public final class TuffCompute {
     /**
      * Returns the installed compute scheduler, if the engine is available.
      *
-     * <p>An empty result means the engine is disabled in the server configuration, failed to start,
-     * or the server has not installed it yet. This method never throws, so it is the right choice
-     * for code that has a fallback.
+     * <p>An empty result means the engine failed to start, has not been installed yet, or the server is
+     * already shutting down. This method never throws, so it is the right choice for code that has a
+     * fallback.
      *
      * @return the installed scheduler, or an empty optional when the engine is unavailable
      */
@@ -65,15 +68,15 @@ public final class TuffCompute {
      * instead of producing a {@link NullPointerException} later.
      *
      * @return the installed scheduler, never {@code null}
-     * @throws IllegalStateException if the engine is disabled, failed to start, or is not installed
-     *     yet
+     * @throws IllegalStateException if the engine failed to start, is not installed yet, or the server
+     *     is shutting down
      */
     public static AsyncComputeScheduler require() {
         final @Nullable AsyncComputeScheduler scheduler = INSTALLED.get();
         if (scheduler == null) {
             throw new IllegalStateException(
-                "The Tuff compute engine is not available. It is either disabled in config/tuff.yml, "
-                    + "failed to start, or has not been installed yet. Check the server log, or use "
+                "The Tuff compute engine is not available: it failed to start, has not been installed "
+                    + "yet, or the server is shutting down. Check the server log, or use "
                     + "TuffCompute.scheduler() if your plugin can work without it."
             );
         }

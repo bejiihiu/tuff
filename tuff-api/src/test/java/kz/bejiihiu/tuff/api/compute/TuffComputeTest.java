@@ -45,8 +45,12 @@ class TuffComputeTest {
         final IllegalStateException exception = assertThrows(IllegalStateException.class, TuffCompute::require);
 
         assertTrue(exception.getMessage().contains("not available"));
-        assertTrue(exception.getMessage().contains("config/tuff.yml"));
+        assertTrue(exception.getMessage().contains("failed to start"), "the first real cause is named");
+        assertTrue(exception.getMessage().contains("shutting down"), "the transient shutdown window is named");
         assertTrue(exception.getMessage().contains("TuffCompute.scheduler()"));
+        // there is no switch that removes the engine, so the message must not suggest one exists
+        assertFalse(exception.getMessage().contains("disabled"), "an always-on engine cannot be configured off");
+        assertFalse(exception.getMessage().contains("tuff.yml"), "the config carries limits, not an enable flag");
         assertFalse(TuffCompute.isAvailable());
     }
 

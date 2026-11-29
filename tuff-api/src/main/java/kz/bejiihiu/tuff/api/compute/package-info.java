@@ -22,8 +22,9 @@
  * world state from a task body; compute a self contained snapshot and deliver the result through
  * {@link kz.bejiihiu.tuff.api.compute.ComputeHandoff}.
  *
- * <p>When the engine is disabled in the server configuration, {@link
- * kz.bejiihiu.tuff.api.compute.TuffCompute#scheduler()} is empty. Plugins that can work without it
+ * <p>When the engine failed to start, has not been installed yet, or the server is shutting down,
+ * {@link kz.bejiihiu.tuff.api.compute.TuffCompute#scheduler()} is empty. No configuration produces
+ * that state: {@code config/tuff.yml} carries limits only. Plugins that can work without the engine
  * should fall back to their own code path; plugins that cannot should say so during enable.
  */
 @NullMarked
