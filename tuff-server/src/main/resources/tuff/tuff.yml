@@ -21,7 +21,7 @@
 # The file is read at startup and re-read by /tuff reload. Most settings are baked into the running
 # pools (workers, queue capacity, scheduling, metrics, adaptive, lanes, the shutdown grace period and
 # the whole thread-management section); the reload log lists them as "takes effect after a restart".
-# Only compute consumer policies can change on a live pool.
+# Live keys: compute consumer policies and the queue overflow policy.
 
 thread-management:
   resources:

@@ -11,8 +11,9 @@ import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
  * switches come from {@code thread-management.metrics} and only decide how much of a pass is
  * published; there is no value that stops a pass. The two intervals are not in the settings model, so
  * they live here with defaults that match the design: sample at most once per second, and scan for
- * unaccounted threads at most once per half minute. Both are read on every call, which is what makes
- * the detail switches live reloadable without rebuilding the manager.
+ * unaccounted threads at most once per half minute. The whole policy is fixed for the lifetime of
+ * the manager: a change in {@code config/tuff.yml} needs a restart, and {@code /tuff reload} lists
+ * the metrics keys as deferred.
  *
  * @param perPool              whether pool snapshots and saturation are published
  * @param perThread            whether the per thread list is published

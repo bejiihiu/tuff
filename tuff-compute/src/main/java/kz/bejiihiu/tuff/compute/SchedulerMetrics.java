@@ -150,8 +150,9 @@ public interface SchedulerMetrics {
     /**
      * Returns the current adaptive concurrency limit.
      *
-     * <p>The limit caps how many tasks the pool claims at once and may be lower than
-     * {@link #totalWorkers()} while adaptive concurrency is throttling the pool.
+     * <p>The limit is the number of tasks the pool claims at once. Adaptive concurrency and the
+     * processor budget move it, and the pool size moves with it, so it tracks
+     * {@link #totalWorkers()} instead of lagging behind it.
      *
      * @return maximum number of concurrently executing tasks
      */
