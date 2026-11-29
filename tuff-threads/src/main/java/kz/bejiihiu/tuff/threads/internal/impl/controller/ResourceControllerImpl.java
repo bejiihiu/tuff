@@ -375,6 +375,49 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     }
 
     @Override
+    public Lease admit(final LeaseRequest request) {
+        Objects.requireNonNull(request, "request");
+        final PoolId poolId = request.pool();
+        if (!request.immediate()) {
+            throw new IllegalArgumentException(
+                "admission for pool '" + poolId + "' is a non blocking decision; send maxWait zero"
+            );
+        }
+        if (this.closed) {
+            throw new IllegalStateException(
+                "the thread manager is not running; pool '" + poolId + "' cannot admit work"
+            );
+        }
+        final @Nullable PoolState state = this.state(poolId);
+        if (state == null) {
+            throw new IllegalStateException("pool '" + poolId + "' is not registered with the thread manager");
+        }
+        if (!state.managed) {
+            throw new IllegalStateException(
+                "pool '" + poolId + "' is registered below capacity coverage; raise it to L3 before admitting work"
+            );
+        }
+        final Thread caller = Thread.currentThread();
+        final long now = this.clock.nanoTime();
+        this.lock.lock();
+        try {
+            if (this.closed) {
+                throw new IllegalStateException(
+                    "the thread manager stopped while pool '" + poolId + "' was admitting work"
+                );
+            }
+            final @Nullable LeaseImpl granted = this.tryGrantAdmissionLocked(state, request, now, caller);
+            if (granted != null) {
+                return granted;
+            }
+        } finally {
+            this.lock.unlock();
+        }
+        this.emitTimedOut(request);
+        throw new LeaseTimeoutException(poolId, Duration.ZERO);
+    }
+
+    @Override
     public void release(final Lease lease) {
         Objects.requireNonNull(lease, "lease");
         if (!(lease instanceof LeaseImpl impl) || impl.owner() != this) {
@@ -569,16 +612,17 @@ public final class ResourceControllerImpl implements ThreadResourceController {
      * holder is the thread that requested the lease, not the one releasing it, so the nested acquire
      * bookkeeping stays correct when release happens on another thread.
      *
-     * @param pool   pool the permit belongs to
-     * @param global whether the permit also held shared background admission
-     * @param holder thread that asked for the lease
+     * @param pool     pool the permit belongs to
+     * @param global   whether the permit also held shared background admission
+     * @param capacity whether the permit consumed one unit of the pool's capacity
+     * @param holder   thread that asked for the lease
      */
-    void releasePermit(final PoolId pool, final boolean global, final Thread holder) {
+    void releasePermit(final PoolId pool, final boolean global, final boolean capacity, final Thread holder) {
         final boolean capacityChanged;
         this.lock.lock();
         try {
             final @Nullable PoolState state = this.ledger.states().get(pool);
-            if (state != null && state.inUse > 0) {
+            if (capacity && state != null && state.inUse > 0) {
                 state.inUse--;
             }
             if (global && this.globalInUse > 0) {
@@ -856,7 +900,39 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             this.globalInUse++;
         }
         this.heldPermits.merge(caller, 1, Integer::sum);
-        return new LeaseImpl(this, this.uids.incrementAndGet(), state.id, now, request.deadlineNanos(), global, caller);
+        return new LeaseImpl(
+            this, this.uids.incrementAndGet(), state.id, now, request.deadlineNanos(), global, true, caller
+        );
+    }
+
+    /**
+     * Grants one unit of the global admission counter without taking pool capacity.
+     *
+     * <p>That is the whole difference from {@link #tryGrantLocked}: a critical pool bypasses the
+     * global cap by policy, so it has nothing to admit against and is refused here; every other pool
+     * only has to see the global counter below its limit. The pool's own permits stay untouched,
+     * because the caller (the compute engine) already bounds its own concurrency.
+     *
+     * @param state   pool state
+     * @param request admission request
+     * @param now     grant moment
+     * @param caller  thread that asked for admission
+     * @return the lease, or {@code null} when the global cap is reached
+     */
+    private @Nullable LeaseImpl tryGrantAdmissionLocked(
+        final PoolState state,
+        final LeaseRequest request,
+        final long now,
+        final Thread caller
+    ) {
+        if (state.critical || (this.globalLimit >= 0 && this.globalInUse >= this.globalLimit)) {
+            return null;
+        }
+        this.globalInUse++;
+        this.heldPermits.merge(caller, 1, Integer::sum);
+        return new LeaseImpl(
+            this, this.uids.incrementAndGet(), state.id, now, request.deadlineNanos(), true, false, caller
+        );
     }
 
     /**

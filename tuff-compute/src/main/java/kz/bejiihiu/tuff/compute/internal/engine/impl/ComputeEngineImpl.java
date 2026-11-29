@@ -52,6 +52,7 @@ import kz.bejiihiu.tuff.compute.internal.queue.QuotaController;
 import kz.bejiihiu.tuff.compute.internal.queue.impl.AtomicQuotaController;
 import kz.bejiihiu.tuff.compute.internal.queue.impl.BoundedComputeQueue;
 import kz.bejiihiu.tuff.compute.internal.relief.impl.RegionReliefImpl;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
@@ -140,6 +141,12 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
      * the engine used before this field existed, so a scheduler without a manager is unchanged.
      */
     private final ComputeThreadFactoryPort threads;
+
+    /**
+     * Platform admission cap every started task must hold while it runs. The thread layer installs a
+     * controller backed port; without one the engine's own concurrency gate is the only limit.
+     */
+    private final ComputeAdmissionPort admission;
 
     /**
      * Processors the engine may use. The platform budget (not the raw core count) is applied here;
@@ -300,9 +307,41 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         final RegionReliefSettings reliefSettings,
         final boolean deferWorkerSpawn
     ) {
+        this(settings, clock, processorBudget, threads, reliefSettings, deferWorkerSpawn,
+            ComputeAdmissionPort.unlimited());
+    }
+
+    /**
+     * Creates an engine with relief settings, an optional deferred worker start and a platform
+     * admission cap.
+     *
+     * <p>The admission port is the one outside authority over how many tasks may run at the whole
+     * server level. A server installs the thread layer's controller here; an embedder passes
+     * {@link ComputeAdmissionPort#unlimited()} and the engine's own gate stays the only limit.
+     *
+     * @param settings         scheduler configuration
+     * @param clock            clock used by every component
+     * @param processorBudget  processors available to the engine, at least {@code 1}
+     * @param threads          source of every engine thread
+     * @param reliefSettings   region relief configuration
+     * @param deferWorkerSpawn whether the first worker spawn waits for the first processor budget
+     * @param admission        platform admission cap every started task must hold
+     * @throws NullPointerException     if an argument is {@code null}
+     * @throws IllegalArgumentException if {@code processorBudget} is not positive
+     */
+    ComputeEngineImpl(
+        final ComputeSettings settings,
+        final ComputeClock clock,
+        final int processorBudget,
+        final ComputeThreadFactoryPort threads,
+        final RegionReliefSettings reliefSettings,
+        final boolean deferWorkerSpawn,
+        final ComputeAdmissionPort admission
+    ) {
         this.settings = Preconditions.requireNonNull(settings, "settings");
         this.clock = Preconditions.requireNonNull(clock, "clock");
         this.threads = Preconditions.requireNonNull(threads, "threads");
+        this.admission = Preconditions.requireNonNull(admission, "admission");
         this.reliefSettings = Preconditions.requireNonNull(reliefSettings, "reliefSettings");
         Preconditions.checkAtLeast(processorBudget, 1, "processorBudget");
         this.processorBudget = processorBudget;
@@ -789,6 +828,7 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         final DispatcherImpl newDispatcher = new DispatcherImpl(
             this.queue,
             this.quota,
+            this.admission,
             collector,
             this.registry,
             this.clock,

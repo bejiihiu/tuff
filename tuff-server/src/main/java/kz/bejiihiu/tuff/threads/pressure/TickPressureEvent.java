@@ -29,6 +29,15 @@ public final class TickPressureEvent extends Event {
     public String state;
 
     /**
+     * Where the computed reserve went: {@code APPLIED}, {@code FIXED_POOL} or {@code UNBOUND}.
+     *
+     * <p>Without it a recording cannot tell "the pool yielded a core" from "the pool measured a core
+     * it cannot give away".
+     */
+    @Label("Application")
+    public String application;
+
+    /**
      * Why the reserve moved: {@code LAG_ENTER}, {@code LAG_STEP_UP}, {@code CALM_STEP_DOWN},
      * {@code CALM_EXIT} or {@code CEILING_REACHED}.
      */
@@ -113,6 +122,7 @@ public final class TickPressureEvent extends Event {
                 return;
             }
             event.state = snapshot.state().name();
+            event.application = snapshot.application().name();
             event.reason = snapshot.reason().name();
             event.reserveCores = snapshot.reserve();
             event.maxReserveCores = snapshot.maxReserve();

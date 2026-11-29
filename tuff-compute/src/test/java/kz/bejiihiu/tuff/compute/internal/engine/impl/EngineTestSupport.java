@@ -17,6 +17,7 @@ import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 
@@ -96,6 +97,29 @@ final class EngineTestSupport {
         final int processorBudget,
         final int reliefReserve
     ) {
+        return engine(settings, clock, processorBudget, reliefReserve, ComputeAdmissionPort.unlimited());
+    }
+
+    /**
+     * Creates an engine with an explicit platform admission port.
+     *
+     * <p>Tests use it to prove that every claimed task, platform or virtual, holds one admission unit
+     * until it terminalizes.
+     *
+     * @param settings       scheduler configuration
+     * @param clock          clock used by every component
+     * @param processorBudget processors available to the engine
+     * @param reliefReserve  cores held back for the relief path
+     * @param admission      platform admission cap
+     * @return the engine
+     */
+    static ComputeEngineImpl engine(
+        final ComputeSettings settings,
+        final ComputeClock clock,
+        final int processorBudget,
+        final int reliefReserve,
+        final ComputeAdmissionPort admission
+    ) {
         final RegionReliefSettings relief = new RegionReliefSettings(
             8,
             reliefReserve,
@@ -107,7 +131,8 @@ final class EngineTestSupport {
             processorBudget,
             ComputeThreadFactoryPort.legacy(),
             relief,
-            false
+            false,
+            admission
         );
     }
 

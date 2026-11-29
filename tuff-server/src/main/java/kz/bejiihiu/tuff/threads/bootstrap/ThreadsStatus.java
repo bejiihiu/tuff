@@ -19,9 +19,6 @@ import org.jspecify.annotations.Nullable;
  * follows the module-wide convention that {@code -1} means "we did not look", which is not the same
  * statement as "zero unknown threads".
  *
- * <p>{@code metricsEnabled} is kept as a mirrored, always-true value for callers that predate the
- * always-on metric path; nothing branches on it any more.
- *
  * <p>{@code sampleAgeMillis} is the age of the cached sample at the moment the status was built, not
  * the age of the snapshot object: the command reads only the cache, so the age is how long ago the
  * refresher last measured.
@@ -31,7 +28,6 @@ import org.jspecify.annotations.Nullable;
  * @param snapshot            latest resource snapshot, or {@code null} when there is no runtime
  * @param unregisteredThreads threads no pool accounts for, or {@code -1} when not measured
  * @param sampleAgeMillis     age of the cached sample, or {@code -1} when there is none
- * @param metricsEnabled      mirrored historical flag, always {@code true}
  * @param pressure            last tick pressure decision, or {@code null} before it measures anything
  * @param kairos              snapshot of the Kairos fund, or {@code null} when Kairos is not running
  */
@@ -41,7 +37,6 @@ public record ThreadsStatus(
     @Nullable ResourceSnapshot snapshot,
     int unregisteredThreads,
     long sampleAgeMillis,
-    boolean metricsEnabled,
     @Nullable TickPressureSnapshot pressure,
     @Nullable KairosSnapshot kairos
 ) {
@@ -69,15 +64,14 @@ public record ThreadsStatus(
     /**
      * Creates a status without a Kairos snapshot.
      *
-     * <p>Kept so callers that predate the scheduler line - tests that build a status by hand - keep
-     * their shape; the canonical constructor carries the snapshot.
+     * <p>Kept so a caller that has nothing to say about the scheduler does not spell out the last
+     * component; the canonical constructor carries it.
      *
      * @param state               lifecycle state of the thread layer
      * @param settings            effective settings, or {@code null} when there is no runtime
      * @param snapshot            latest resource snapshot, or {@code null} when there is no runtime
      * @param unregisteredThreads threads no pool accounts for, or {@code -1} when not measured
      * @param sampleAgeMillis     age of the cached sample, or {@code -1} when there is none
-     * @param metricsEnabled      mirrored historical flag, always {@code true}
      * @param pressure            last tick pressure decision, or {@code null}
      */
     public ThreadsStatus(
@@ -86,10 +80,9 @@ public record ThreadsStatus(
         final @Nullable ResourceSnapshot snapshot,
         final int unregisteredThreads,
         final long sampleAgeMillis,
-        final boolean metricsEnabled,
         final @Nullable TickPressureSnapshot pressure
     ) {
-        this(state, settings, snapshot, unregisteredThreads, sampleAgeMillis, metricsEnabled, pressure, null);
+        this(state, settings, snapshot, unregisteredThreads, sampleAgeMillis, pressure, null);
     }
 
     /**
@@ -98,7 +91,7 @@ public record ThreadsStatus(
      * @return the not-initialised status
      */
     public static ThreadsStatus notInitialised() {
-        return new ThreadsStatus(State.NOT_INITIALISED, null, null, -1, -1L, false, null);
+        return new ThreadsStatus(State.NOT_INITIALISED, null, null, -1, -1L, null, null);
     }
 
     /**
@@ -110,15 +103,7 @@ public record ThreadsStatus(
      */
     public static ThreadsStatus running(final ThreadManagementSettings settings) {
         Objects.requireNonNull(settings, "settings");
-        return new ThreadsStatus(
-            State.RUNNING,
-            settings,
-            null,
-            -1,
-            -1L,
-            true,
-            null
-        );
+        return new ThreadsStatus(State.RUNNING, settings, null, -1, -1L, null, null);
     }
 
     /**
@@ -127,7 +112,7 @@ public record ThreadsStatus(
      * @return the failed status
      */
     public static ThreadsStatus failed() {
-        return new ThreadsStatus(State.FAILED, null, null, -1, -1L, false, null);
+        return new ThreadsStatus(State.FAILED, null, null, -1, -1L, null, null);
     }
 
     /**
@@ -151,7 +136,6 @@ public record ThreadsStatus(
             Objects.requireNonNull(snapshot, "snapshot"),
             unregisteredThreads,
             sampleAgeMillis,
-            this.metricsEnabled,
             this.pressure,
             this.kairos
         );
@@ -170,7 +154,6 @@ public record ThreadsStatus(
             this.snapshot,
             this.unregisteredThreads,
             this.sampleAgeMillis,
-            this.metricsEnabled,
             this.pressure,
             kairos
         );
@@ -179,7 +162,7 @@ public record ThreadsStatus(
     /**
      * Returns a copy that carries the last tick pressure decision.
      *
-     * @param pressure the decision to publish, or {@code null} when the feature is off
+     * @param pressure the decision to publish, or {@code null} before the first pass
      * @return the copy
      */
     public ThreadsStatus withPressure(final @Nullable TickPressureSnapshot pressure) {
@@ -189,7 +172,6 @@ public record ThreadsStatus(
             this.snapshot,
             this.unregisteredThreads,
             this.sampleAgeMillis,
-            this.metricsEnabled,
             pressure,
             this.kairos
         );

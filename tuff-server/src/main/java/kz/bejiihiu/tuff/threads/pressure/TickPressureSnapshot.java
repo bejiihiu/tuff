@@ -20,20 +20,24 @@ import java.util.Objects;
  *     exact argument the adapter hands to {@code applyProcessorBudget}.</li>
  * </ul>
  *
- * @param enabled       whether the monitor was running when the pass was taken; the policy itself is
- *                      unconditional, so this only goes {@code false} for a stopped monitor
+ * <p>{@link #application()} is what keeps the report honest. A reserve can be computed and still never
+ * reach a pool - no managed adapter is bound, or the pool runs a fixed worker count that ignores the
+ * budget - and printing "budget N applied" in that state would be a lie. Only
+ * {@link Application#APPLIED} means the number is what the engine runs with.
+ *
+ * @param application   whether the reserve reached a pool that can actually resize
  * @param state         whether cores are yielded right now
  * @param reserve       cores the compute pool is yielding
  * @param maxReserve    most cores it could yield on this machine
  * @param budget        ledger level budget estimate {@code usable - reserve}, at least one
  * @param poolBudget    compute pool capacity before the reserve, at least one
- * @param appliedBudget budget actually handed to the engine, at least one
+ * @param appliedBudget budget handed to the engine, at least one
  * @param usableCores   budget ledger's usable cores at the time of the pass
  * @param reason        why the last decision moved or refused to move
  * @param signal        the region reading behind it
  */
 public record TickPressureSnapshot(
-    boolean enabled,
+    Application application,
     TickPressureController.State state,
     int reserve,
     int maxReserve,
@@ -52,6 +56,7 @@ public record TickPressureSnapshot(
      * @throws IllegalArgumentException if a core count is out of range
      */
     public TickPressureSnapshot {
+        Objects.requireNonNull(application, "application");
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(reason, "reason");
         Objects.requireNonNull(signal, "signal");
@@ -64,5 +69,27 @@ public record TickPressureSnapshot(
         if (budget < 1 || poolBudget < 1 || appliedBudget < 1 || usableCores < 1) {
             throw new IllegalArgumentException("budget, pool budget, applied budget and usable cores must be at least 1");
         }
+    }
+
+    /**
+     * Where a computed reserve actually went.
+     */
+    public enum Application {
+
+        /**
+         * The reserve reached a pool that sizes itself from the budget.
+         */
+        APPLIED,
+
+        /**
+         * A managed pool is bound, but it runs a fixed worker count: the engine ignores the budget, so
+         * the reserve is measured and cannot move anything.
+         */
+        FIXED_POOL,
+
+        /**
+         * No managed compute pool is bound, so nothing can be applied at all.
+         */
+        UNBOUND
     }
 }

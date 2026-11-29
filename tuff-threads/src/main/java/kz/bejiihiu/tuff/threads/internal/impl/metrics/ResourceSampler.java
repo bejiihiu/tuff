@@ -3,6 +3,7 @@ package kz.bejiihiu.tuff.threads.internal.impl.metrics;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -843,9 +844,16 @@ public final class ResourceSampler {
 
     private List<ThreadSnapshot> scan() {
         final List<ThreadSnapshot> found = new ArrayList<>();
+        // a probe may name threads the registry never created (Folia's region pool, the compute
+        // engine, every wrapped foreign pool). those are accounted, so the unaccounted report must not
+        // list them again - and it must not depend on whether the per thread list was published
+        final Set<Long> observed = this.observedThreadIds();
         // the walk and the allow list live in the registry's report class; the sampler only shapes
         // the same threads into its snapshot record
         for (final Thread thread : UnregisteredThreads.unaccounted(this.registry, OUTSIDE_ALLOW_LIST)) {
+            if (observed.contains(thread.threadId())) {
+                continue;
+            }
             found.add(new ThreadSnapshot(
                 thread.threadId(),
                 nameOf(thread),
@@ -863,6 +871,41 @@ public final class ResourceSampler {
         }
         found.sort((left, right) -> Long.compare(left.threadId(), right.threadId()));
         return List.copyOf(found);
+    }
+
+    /**
+     * Collects the thread ids every attached probe listed in this pass.
+     *
+     * <p>This is the second accounting source next to the registry, and the reason the unaccounted
+     * report stays correct when {@code metrics.per-thread} is off: the publication switch decides
+     * what a snapshot carries, not what a probe observed. A probe that throws, or one that names no
+     * threads, contributes nothing - the same rule the sampling pass uses.
+     *
+     * @return thread ids the probes listed, possibly empty
+     */
+    private Set<Long> observedThreadIds() {
+        final List<PoolProbe> attached;
+        try {
+            attached = this.probes.probes();
+        } catch (RuntimeException _) {
+            return Set.of();
+        }
+        final Set<Long> ids = new HashSet<>();
+        for (final PoolProbe probe : attached) {
+            if (probe == null) {
+                continue;
+            }
+            final @Nullable PoolObservation observation = observe(probe);
+            if (observation == null) {
+                continue;
+            }
+            for (final Thread thread : observation.threads()) {
+                if (thread != null) {
+                    ids.add(thread.threadId());
+                }
+            }
+        }
+        return ids;
     }
 
     /**

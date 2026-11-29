@@ -57,6 +57,20 @@ public interface PressureBudgetSink {
     int maxReserve(int usableCores);
 
     /**
+     * Checks whether re-applying a budget can change the pool size at all.
+     *
+     * <p>A pool that runs a fixed worker count ignores the processor budget by design, so a reserve
+     * computed for it is a measurement and never an effect. The monitor has to know that before it
+     * prints "applied"; the default says the pool follows the budget, which is true for every sink
+     * that sizes itself from it.
+     *
+     * @return {@code true} when {@link #reserveChanged(int)} can move the pool
+     */
+    default boolean adjustable() {
+        return true;
+    }
+
+    /**
      * Re-applies the pool's processor budget after the reserve changed.
      *
      * @param reserve cores the pool is yielding right now

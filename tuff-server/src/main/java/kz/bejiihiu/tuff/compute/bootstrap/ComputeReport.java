@@ -16,6 +16,7 @@ import kz.bejiihiu.tuff.compute.RegionReliefMetrics;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 import kz.bejiihiu.tuff.compute.config.ConfigLoadResult;
 import kz.bejiihiu.tuff.compute.config.ConfigProblem;
+import kz.bejiihiu.tuff.recipes.RecipeCaches;
 import kz.bejiihiu.tuff.threads.relief.ReliefTriggerSnapshot;
 import org.jspecify.annotations.Nullable;
 
@@ -94,6 +95,9 @@ public final class ComputeReport {
             + ", queue " + settings.queue().capacity() + " " + settings.queue().overflowPolicy()
             + ", scheduling " + settings.scheduling().strategy());
         lines.add(describeLaneSettings(settings.lanes().virtual()));
+        // recipe counters belong to the same "what is this server doing" answer, and they are the only
+        // proof that the lookup cache is on the hot path instead of being a configuration promise
+        lines.addAll(RecipeCaches.snapshot().lines());
         return List.copyOf(lines);
     }
 

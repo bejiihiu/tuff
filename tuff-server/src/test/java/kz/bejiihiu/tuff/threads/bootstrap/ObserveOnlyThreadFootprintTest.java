@@ -213,9 +213,8 @@ class ObserveOnlyThreadFootprintTest {
 
         final ThreadsStatus status = this.layer.currentStatus();
         assertEquals(ThreadsStatus.State.RUNNING, status.state());
-        assertTrue(status.metricsEnabled(), "collection has no switch");
         assertTrue(status.unregisteredThreads() >= 0,
-            "the unaccounted scan runs on the same pass as the pools");
+            "the unaccounted scan runs on the same pass as the pools, with no switch in between");
         assertNotNull(status.snapshot());
 
         final String text = String.join("\n", ThreadsReport.overview(status));

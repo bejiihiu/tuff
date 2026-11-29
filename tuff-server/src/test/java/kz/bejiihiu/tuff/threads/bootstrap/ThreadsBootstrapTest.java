@@ -272,30 +272,12 @@ class ThreadsBootstrapTest {
         // "could not read the regions" answer, not a missing monitor
         final TickPressureSnapshot pressure = bootstrap.currentStatus().pressure();
         assertNotNull(pressure, "the tick pressure monitor exists and evaluated the first pass");
-        assertTrue(pressure.enabled(), "the policy has no off switch");
+        assertEquals(TickPressureSnapshot.Application.UNBOUND, pressure.application(),
+            "no compute adapter is bound in this process, so the reserve cannot be applied");
         assertEquals(TickPressureController.Reason.SIGNAL_UNAVAILABLE, pressure.reason(),
             "no region metrics exist in this process, which is not the same as a disabled policy");
         assertEquals(0, pressure.reserve(), "nothing is yielded without a reason to");
         bootstrap.shutdown();
-    }
-
-    @Test
-    void threadsListedByAProbeAreNotReportedAsUnknown() {
-        final ResourceSnapshot snapshot = new ResourceSnapshot(
-            Instant.EPOCH, 1, 0, 1, 1, 0, 1, 0.0d, 0.0d, -1.0d,
-            List.of(),
-            List.of(new ThreadSnapshot(7L, "Folia Region Scheduler Thread #1", PoolId.REGION_EXECUTION,
-                Thread.State.RUNNABLE, false, Thread.NORM_PRIORITY, -1L)),
-            Set.of()
-        );
-        final List<ThreadSnapshot> unregistered = List.of(
-            new ThreadSnapshot(7L, "Folia Region Scheduler Thread #1", PoolId.of("unregistered"),
-                Thread.State.RUNNABLE, false, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(9L, "Netty Epoll Server IO #0", PoolId.of("unregistered"),
-                Thread.State.RUNNABLE, false, Thread.NORM_PRIORITY, -1L)
-        );
-
-        assertEquals(1, ThreadsSampler.countUnknown(unregistered, snapshot));
     }
 
     @Test
@@ -336,43 +318,6 @@ class ThreadsBootstrapTest {
         } finally {
             bootstrap.shutdown();
         }
-    }
-
-    @Test
-    void everyObservedPoolAccountsForItsOwnThreadsInTheUnknownCount() {
-        final List<ThreadSnapshot> observed = List.of(
-            new ThreadSnapshot(11L, "Netty NIO IO #0", PoolId.NETWORK,
-                Thread.State.RUNNABLE, false, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(12L, "Tuff Common Worker #0", PoolId.CHUNK_WORKER,
-                Thread.State.RUNNABLE, true, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(13L, "Tuff I/O Worker #0", PoolId.CHUNK_IO,
-                Thread.State.WAITING, true, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(14L, "Async Chat Thread - #0", PoolId.CHAT,
-                Thread.State.RUNNABLE, true, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(15L, "Worker-Main-1", PoolId.BACKGROUND,
-                Thread.State.TIMED_WAITING, true, Thread.NORM_PRIORITY, -1L)
-        );
-        final ResourceSnapshot snapshot = new ResourceSnapshot(
-            Instant.EPOCH, 1, 0, 1, 1, 0, 1, 0.0d, 0.0d, -1.0d,
-            List.of(),
-            observed,
-            Set.of()
-        );
-        final List<ThreadSnapshot> unregistered = List.of(
-            new ThreadSnapshot(11L, "Netty NIO IO #0", PoolId.of("unregistered"),
-                Thread.State.RUNNABLE, false, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(12L, "Tuff Common Worker #0", PoolId.of("unregistered"),
-                Thread.State.RUNNABLE, true, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(13L, "Tuff I/O Worker #0", PoolId.of("unregistered"),
-                Thread.State.WAITING, true, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(14L, "Async Chat Thread - #0", PoolId.of("unregistered"),
-                Thread.State.RUNNABLE, true, Thread.NORM_PRIORITY, -1L),
-            new ThreadSnapshot(15L, "Worker-Main-1", PoolId.of("unregistered"),
-                Thread.State.TIMED_WAITING, true, Thread.NORM_PRIORITY, -1L)
-        );
-
-        assertEquals(0, ThreadsSampler.countUnknown(unregistered, snapshot),
-            "a thread listed by any probe is accounted, not unknown");
     }
 
     @Test

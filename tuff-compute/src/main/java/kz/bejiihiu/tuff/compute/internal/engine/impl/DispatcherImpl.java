@@ -17,6 +17,7 @@ import kz.bejiihiu.tuff.compute.internal.queue.ComputeQueue;
 import kz.bejiihiu.tuff.compute.internal.queue.LaneAwareQueue;
 import kz.bejiihiu.tuff.compute.internal.queue.QueueEntry;
 import kz.bejiihiu.tuff.compute.internal.queue.QuotaController;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 import kz.bejiihiu.tuff.compute.internal.util.Durations;
 import kz.bejiihiu.tuff.compute.internal.util.Preconditions;
@@ -39,6 +40,11 @@ import org.jspecify.annotations.Nullable;
  * out-of-queue entries by the worker count, never blocks other workers from polling, and keeps the
  * entry's sequence and submission timestamp so aging and FIFO survive. If a worker dies while
  * carrying, the entry moves to a tiny orphan queue that any worker or the janitor can consume.
+ *
+ * <p>Admission is a second permit next to the quota: the thread layer may cap how many tasks run at
+ * the whole server level, so a claimed entry holds one unit there too and a refused start goes back
+ * to the carry slot exactly like a lost quota race. Both permits are released on the same terminal
+ * path, which is what keeps the counters balanced.
  */
 final class DispatcherImpl implements Dispatcher {
 
@@ -75,6 +81,7 @@ final class DispatcherImpl implements Dispatcher {
 
     private final ComputeQueue queue;
     private final QuotaController quota;
+    private final ComputeAdmissionPort admission;
     private final MetricsCollector metrics;
     private final ConsumerRegistry registry;
     private final ComputeClock clock;
@@ -110,6 +117,7 @@ final class DispatcherImpl implements Dispatcher {
      *
      * @param queue           the scheduling queue
      * @param quota           consumer quota controller
+     * @param admission       platform admission cap every claimed entry must hold
      * @param metrics         metrics collector
      * @param registry        consumer registry
      * @param clock           clock used for expiry checks on carried entries
@@ -120,6 +128,7 @@ final class DispatcherImpl implements Dispatcher {
     DispatcherImpl(
         final ComputeQueue queue,
         final QuotaController quota,
+        final ComputeAdmissionPort admission,
         final MetricsCollector metrics,
         final ConsumerRegistry registry,
         final ComputeClock clock,
@@ -129,6 +138,7 @@ final class DispatcherImpl implements Dispatcher {
     ) {
         this.queue = Preconditions.requireNonNull(queue, "queue");
         this.quota = Preconditions.requireNonNull(quota, "quota");
+        this.admission = Preconditions.requireNonNull(admission, "admission");
         this.metrics = Preconditions.requireNonNull(metrics, "metrics");
         this.registry = Preconditions.requireNonNull(registry, "registry");
         this.clock = Preconditions.requireNonNull(clock, "clock");
@@ -208,10 +218,10 @@ final class DispatcherImpl implements Dispatcher {
                 this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
                 continue;
             }
-            if (this.quota.tryAcquire(entry.consumerId())) {
+            if (this.tryReserve(entry)) {
                 return entry;
             }
-            // lost the quota race: keep ownership in this worker's carry slot and retry next time
+            // lost the quota or admission race: keep ownership in this worker's carry slot and retry
             this.carry(index, entry);
             return null;
         }
@@ -255,6 +265,7 @@ final class DispatcherImpl implements Dispatcher {
         final TaskHandle<?> handle = handleOf(entry);
         handle.recordExecution(executionNanos);
         this.quota.release(entry.consumerId());
+        this.releaseAdmission();
         if (failure == null) {
             this.accountSuccess(entry, handle, queueWaitNanos, executionNanos, feedAdaptive);
             return;
@@ -310,12 +321,14 @@ final class DispatcherImpl implements Dispatcher {
         final TaskHandle<?> handle = handleOf(entry);
         handle.recordExecution(executionNanos);
         this.quota.release(entry.consumerId());
+        this.releaseAdmission();
         this.accountOutcome(entry, handle, queueWaitNanos, executionNanos, outcome, feedAdaptive);
     }
 
     @Override
     public void taskCancelled(final QueueEntry entry, final ComputeCancelledException.Reason reason) {
         this.quota.release(entry.consumerId());
+        this.releaseAdmission();
         this.cancelQueued(entry, reason);
     }
 
@@ -615,7 +628,7 @@ final class DispatcherImpl implements Dispatcher {
             this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
             return null;
         }
-        if (this.quota.tryAcquire(entry.consumerId())) {
+        if (this.tryReserve(entry)) {
             return entry;
         }
         this.carry(workerIndex, entry);
@@ -646,12 +659,41 @@ final class DispatcherImpl implements Dispatcher {
                 this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
                 continue;
             }
-            if (this.quota.tryAcquire(entry.consumerId())) {
+            if (this.tryReserve(entry)) {
                 return entry;
             }
             this.orphans.add(entry);
         }
         return null;
+    }
+
+    /**
+     * Reserves both permits a started task holds: its consumer quota slot and the platform admission.
+     *
+     * <p>Quota first, admission second. A refused admission gives the quota slot straight back, so a
+     * capped pool never holds a quota slot for a task it cannot start, and the entry keeps its place
+     * in the carry slot either way.
+     *
+     * @param entry entry that is about to start
+     * @return {@code true} when both permits were taken
+     */
+    private boolean tryReserve(final QueueEntry entry) {
+        if (!this.quota.tryAcquire(entry.consumerId())) {
+            return false;
+        }
+        if (this.admission.tryAcquire()) {
+            return true;
+        }
+        this.quota.release(entry.consumerId());
+        return false;
+    }
+
+    /**
+     * Gives the platform admission back. Mirrors {@code quota.release} and is called on the same
+     * terminal paths, so a started task always releases exactly one unit.
+     */
+    private void releaseAdmission() {
+        this.admission.release();
     }
 
     private static boolean laneAllows(final QueueEntry entry, final int levelMask) {

@@ -4,6 +4,7 @@ import java.util.Objects;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
@@ -16,11 +17,11 @@ import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
  * {@link #create(ComputeSettings)}; nothing else is needed, and no component outside this package
  * has to know the queue, pool or metrics implementation.
  *
- * <p>An outer thread manager plugs in through two ports instead of a compile dependency: {@link
- * ComputeThreadFactoryPort} (where threads come from) and {@link ComputeBudgetPort} (where the
- * processor budget comes from). The port overloads default every argument that is not supplied to
- * the legacy behaviour, so a server without a manager keeps the exact same threads, names and
- * sizes.
+ * <p>An outer thread manager plugs in through three ports instead of a compile dependency: {@link
+ * ComputeThreadFactoryPort} (where threads come from), {@link ComputeBudgetPort} (where the
+ * processor budget comes from) and {@link ComputeAdmissionPort} (whether a task may start). The port
+ * overloads default every argument that is not supplied to the legacy behaviour, so a server without
+ * a manager keeps the exact same threads, names and sizes.
  *
  * <p>The returned scheduler is in {@code NEW}. It owns no thread until {@link AsyncComputeScheduler#start()};
  * a created scheduler starts, moves to {@code RUNNING} and accepts work; there is no disabled shape
@@ -167,8 +168,39 @@ public final class ComputeSchedulers {
         final RegionReliefSettings relief,
         final boolean deferWorkerSpawn
     ) {
+        return create(settings, clock, budget, threads, relief, deferWorkerSpawn, ComputeAdmissionPort.unlimited());
+    }
+
+    /**
+     * Creates a stopped scheduler with a platform admission cap.
+     *
+     * <p>This is the full integration point: threads come from {@code threads}, the initial budget
+     * from {@code budget}, and {@code admission} is the outside authority that may refuse a task
+     * start (the thread layer's {@code max-concurrent-tasks}). Passing
+     * {@link ComputeAdmissionPort#unlimited()} gives the same scheduler the shorter overloads build.
+     *
+     * @param settings         configuration of the scheduler
+     * @param clock            clock every component must use
+     * @param budget           source of the initial processor budget
+     * @param threads          source of every thread the engine creates
+     * @param relief           region relief configuration
+     * @param deferWorkerSpawn whether the first worker spawn waits for the first processor budget
+     * @param admission        platform admission cap every started task must hold
+     * @return a scheduler in {@link AsyncComputeScheduler.SchedulerState#NEW}
+     * @throws NullPointerException if an argument is {@code null}
+     */
+    public static AsyncComputeScheduler create(
+        final ComputeSettings settings,
+        final ComputeClock clock,
+        final ComputeBudgetPort budget,
+        final ComputeThreadFactoryPort threads,
+        final RegionReliefSettings relief,
+        final boolean deferWorkerSpawn,
+        final ComputeAdmissionPort admission
+    ) {
         Objects.requireNonNull(settings, "settings");
         Objects.requireNonNull(clock, "clock");
+        Objects.requireNonNull(admission, "admission");
         final int processors = Objects.requireNonNull(budget, "budget").processors();
         return new AsyncComputeSchedulerImpl(new ComputeEngineImpl(
             settings,
@@ -176,7 +208,8 @@ public final class ComputeSchedulers {
             processors,
             threads,
             relief,
-            deferWorkerSpawn
+            deferWorkerSpawn,
+            admission
         ));
     }
 }

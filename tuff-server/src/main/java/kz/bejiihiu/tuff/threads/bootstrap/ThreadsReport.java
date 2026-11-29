@@ -14,6 +14,7 @@ import kz.bejiihiu.tuff.threads.SheddingReport;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.kairos.KairosSnapshot;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureController;
+import kz.bejiihiu.tuff.threads.pressure.TickPressureMonitor;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureSnapshot;
 import org.jspecify.annotations.Nullable;
 
@@ -228,19 +229,27 @@ public final class ThreadsReport {
      * Describes the compute pool's tick pressure decision.
      *
      * <p>One line, always printed while the layer runs. The line carries the decision's reason so a
-     * reserve that sits at its ceiling does not look like a stuck controller.
+     * reserve that sits at its ceiling does not look like a stuck controller, and it says what
+     * actually happened to the reserve: a fixed worker count or an unbound pool is named as such
+     * instead of borrowing the word "applied".
      *
      * @param status current status
      * @return the line, without the leading indent
      */
     private static String describePressure(final ThreadsStatus status) {
         final @Nullable TickPressureSnapshot pressure = status.pressure();
-        if (pressure == null || !pressure.signal().measured()) {
-            return "pressure: enabled, waiting for a region reading";
+        if (pressure == null) {
+            return "pressure: enabled, no pass happened yet";
         }
-        return "pressure: " + (pressure.state() == TickPressureController.State.PRESSURE ? "yielding" : "normal")
+        if (!pressure.signal().measured()) {
+            return "pressure: enabled, waiting for a region reading"
+                + (pressure.application() == TickPressureSnapshot.Application.UNBOUND
+                    ? "; no managed compute pool is bound" : "");
+        }
+        final String state = pressure.state() == TickPressureController.State.PRESSURE ? "yielding" : "normal";
+        return "pressure: " + state
             + ", reserve " + pressure.reserve() + " of " + pressure.maxReserve() + " core(s)"
-            + ", budget " + pressure.appliedBudget() + " applied of " + pressure.poolBudget() + " pool core(s)"
+            + ", " + TickPressureMonitor.describeApplication(pressure)
             + ", " + pressure.usableCores() + " usable"
             + "; lag " + Math.round(pressure.signal().lagFraction() * 100.0d) + '%'
             + ", min TPS " + describeTps(pressure.signal().minimumTps())

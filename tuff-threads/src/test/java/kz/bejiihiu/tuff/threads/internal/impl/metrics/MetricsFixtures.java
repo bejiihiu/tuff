@@ -412,6 +412,11 @@ final class MetricsFixtures {
         }
 
         @Override
+        public Lease admit(final LeaseRequest request) {
+            throw new UnsupportedOperationException("read only fixture");
+        }
+
+        @Override
         public void release(final Lease lease) {
             throw new UnsupportedOperationException("read only fixture");
         }

@@ -97,7 +97,7 @@ class ThreadsReportTest {
             Instant.EPOCH, 8, 1, 4, 0, 0, 4, 0.0d, 0.0d, -1.0d, List.of(pool), List.of(), Set.of()
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, true, null
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -114,7 +114,7 @@ class ThreadsReportTest {
             Set.of(DegradedReason.SCHEDULER_LIMITATION)
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -126,7 +126,7 @@ class ThreadsReportTest {
 
     @Test
     void anUnmeasuredThreadCountIsPrintedAsNA() {
-        final String text = String.join("\n", ThreadsReport.overview(runningStatus(-1, false)));
+        final String text = String.join("\n", ThreadsReport.overview(runningStatus(-1)));
 
         assertTrue(text.contains("unknown threads: n/a (no sample yet)"), text);
         assertFalse(text.contains("metrics: disabled"), "there is no metrics switch left to report");
@@ -148,7 +148,7 @@ class ThreadsReportTest {
             Set.of(DegradedReason.OBSERVE_ONLY)
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, true, null
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -168,16 +168,34 @@ class ThreadsReportTest {
 
     @Test
     void tickPressureIsAlwaysArmedInTheShippedConfiguration() {
-        final String text = String.join("\n", ThreadsReport.overview(runningStatus(0)));
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING,
+            ThreadManagementSettings.defaults(),
+            runningStatus(0).snapshot(),
+            0,
+            412L,
+            unmeasuredPressure()
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
 
         assertTrue(text.contains("pressure: enabled, waiting for a region reading"), text);
         assertFalse(text.contains("pressure: disabled"), "there is no switch that turns the policy off");
     }
 
     @Test
+    void aStatusWithoutAPressurePassSaysSoInsteadOfInventingASignal() {
+        final String text = String.join("\n", ThreadsReport.overview(runningStatus(0)));
+
+        assertTrue(text.contains("pressure: enabled, no pass happened yet"), text);
+        assertFalse(text.contains("waiting for a region reading"),
+            "no pass and a pass without a signal are different statements: " + text);
+    }
+
+    @Test
     void tickPressurePrintsTheReserveTheSignalAndTheReason() {
         final TickPressureSnapshot pressure = new TickPressureSnapshot(
-            true,
+            TickPressureSnapshot.Application.APPLIED,
             TickPressureController.State.PRESSURE,
             2,
             2,
@@ -194,7 +212,6 @@ class ThreadsReportTest {
             runningStatus(0).snapshot(),
             0,
             412L,
-            true,
             pressure
         );
 
@@ -207,15 +224,73 @@ class ThreadsReportTest {
     }
 
     @Test
-    void enabledTickPressureWithoutASignalSaysItIsWaiting() {
+    void aFixedPoolPressureLineNeverClaimsAnAppliedBudget() {
+        final TickPressureSnapshot pressure = new TickPressureSnapshot(
+            TickPressureSnapshot.Application.FIXED_POOL,
+            TickPressureController.State.PRESSURE,
+            1,
+            2,
+            7,
+            8,
+            7,
+            8,
+            TickPressureController.Reason.LAG_ENTER,
+            new TickSignal(true, 4, 0.5d, 17.2d, 41.0d)
+        );
         final ThreadsStatus status = new ThreadsStatus(
             ThreadsStatus.State.RUNNING,
             settingsWithPressure(),
             runningStatus(0).snapshot(),
             0,
             412L,
-            true,
-            null
+            pressure
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("pressure: yielding, reserve 1 of 2 core(s), not applied: the pool runs a "
+            + "fixed worker count, so the budget cannot move it"), text);
+        assertFalse(text.contains("applied of"), "a fixed pool cannot apply a budget: " + text);
+    }
+
+    @Test
+    void anUnboundPressureLineSaysWhyNothingHappened() {
+        final TickPressureSnapshot pressure = new TickPressureSnapshot(
+            TickPressureSnapshot.Application.UNBOUND,
+            TickPressureController.State.PRESSURE,
+            1,
+            2,
+            7,
+            8,
+            7,
+            8,
+            TickPressureController.Reason.LAG_ENTER,
+            new TickSignal(true, 4, 0.5d, 17.2d, 41.0d)
+        );
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING,
+            settingsWithPressure(),
+            runningStatus(0).snapshot(),
+            0,
+            412L,
+            pressure
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("not applied: no managed compute pool is bound"), text);
+        assertFalse(text.contains("applied of"), text);
+    }
+
+    @Test
+    void aPassWithoutARegionSignalSaysItIsWaiting() {
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING,
+            settingsWithPressure(),
+            runningStatus(0).snapshot(),
+            0,
+            412L,
+            unmeasuredPressure()
         );
 
         assertTrue(
@@ -244,7 +319,7 @@ class ThreadsReportTest {
             defaults.metrics()
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -274,7 +349,7 @@ class ThreadsReportTest {
             Instant.EPOCH, 8, 1, 4, 0, 4, 4, 0.0d, 0.0d, -1.0d, List.of(), List.of(), Set.of(), dormant
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, settingsWithShedding(), snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, settingsWithShedding(), snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -299,7 +374,7 @@ class ThreadsReportTest {
             Instant.EPOCH, 8, 1, 2, 1, 1, 2, 0.0d, 0.0d, -1.0d, List.of(), List.of(), Set.of()
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -336,12 +411,30 @@ class ThreadsReportTest {
         );
     }
 
-    private static ThreadsStatus runningStatus(final int unregisteredThreads) {
-        return runningStatus(unregisteredThreads, true);
+    /**
+     * A decision that was made on a pass whose region summary could not be read.
+     *
+     * <p>This is what a shipped configuration publishes before the first real region reading, and it
+     * is the state that must not be confused with "the policy is off".
+     *
+     * @return the published decision
+     */
+    private static TickPressureSnapshot unmeasuredPressure() {
+        return new TickPressureSnapshot(
+            TickPressureSnapshot.Application.APPLIED,
+            TickPressureController.State.NORMAL,
+            0,
+            2,
+            8,
+            8,
+            8,
+            8,
+            TickPressureController.Reason.SIGNAL_UNAVAILABLE,
+            TickSignal.unknown()
+        );
     }
 
-    private static ThreadsStatus runningStatus(final int unregisteredThreads, final boolean metricsEnabled) {
-        final PoolSpec spec = PoolSpec.observeOnly(
+    private static ThreadsStatus runningStatus(final int unregisteredThreads) {        final PoolSpec spec = PoolSpec.observeOnly(
             PoolId.REGION_EXECUTION, PoolKind.REGION_EXECUTION, "folia", "region tick execution"
         );
         final PoolSnapshot pool = new PoolSnapshot(
@@ -369,7 +462,6 @@ class ThreadsReportTest {
             snapshot,
             unregisteredThreads,
             412L,
-            metricsEnabled,
             null
         );
     }

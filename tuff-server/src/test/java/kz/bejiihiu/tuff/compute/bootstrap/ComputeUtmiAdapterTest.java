@@ -1,5 +1,7 @@
 package kz.bejiihiu.tuff.compute.bootstrap;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -9,6 +11,9 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import jdk.jfr.Recording;
+import jdk.jfr.consumer.RecordedEvent;
+import jdk.jfr.consumer.RecordingFile;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputePriority;
@@ -21,6 +26,7 @@ import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
@@ -49,12 +55,14 @@ import kz.bejiihiu.tuff.threads.internal.spi.TopologyView;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureMonitor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -518,6 +526,76 @@ class ComputeUtmiAdapterTest {
     }
 
     @Test
+    void theCapTheOperatorSetsIsEnforcedByTheAdapterWithoutTouchingPoolCapacity() {
+        final ThreadManagerRuntime started = this.startWithMaxConcurrentTasks(1);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            started, ComputeSettings.defaults(), null, NO_RESERVE
+        );
+
+        assertTrue(adapter.tryAcquire(), "the single permit is free");
+        assertFalse(adapter.tryAcquire(), "the cap has to refuse the second task");
+        assertEquals(0.0d, started.manager().resources().saturation(PoolId.COMPUTE).utilisation(),
+            "admission must not consume the pool's own permits");
+
+        adapter.release();
+        assertTrue(adapter.tryAcquire(), "the released permit is available again");
+    }
+
+    @Test
+    void aRefusedAdmissionIsRecordedAsTheLeaseTimeoutEvent(@TempDir final Path directory) throws IOException {
+        final ThreadManagerRuntime started = this.startWithMaxConcurrentTasks(1);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            started, ComputeSettings.defaults(), null, NO_RESERVE
+        );
+        try (Recording recording = new Recording()) {
+            recording.enable("tuff.threads.LeaseTimeout");
+            recording.start();
+            assertTrue(adapter.tryAcquire());
+            assertFalse(adapter.tryAcquire(), "the cap refuses the second task");
+
+            recording.stop();
+            final Path file = directory.resolve("admission.jfr");
+            recording.dump(file);
+            final List<RecordedEvent> events = new ArrayList<>();
+            try (RecordingFile reader = new RecordingFile(file)) {
+                while (reader.hasMoreEvents()) {
+                    final RecordedEvent event = reader.readEvent();
+                    if ("tuff.threads.LeaseTimeout".equals(event.getEventType().getName())) {
+                        events.add(event);
+                    }
+                }
+            }
+            assertEquals(1, events.size(), "one refused admission, one timeout event");
+            assertEquals(PoolId.COMPUTE.value(), events.getFirst().getString("poolId"));
+        }
+    }
+
+    @Test
+    void theDefaultNoCapLeavesAdmissionUnlimited() {
+        final ThreadManagerRuntime started = this.start();
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            started, ComputeSettings.defaults(), null, NO_RESERVE
+        );
+
+        for (int task = 0; task < 64; task++) {
+            assertTrue(adapter.tryAcquire(), "cap -1 means no cap, so every start is allowed");
+        }
+    }
+
+    @Test
+    void admissionForHandsTheEngineTheAdapterOnlyWhenItIsManaged() {
+        final ThreadManagerRuntime started = this.start();
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            started, ComputeSettings.defaults(), null, NO_RESERVE
+        );
+
+        assertSame(adapter, ComputeBootstrap.admissionFor(adapter), "the engine must ask the live controller");
+        final ComputeAdmissionPort fallback = ComputeBootstrap.admissionFor(null);
+        assertTrue(fallback.tryAcquire(), "without a thread layer there is no authority to ask");
+        assertTrue(fallback.tryAcquire(), "and no cap either");
+    }
+
+    @Test
     void theVirtualPumpIsAccountedOnceUnderTheVirtualPool() {
         final ThreadManagerRuntime started = this.start(8);
         final ComputeSettings settings = ComputeSettings.defaults();
@@ -564,6 +642,28 @@ class ComputeUtmiAdapterTest {
         this.runtime = new DefaultThreadManagerFactory(
             new SystemMonotonicClock(), topology(cores), new JfrThreadSink()
         ).create(ThreadManagementSettings.defaults());
+        this.runtime.start();
+        return this.runtime;
+    }
+
+    /**
+     * Starts a layer with the global background cap set, the key behind the compute admission path.
+     *
+     * @param maxConcurrentTasks the cap, at least one
+     * @return the running runtime
+     */
+    private ThreadManagerRuntime startWithMaxConcurrentTasks(final int maxConcurrentTasks) {
+        final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
+        this.runtime = new DefaultThreadManagerFactory(
+            new SystemMonotonicClock(), topology(FIXED_CORES), new JfrThreadSink()
+        ).create(new ThreadManagementSettings(
+            new ThreadManagementSettings.Resources(defaults.resources().reserveCores(), maxConcurrentTasks),
+            defaults.lifecycle(),
+            defaults.regionExecution(),
+            defaults.asyncCompute(),
+            defaults.executionPools(),
+            defaults.metrics()
+        ));
         this.runtime.start();
         return this.runtime;
     }

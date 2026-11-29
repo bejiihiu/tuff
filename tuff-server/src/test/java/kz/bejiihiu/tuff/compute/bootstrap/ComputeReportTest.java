@@ -88,6 +88,9 @@ class ComputeReportTest {
             assertTrue(report.contains("settings: workers requested 2, 2 live (min 1, max 2"), report);
             assertTrue(report.contains("queue " + QUEUE_CAPACITY + " REJECT"), report);
             assertTrue(report.contains("lane settings: virtual lane enabled, LOW on the virtual lane"), report);
+            assertTrue(report.contains("recipe cache: "), "the recipe counters are part of the overview: " + report);
+            assertTrue(report.contains(" hits, "), report);
+            assertTrue(report.contains(" invalidations"), report);
         } finally {
             stopScheduler(scheduler);
         }

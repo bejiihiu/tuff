@@ -1,8 +1,6 @@
 package kz.bejiihiu.tuff.threads.bootstrap;
 
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -39,8 +37,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Order inside one pass matters: the metrics pass first (it runs the probes, so the region list is
  * walked from this thread), then the unaccounted thread scan, then both are published together. The
- * unknown count is computed against the same snapshot, which is what stops a thread the region probe
- * listed from being reported as unknown.
+ * scan consults the same probes, so a thread any pool named is accounted whether or not
+ * {@code metrics.per-thread} publishes the individual list; the count is the length of that report
+ * and never depends on which threads a snapshot happens to carry.
  *
  * <p>Shutdown is a flag and an interrupt, never a join: this path runs in the window where the
  * watchdog is still armed and a blocked thread looks like a hung server. The thread is a daemon, so a
@@ -191,8 +190,7 @@ final class ThreadsSampler {
             final List<ThreadSnapshot> unregistered = manager instanceof ThreadManagerImpl impl
                 ? impl.scanUnregistered()
                 : manager.metrics().unregisteredThreads();
-            final int unknown = countUnknown(unregistered, snapshot);
-            final Sample published = new Sample(snapshot, unknown, System.nanoTime());
+            final Sample published = new Sample(snapshot, unregistered.size(), System.nanoTime());
             this.sample.set(published);
             final @Nullable TickSampleListener current = this.listener;
             if (current != null && this.running.get()) {
@@ -207,35 +205,6 @@ final class ThreadsSampler {
         } catch (RuntimeException | LinkageError ex) {
             LOGGER.warn("Could not refresh the Tuff thread sample", ex);
         }
-    }
-
-    /**
-     * Counts threads that are neither registered nor listed by a pool probe.
-     *
-     * <p>The module's registry only knows threads the manager created, so a thread an observe-only
-     * probe lists (Folia's region pool, the compute engine) is still "unregistered" from the
-     * registry's point of view. The command must not call those unknown: the probe did account for
-     * them, just not through the factory.
-     *
-     * @param unregistered the raw unaccounted thread report
-     * @param snapshot     the snapshot whose per thread list contains probe observations
-     * @return how many reported threads no pool accounted for
-     */
-    static int countUnknown(final List<ThreadSnapshot> unregistered, final ResourceSnapshot snapshot) {
-        if (unregistered.isEmpty()) {
-            return 0;
-        }
-        final Set<Long> observed = new HashSet<>(snapshot.threads().size() * 2);
-        for (final ThreadSnapshot thread : snapshot.threads()) {
-            observed.add(thread.threadId());
-        }
-        int count = 0;
-        for (final ThreadSnapshot thread : unregistered) {
-            if (!observed.contains(thread.threadId())) {
-                count++;
-            }
-        }
-        return count;
     }
 
     /**

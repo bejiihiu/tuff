@@ -17,6 +17,7 @@ import kz.bejiihiu.tuff.compute.config.ConfigDiff;
 import kz.bejiihiu.tuff.compute.config.ConfigLoadResult;
 import kz.bejiihiu.tuff.compute.config.TuffComputeConfig;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
@@ -226,6 +227,22 @@ public final class ComputeBootstrap {
     }
 
     /**
+     * Returns the admission port the engine must use.
+     *
+     * <p>The adapter is the only implementation that can enforce
+     * {@code resources.max-concurrent-tasks}, and it can only do that once the thread layer accepted
+     * the compute pools. A missing or unmanaged adapter means there is no authority to ask, so the
+     * engine keeps its own gate as the only limit - that is what {@link ComputeAdmissionPort#unlimited()}
+     * states, and it is the truth for an embedder without a thread layer.
+     *
+     * @param adapter compute adapter of the running thread layer, or {@code null}
+     * @return the port to hand to the engine, never {@code null}
+     */
+    static ComputeAdmissionPort admissionFor(final @Nullable ComputeUtmiAdapter adapter) {
+        return adapter != null && adapter.isManaged() ? adapter : ComputeAdmissionPort.unlimited();
+    }
+
+    /**
      * Returns the relief configuration of the running server.
      *
      * @return the relief settings, or the defaults when the configuration could not be read
@@ -429,7 +446,8 @@ public final class ComputeBootstrap {
                 ComputeBudgetPort.fixed(budget, source),
                 adapter == null ? ComputeThreadFactoryPort.legacy() : adapter,
                 relief,
-                deferWorkers
+                deferWorkers,
+                admissionFor(adapter)
             );
             scheduler.start();
             if (adapter != null) {

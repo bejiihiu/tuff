@@ -1,15 +1,21 @@
 package kz.bejiihiu.tuff.compute.bootstrap;
 
 import java.util.Objects;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
+import kz.bejiihiu.tuff.threads.Lease;
+import kz.bejiihiu.tuff.threads.LeaseRequest;
+import kz.bejiihiu.tuff.threads.LeaseTimeoutException;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
 import kz.bejiihiu.tuff.threads.PoolSpec;
@@ -29,14 +35,20 @@ import org.jspecify.annotations.Nullable;
 /**
  * Bridges the compute engine to the unified thread layer, without either module knowing the other.
  *
- * <p>The engine asks two ports: where its threads come from and what its processor budget is. This
- * adapter answers both from the thread layer - the factory provider creates and registers the worker
- * threads, the resource controller owns the budget - and registers the compute pools at
- * {@link CoverageLevel#L4} so the layer knows what it is accounting for.
+ * <p>The engine asks three ports: where its threads come from, what its processor budget is and
+ * whether a task may start. This adapter answers all three from the thread layer - the factory
+ * provider creates and registers the worker threads, the resource controller owns the budget and the
+ * global admission cap - and registers the compute pools at {@link CoverageLevel#L4} so the layer
+ * knows what it is accounting for.
  *
- * <p>The engine always takes both ports from this adapter: its threads come from the thread layer's
- * factory provider, its budget from the resource controller. The pools are registered at
- * {@link CoverageLevel#L4} (compute) and L2 (the lane's threads) so the layer knows what it accounts.
+ * <p>Admission is the consumer {@code resources.max-concurrent-tasks} never had: with the cap
+ * configured every started task, platform and virtual lane alike, holds one unit of it. With the cap
+ * left at {@code -1} the port is a plain {@code true}, because a permit nobody set must not put the
+ * controller lock on the task path.
+ *
+ * <p>The engine always takes its threads from this adapter and its budget from the resource
+ * controller. The pools are registered at {@link CoverageLevel#L4} (compute) and L2 (the lane's
+ * threads) so the layer knows what it accounts.
  *
  * <p>The only escape is a genuine failure: a provider that refuses a late respawn or a manager that is
  * already shutting down falls back to the legacy factory, so a dying pool degrades to "unaccounted
@@ -53,7 +65,7 @@ import org.jspecify.annotations.Nullable;
  * registered yet or the manager already shut down; in that case the adapter logs once and returns the
  * legacy factory, so the pool degrades to "unaccounted threads" instead of "engine failed".
  */
-public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, ComputeBudgetPort {
+public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, ComputeBudgetPort, ComputeAdmissionPort {
 
     private static final Logger LOGGER = LogManager.getLogger("Tuff/Compute");
 
@@ -79,6 +91,22 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
     private final PressureBudgetSink pressureSink = new AdapterPressureSink();
     private final AtomicBoolean fallbackLogged = new AtomicBoolean();
 
+    /**
+     * Admission leases the engine holds right now.
+     *
+     * <p>A lease is an anonymous unit of {@code resources.max-concurrent-tasks}: the engine only ever
+     * says "one more task starts" and "one finished", so which lease object belongs to which task
+     * does not matter. Keeping them in a queue is what makes {@link #release()} able to give back
+     * exactly one, including when a task terminalizes on a virtual thread the pump never saw.
+     */
+    private final Queue<Lease> admitted = new ConcurrentLinkedQueue<>();
+
+    /**
+     * Whether the global cap is configured at all. {@code -1} means "no cap", so the hot path must
+     * not take the controller lock for a permit nobody set.
+     */
+    private final boolean admissionEnforced;
+
     private volatile boolean managed;
     private volatile @Nullable AsyncComputeScheduler engine;
 
@@ -96,6 +124,8 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
         this.pressure = pressure;
         this.provider = manager.threadFactory();
         this.controller = manager.resources();
+        // restart-only setting, so the answer cannot change while this adapter lives
+        this.admissionEnforced = manager.settings().resources().maxConcurrentTasks() >= 0;
         // load shedding moves a pool's effective capacity without a lease; the engine has to hear about
         // it on the same admission decision, not on the next pressure sample
         this.controller.addCapacityListener(this::capacityChanged);
@@ -280,6 +310,55 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
     @Override
     public String source() {
         return "utmi";
+    }
+
+    /**
+     * Takes one unit of the shared background cap for a task that is about to start.
+     *
+     * <p>This is the consumer the controller's global admission never had: with
+     * {@code resources.max-concurrent-tasks} set, every claimed task of the engine holds one lease
+     * from the moment it starts until it terminalizes, platform and virtual lane alike. A refusal is
+     * not an error - the task stays in the engine queue - but the controller reports it like any
+     * other lease timeout, so {@code tuff.threads.LeaseTimeout} explains a stalled queue.
+     *
+     * <p>With the cap left at {@code -1} this is a plain {@code true}: there is no permit to take and
+     * the controller lock must stay off the task path.
+     *
+     * @return {@code true} when the task may start
+     */
+    @Override
+    public boolean tryAcquire() {
+        if (!this.admissionEnforced) {
+            return true;
+        }
+        try {
+            this.admitted.add(this.controller.admit(LeaseRequest.immediate(PoolId.COMPUTE, System.nanoTime())));
+            return true;
+        } catch (LeaseTimeoutException _) {
+            // the cap is full right now; the task stays queued and the controller emitted the event
+            return false;
+        } catch (IllegalStateException _) {
+            // the manager is stopping; the refused start is what keeps shutdown bounded
+            return false;
+        }
+    }
+
+    /**
+     * Gives one admission unit back when a task reached its terminal state.
+     *
+     * <p>Fungible by design: any held lease is the lease this call returns. A release without a
+     * matching acquire is a bug in the caller and must not corrupt the queue, so an empty queue is a
+     * silent no-op.
+     */
+    @Override
+    public void release() {
+        if (!this.admissionEnforced) {
+            return;
+        }
+        final @Nullable Lease lease = this.admitted.poll();
+        if (lease != null) {
+            lease.release();
+        }
     }
 
     /**
@@ -506,6 +585,13 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
         public int minBudget() {
             // the same floor the budget port applies, so the printed decision and the engine cannot diverge
             return ComputeUtmiAdapter.this.reliefBudgetFloor();
+        }
+
+        @Override
+        public boolean adjustable() {
+            // a configured worker count is honoured whatever the budget says: applyProcessorBudget is a
+            // documented no-op for it, so the reserve is a measurement and the report must say so
+            return ComputeUtmiAdapter.this.settings.workers().automaticThreadCount();
         }
 
         @Override
