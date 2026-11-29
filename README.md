@@ -52,7 +52,9 @@ jar, smoke run, rollback) is documented in [`docs/upstream.md`](docs/upstream.md
 
 ## Using the API
 
-`tuff-api` is published to GitHub Packages:
+`tuff-api` is published to GitHub Packages, but only from a release. The version on Packages is the release
+build number: `26.3.build.<N>-stable`, where `<N>` matches the release tag `v26.3.build.<N>`. There is no
+`-SNAPSHOT` coordinate on Packages.
 
 ```kotlin
 repositories {
@@ -65,18 +67,24 @@ repositories {
 }
 
 dependencies {
-    compileOnly("kz.bejiihiu.tuff:tuff-api:26.3.local-SNAPSHOT")
+    compileOnly("kz.bejiihiu.tuff:tuff-api:26.3.build.<N>-stable")
 }
 ```
 
-For local plugin development the simplest option is:
+`tuff-api` depends on `tuff-compute` through `api`, so that one coordinate pulls the engine in too.
+
+For local plugin development, skip Packages entirely:
 
 ```bash
 ./gradlew publishToMavenLocal
 ```
 
-and then use `mavenLocal()` with the same coordinates. Publishing from CI uses the `tuffUsername` / `tuffPassword`
-Gradle properties (see `.github/workflows/release.yml`).
+That publishes the working tree into `~/.m2` as `26.3.local-SNAPSHOT`; point `mavenLocal()` at it and use the
+same coordinates. That version comes from `BUILD_NUMBER` being unset, which is the local default — the release
+workflow always sets it, so a `-SNAPSHOT` build only exists on your machine unless you push it somewhere.
+
+Publishing from CI happens in `.github/workflows/release.yml` and uses the `tuffUsername` / `tuffPassword`
+Gradle properties (`GITHUB_TOKEN` under the hood).
 
 ## Tuff compute
 
