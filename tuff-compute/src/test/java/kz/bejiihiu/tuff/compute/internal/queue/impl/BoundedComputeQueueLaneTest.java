@@ -30,7 +30,7 @@ class BoundedComputeQueueLaneTest {
         final TestSupport.TestClock clock = new TestSupport.TestClock();
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             32,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.FIFO, false, 3, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.FIFO, 3),
             ConsumerPolicy.defaults(),
             clock
         );
@@ -68,7 +68,7 @@ class BoundedComputeQueueLaneTest {
         final TestSupport.TestClock clock = new TestSupport.TestClock();
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             32,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.FIFO, false, 3, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.FIFO, 3),
             ConsumerPolicy.defaults(),
             clock
         );

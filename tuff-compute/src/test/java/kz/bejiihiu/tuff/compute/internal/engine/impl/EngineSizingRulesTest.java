@@ -37,7 +37,7 @@ class EngineSizingRulesTest {
             new EngineTestSupport.FakeClock(),
             12,
             ComputeThreadFactoryPort.legacy(),
-            RegionReliefSettings.defaults(),
+            EngineTestSupport.NO_RELIEF_RESERVE,
             true
         );
         final AsyncComputeScheduler scheduler = EngineTestSupport.scheduler(engine);
@@ -64,25 +64,25 @@ class EngineSizingRulesTest {
     }
 
     @Test
-    void reliefBacklogDoesNotGrowThePool() throws Exception {
+    void reliefWorkIsNotGrowthBacklog() throws Exception {
         final CountDownLatch release = new CountDownLatch(1);
         final ComputeEngineImpl engine = this.engine();
         final AsyncComputeScheduler scheduler = EngineTestSupport.scheduler(engine);
         scheduler.start();
         try {
-            // one worker is busy, so the next submission is what a normal consumer would grow on
+            // one worker is busy, so the next submission is what a normal consumer would queue behind
             final CompletableFuture<Boolean> running = scheduler.submit(ComputePriority.NORMAL, blocking(release));
             EngineTestSupport.awaitUntil("the first task runs", Duration.ofSeconds(10L),
                 () -> scheduler.metrics().activeWorkers() == 1);
 
             scheduler.submit(RegionRelief.CONSUMER_ID, ComputeTaskType.CUSTOM, ComputePriority.NORMAL, blocking(release));
-            assertEquals(1, engine.desiredWorkers(),
-                "relief work is shed work: it must not justify a bigger pool");
+            assertEquals(0, engine.growthBacklog(),
+                "relief work is shed work: it must not feed the pool's growth signal");
 
-            // the control: ordinary backlog of the same shape does grow the pool
+            // the control: ordinary backlog of the same shape is counted
             scheduler.submit(ComputePriority.NORMAL, blocking(release));
-            assertEquals(2, engine.desiredWorkers(),
-                "ordinary backlog still grows the pool, so the exclusion is specific to relief");
+            assertEquals(1, engine.growthBacklog(),
+                "ordinary backlog still counts, so the exclusion is specific to relief");
 
             release.countDown();
             running.get(10L, TimeUnit.SECONDS);
@@ -93,11 +93,40 @@ class EngineSizingRulesTest {
         }
     }
 
+    @Test
+    void theReliefReserveRaisesTheWorkerFloor() {
+        final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
+        final ComputeSettings settings = EngineTestSupport.settings()
+            .autoWorkers(1, 12, Duration.ofSeconds(30L))
+            .adaptive(new ComputeSettings.Adaptive(1, 12, EngineTestSupport.millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .build();
+        // two cores are held back for the relief path on top of the configured minimum of one
+        final ComputeEngineImpl engine = EngineTestSupport.engine(settings, clock, 8, 2);
+        final AsyncComputeScheduler scheduler = EngineTestSupport.scheduler(engine);
+        scheduler.start();
+        try {
+            assertEquals(7, engine.desiredWorkers(), "an eight processor budget starts seven workers");
+
+            // latency pressure asks the controller to halve the limit, which would land on one worker
+            for (int sample = 0; sample < 10; sample++) {
+                engine.adaptiveController().recordSample(EngineTestSupport.millisNanos(100L),
+                    EngineTestSupport.millisNanos(1L), false);
+            }
+            clock.advance(Duration.ofSeconds(2L));
+            engine.evaluateAdaptiveNow();
+
+            assertEquals(3, engine.desiredWorkers(),
+                "the shrink stops at min-threads plus the relief reserve, not at min-threads");
+        } finally {
+            scheduler.shutdown(Duration.ZERO);
+        }
+    }
+
     private ComputeEngineImpl engine() {
         final ComputeSettings settings = EngineTestSupport.settings()
             .autoWorkers(1, 4, Duration.ofSeconds(30L))
             .build();
-        return new ComputeEngineImpl(settings, new EngineTestSupport.FakeClock(), 2);
+        return EngineTestSupport.engine(settings, new EngineTestSupport.FakeClock(), 2);
     }
 
     private static ComputeTask<Boolean> blocking(final CountDownLatch release) {

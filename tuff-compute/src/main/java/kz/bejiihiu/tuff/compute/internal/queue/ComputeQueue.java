@@ -125,11 +125,11 @@ public interface ComputeQueue {
     /**
      * Takes a task outside the normal dispatch order, from another consumer's stream.
      *
-     * <p>Only called when work stealing is enabled and {@link #poll(ConsumerAdmission)} found nothing
-     * runnable. There are no per worker batches: every worker draws from the same queue, so this
-     * method walks the registered consumers starting at {@code thiefIndex} modulo the consumer
-     * count and returns at most one entry, in that consumer's own dispatch order, skipping any
-     * consumer whose admission check fails. The rotation only spreads idle thieves over different
+     * <p>Called by every idle worker when {@link #poll(ConsumerAdmission)} found nothing runnable;
+     * stealing is unconditional. There are no per worker batches: every worker draws from the same
+     * queue, so this method walks the registered consumers starting at {@code thiefIndex} modulo the
+     * consumer count and returns at most one entry, in that consumer's own dispatch order, skipping
+     * any consumer whose admission check fails. The rotation only spreads idle thieves over different
      * consumers; it does not change the order inside a consumer.
      *
      * <p>The returned entry is claimed and unlinked exactly like one returned by
@@ -138,8 +138,7 @@ public interface ComputeQueue {
      * @param thiefIndex zero based index of the stealing worker, used only to rotate the starting
      *                   consumer
      * @param admission  admission check, typically the {@link QuotaController}
-     * @return a stolen entry, or {@code null} if stealing is disabled or nothing is both eligible and
-     *     admitted
+     * @return a stolen entry, or {@code null} if nothing is both eligible and admitted
      */
     @Nullable QueueEntry steal(int thiefIndex, ConsumerAdmission admission);
 

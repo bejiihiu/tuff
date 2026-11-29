@@ -422,7 +422,7 @@ public record ComputeSettings(
             FIFO,
 
             /**
-             * Strictly highest priority first, aged by {@link Scheduling#priorityAging()}. Simple, but
+             * Strictly highest priority first, aged by {@link Scheduling#agingInterval()}. Simple, but
              * a consumer that only submits low priority work can still wait for a long time.
              */
             PRIORITY,

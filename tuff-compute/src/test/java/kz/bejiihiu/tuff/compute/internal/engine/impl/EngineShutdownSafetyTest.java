@@ -38,8 +38,8 @@ class EngineShutdownSafetyTest {
     void blockingContinuationOfAnExpiredTaskCannotWedgeShutdown() throws Exception {
         final EngineTestSupport.SettingsBuilder builder = settings()
             .fixedWorkers(1)
-            // no lane: the queued NORMAL entry must expire instead of spilling onto a virtual thread
-            .noVirtualLane()
+            // the expiring entry is HIGH: it never spills, so it really waits in the queue
+            .defaultLane()
             .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
             .grace(millis(100L));
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), ComputeClock.system());
@@ -71,7 +71,7 @@ class EngineShutdownSafetyTest {
             final CompletableFuture<String> expired = compute.submit(
                 "expiring",
                 ComputeTaskType.GENERAL,
-                ComputePriority.NORMAL,
+                ComputePriority.HIGH,
                 () -> "expired"
             );
             expired.whenComplete((value, failure) -> {

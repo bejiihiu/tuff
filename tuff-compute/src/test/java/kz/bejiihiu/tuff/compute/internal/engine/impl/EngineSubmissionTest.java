@@ -60,7 +60,7 @@ class EngineSubmissionTest {
         final ConcurrentLinkedQueue<String> order = new ConcurrentLinkedQueue<>();
         final AsyncComputeScheduler compute = startedScheduler(
             // priority order is a platform lane property; LOW work goes to the virtual lane
-            settings().fixedWorkers(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -109,7 +109,7 @@ class EngineSubmissionTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -163,7 +163,7 @@ class EngineSubmissionTest {
             Duration.ZERO
         );
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(100).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(100).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {

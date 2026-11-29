@@ -44,7 +44,7 @@ class EngineVirtualLaneTest {
     void lowPriorityAlwaysRunsOnAVirtualThread() throws Exception {
         final EngineTestSupport.SettingsBuilder settings = settings()
             .fixedWorkers(2)
-            .virtualLane(true, true, 8, millis(50L), 64);
+            .virtualLane(8, millis(50L), 64);
         final AsyncComputeScheduler compute = startedScheduler(settings.build(), new EngineTestSupport.FakeClock());
         try {
             final AtomicBoolean virtual = new AtomicBoolean();
@@ -67,7 +67,7 @@ class EngineVirtualLaneTest {
     void virtualLimitIsHardAndWaitersAreNotLost() throws Exception {
         final EngineTestSupport.SettingsBuilder settings = settings()
             .fixedWorkers(4)
-            .virtualLane(true, true, 2, millis(50L), 64);
+            .virtualLane(2, millis(50L), 64);
         final AsyncComputeScheduler compute = startedScheduler(settings.build(), new EngineTestSupport.FakeClock());
         final CountDownLatch release = new CountDownLatch(1);
         final CountDownLatch twoRunning = new CountDownLatch(2);
@@ -112,7 +112,7 @@ class EngineVirtualLaneTest {
         final ComputeSettingsHolder holder = new ComputeSettingsHolder(
             settings()
                 .fixedWorkers(1)
-                .virtualLane(true, true, 1, millis(50L), 64)
+                .virtualLane(1, millis(50L), 64)
                 .build(),
             clock
         );
@@ -164,7 +164,7 @@ class EngineVirtualLaneTest {
     @Test
     void cancellingAQueuedLowTaskNeverRunsIt() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).virtualLane(true, true, 1, millis(50L), 64).build(),
+            settings().fixedWorkers(1).virtualLane(1, millis(50L), 64).build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch firstStarted = new CountDownLatch(1);
@@ -199,7 +199,7 @@ class EngineVirtualLaneTest {
     @Test
     void cancellingARunningLowTaskDiscardsItsResult() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).virtualLane(true, true, 2, millis(50L), 64).build(),
+            settings().fixedWorkers(1).virtualLane(2, millis(50L), 64).build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch started = new CountDownLatch(1);
@@ -231,7 +231,7 @@ class EngineVirtualLaneTest {
     void normalStaysOnPlatformWhileThereIsCapacity() throws Exception {
         final EngineTestSupport.SettingsBuilder settings = settings()
             .fixedWorkers(2)
-            .virtualLane(true, true, 4, Duration.ofSeconds(5L), 0);
+            .virtualLane(4, Duration.ofSeconds(5L), 0);
         final AsyncComputeScheduler compute = startedScheduler(settings.build(), new EngineTestSupport.FakeClock());
         final CountDownLatch firstStarted = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
@@ -262,7 +262,7 @@ class EngineVirtualLaneTest {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final EngineTestSupport.SettingsBuilder settings = settings()
             .fixedWorkers(2)
-            .virtualLane(true, true, 2, millis(100L), 0);
+            .virtualLane(2, millis(100L), 0);
         final AsyncComputeScheduler compute = startedScheduler(settings.build(), clock);
         compute.registerConsumer(ComputeConsumer.of("spill", ConsumerPolicy.absolute(2)));
         final CountDownLatch firstStarted = new CountDownLatch(1);
@@ -308,7 +308,7 @@ class EngineVirtualLaneTest {
         final ComputeEngineImpl engine = EngineTestSupport.engine(
             settings()
                 .fixedWorkers(2)
-                .virtualLane(true, true, 2, Duration.ofDays(1L), 2)
+                .virtualLane(2, Duration.ofDays(1L), 2)
                 .build(),
             new EngineTestSupport.FakeClock()
         );
@@ -346,7 +346,7 @@ class EngineVirtualLaneTest {
     @Test
     void highAndCriticalNeverSpill() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).virtualLane(true, true, 4, Duration.ofSeconds(5L), 0).build(),
+            settings().fixedWorkers(1).virtualLane(4, Duration.ofSeconds(5L), 0).build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch occupierStarted = new CountDownLatch(1);
@@ -383,7 +383,7 @@ class EngineVirtualLaneTest {
     @Test
     void consumerQuotaIsSharedAcrossBothLanes() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).virtualLane(true, true, 4, Duration.ofSeconds(5L), 0).build(),
+            settings().fixedWorkers(2).virtualLane(4, Duration.ofSeconds(5L), 0).build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch twoPlatform = new CountDownLatch(2);
@@ -433,7 +433,7 @@ class EngineVirtualLaneTest {
             settings()
                 .autoWorkers(1, 4, Duration.ofSeconds(30L))
                 .capacity(1_024)
-                .virtualLane(true, true, 2, Duration.ofSeconds(5L), 0)
+                .virtualLane(2, Duration.ofSeconds(5L), 0)
                 .build(),
             new EngineTestSupport.FakeClock(),
             1
@@ -475,7 +475,7 @@ class EngineVirtualLaneTest {
             .fixedWorkers(1)
             // exactly one lane slot: the running task holds it and the second LOW task cannot be
             // claimed before shutdown, so "queued at shutdown" is deterministic instead of a race
-            .virtualLane(true, true, 1, millis(50L), 64);
+            .virtualLane(1, millis(50L), 64);
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final ComputeEngineImpl engine = EngineTestSupport.engine(settings.build(), clock);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);

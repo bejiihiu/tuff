@@ -1,7 +1,6 @@
 package kz.bejiihiu.tuff.compute.internal.engine.impl;
 
 import java.util.ArrayList;
-import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
@@ -9,7 +8,6 @@ import java.util.function.BooleanSupplier;
 import kz.bejiihiu.tuff.compute.ComputeCancelledException;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputePriority;
-import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ComputeTaskHandle;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.internal.engine.ConsumerRegistry;
@@ -82,7 +80,6 @@ final class DispatcherImpl implements Dispatcher {
     private final ComputeClock clock;
     private final BooleanSupplier accepting;
     private final AdaptiveSampleSink adaptiveSink;
-    private final boolean workStealing;
 
     /**
      * Lane-aware view of the queue, or {@code null} for a plain {@link ComputeQueue}. The engine
@@ -92,24 +89,10 @@ final class DispatcherImpl implements Dispatcher {
     private final @Nullable LaneAwareQueue laneQueue;
 
     /**
-     * Priority levels a platform worker may take.
+     * Priority levels a platform worker may take. LOW is never in it: the virtual lane always owns
+     * LOW work, so a platform worker can never pick it up.
      */
     private final int platformMask;
-
-    /**
-     * LOW bit when the virtual lane owns LOW work, otherwise {@code 0}.
-     */
-    private final int virtualLowMask;
-
-    /**
-     * Whether NORMAL work may spill onto the virtual lane.
-     */
-    private final boolean spillEnabled;
-
-    /**
-     * Whether the dispatcher reserves a carry slot for the virtual pump.
-     */
-    private final boolean virtualSlot;
 
     /**
      * Per slot carry cells: platform worker index or {@link #VIRTUAL_SLOT} as the key.
@@ -125,7 +108,6 @@ final class DispatcherImpl implements Dispatcher {
     /**
      * Creates a dispatcher.
      *
-     * @param settings        scheduler settings, used for the work stealing flag
      * @param queue           the scheduling queue
      * @param quota           consumer quota controller
      * @param metrics         metrics collector
@@ -134,12 +116,8 @@ final class DispatcherImpl implements Dispatcher {
      * @param accepting       predicate that answers whether the engine still claims new work
      * @param adaptiveSink    sink fed with every finished task
      * @param platformMask    priority levels a platform worker may take
-     * @param virtualLowMask  LOW bit when the virtual lane owns LOW work, otherwise {@code 0}
-     * @param spillEnabled    whether NORMAL work may spill onto the virtual lane
-     * @param virtualSlots    carry slots reserved for the virtual pump, {@code 0} without a lane
      */
     DispatcherImpl(
-        final ComputeSettings settings,
         final ComputeQueue queue,
         final QuotaController quota,
         final MetricsCollector metrics,
@@ -147,12 +125,8 @@ final class DispatcherImpl implements Dispatcher {
         final ComputeClock clock,
         final BooleanSupplier accepting,
         final AdaptiveSampleSink adaptiveSink,
-        final int platformMask,
-        final int virtualLowMask,
-        final boolean spillEnabled,
-        final int virtualSlots
+        final int platformMask
     ) {
-        Preconditions.requireNonNull(settings, "settings");
         this.queue = Preconditions.requireNonNull(queue, "queue");
         this.quota = Preconditions.requireNonNull(quota, "quota");
         this.metrics = Preconditions.requireNonNull(metrics, "metrics");
@@ -160,13 +134,8 @@ final class DispatcherImpl implements Dispatcher {
         this.clock = Preconditions.requireNonNull(clock, "clock");
         this.accepting = Preconditions.requireNonNull(accepting, "accepting");
         this.adaptiveSink = Preconditions.requireNonNull(adaptiveSink, "adaptiveSink");
-        this.workStealing = settings.scheduling().workStealing();
         this.laneQueue = queue instanceof LaneAwareQueue aware ? aware : null;
         this.platformMask = platformMask;
-        this.virtualLowMask = virtualLowMask;
-        this.spillEnabled = spillEnabled;
-        Preconditions.checkAtLeast(virtualSlots, 0, "virtualSlots");
-        this.virtualSlot = virtualSlots > 0;
     }
 
     @Override
@@ -179,22 +148,16 @@ final class DispatcherImpl implements Dispatcher {
      * Claims the next entry the virtual lane may run.
      *
      * <p>Uses the same carry slot, admission and quota dance as {@link #next(int)}, so a virtual
-     * task holds a consumer quota slot exactly like a platform worker. The lane mask is LOW when the
-     * lane owns LOW work, plus NORMAL when {@code spillOpen} is true.
+     * task holds a consumer quota slot exactly like a platform worker. The lane always takes LOW work
+     * and takes NORMAL as well while {@code spillOpen} is true.
      *
      * @param spillOpen whether NORMAL work is currently allowed to spill onto the virtual lane
      * @return the claimed entry with its consumer slot already reserved, or {@code null}
      */
     @Nullable QueueEntry nextVirtual(final boolean spillOpen) {
-        if (!this.virtualSlot) {
-            return null;
-        }
-        int mask = this.virtualLowMask;
-        if (spillOpen && this.spillEnabled) {
+        int mask = 1 << ComputePriority.LOW.level();
+        if (spillOpen) {
             mask |= 1 << ComputePriority.NORMAL.level();
-        }
-        if (mask == 0) {
-            return null;
         }
         return this.claim(VIRTUAL_SLOT, LaneAwareQueue.Lane.VIRTUAL, mask);
     }
@@ -206,9 +169,7 @@ final class DispatcherImpl implements Dispatcher {
      * and the next lane pump can terminalize or run it.
      */
     void workerStoppedVirtual() {
-        if (this.virtualSlot) {
-            this.workerStopped(VIRTUAL_SLOT);
-        }
+        this.workerStopped(VIRTUAL_SLOT);
     }
 
     private @Nullable QueueEntry claim(final int index, final LaneAwareQueue.Lane lane, final int levelMask) {
@@ -228,7 +189,8 @@ final class DispatcherImpl implements Dispatcher {
                 return null;
             }
             QueueEntry entry = this.poll(lane, levelMask);
-            if (entry == null && this.workStealing) {
+            if (entry == null) {
+                // an idle worker always helps another consumer's stream before it parks
                 entry = this.steal(index, lane, levelMask);
             }
             if (entry == null) {
@@ -532,28 +494,17 @@ final class DispatcherImpl implements Dispatcher {
      *
      * @return dispatcher-owned entries that have not started
      */
+    /**
+     * Returns how many entries are out of the queue but not started, carried or orphaned.
+     *
+     * <p>Diagnostics and leak tests use it; a terminated engine must report zero.
+     *
+     * @return entries that have not started
+     */
     int carriedEntries() {
         int total = this.orphans.size();
         for (final AtomicReference<QueueEntry> cell : this.carried.values()) {
             if (cell.get() != null) {
-                total++;
-            }
-        }
-        return total;
-    }
-
-    /**
-     * Returns how many entries platform workers currently carry.
-     *
-     * <p>The virtual carry slot is excluded, so platform autoscaling never reacts to work the pool
-     * cannot run.
-     *
-     * @return platform-owned entries that have not started
-     */
-    int platformCarriedEntries() {
-        int total = 0;
-        for (final Map.Entry<Integer, AtomicReference<QueueEntry>> slot : this.carried.entrySet()) {
-            if (slot.getKey() != VIRTUAL_SLOT && slot.getValue().get() != null) {
                 total++;
             }
         }

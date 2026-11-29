@@ -87,7 +87,7 @@ class RegionReliefTest {
 
     @Test
     void anAcceptedRequestIsAppliedExactlyOnceOnTheOwnerThread() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         final CountDownLatch applied = new CountDownLatch(1);
         final AtomicInteger applies = new AtomicInteger();
@@ -112,7 +112,7 @@ class RegionReliefTest {
 
     @Test
     void aStaleResultIsReportedAsDiscardedOnTheOwnerThread() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         owner.currentEpoch = 99L;
         final ProbeWork work = new ProbeWork(7L);
@@ -134,48 +134,55 @@ class RegionReliefTest {
     }
 
     @Test
-    void aDisabledReliefPathRunsTheWorkInline() throws Exception {
-        this.start(reliefSettings(false, 8), 2);
+    void theReliefPathIsAlwaysOn() throws Exception {
+        // the deprecated constructor still passes the removed switch as false; it must change nothing
+        this.start(reliefSettingsWithRemovedSwitch(8), 2);
+        final TestOwner owner = new TestOwner();
+        final AtomicInteger applies = new AtomicInteger();
+        final AtomicReference<Thread> appliedOn = new AtomicReference<>();
+        final CountDownLatch applied = new CountDownLatch(1);
+
+        assertTrue(this.relief.enabled(), "relief offloads unconditionally");
+        final boolean accepted = this.onRegion(() -> this.relief.submit(
+            owner,
+            new TestWork("snapshot", 7L, applied, applies, appliedOn, null)
+        ));
+
+        assertTrue(accepted, "a healthy pool must take the request whatever the removed switch said");
+        assertTrue(applied.await(10L, TimeUnit.SECONDS));
+        assertEquals(1, applies.get());
+        assertSame(this.regionThread, appliedOn.get());
+        assertEquals(1L, this.relief.metrics().accepted());
+        assertEquals(0L, this.relief.metrics().inlineFallbacks());
+    }
+
+    @Test
+    void reliefRunsInlineWhileTheEngineIsNotRunning() throws Exception {
+        this.startStoppedEngine(reliefSettings(8));
         final TestOwner owner = new TestOwner();
         final AtomicInteger applies = new AtomicInteger();
 
-        final boolean accepted = this.onRegion(() -> this.relief.submit(
+        assertFalse(this.onRegion(() -> this.relief.submit(
             owner,
             new TestWork("snapshot", 7L, new CountDownLatch(1), applies, new AtomicReference<>(), null)
-        ));
-
-        assertFalse(accepted, "relief is off, so the work runs inline");
-        assertEquals(1, applies.get(), "inline work runs before submit returns");
+        )), "an engine that was never started cannot take relief work");
+        assertEquals(1, applies.get(), "the owner thread runs the body instead");
         assertEquals(1L, this.relief.metrics().inlineFallbacks());
         assertEquals(0L, this.relief.metrics().accepted());
     }
 
     @Test
-    void aDisabledComputeEngineRunsTheWorkInline() throws Exception {
-        this.startWithCompute(this.compute(false, 2, Map.of()), reliefSettings(true, 8));
-        final TestOwner owner = new TestOwner();
-        final AtomicInteger applies = new AtomicInteger();
-
-        assertFalse(this.onRegion(() -> this.relief.submit(
-            owner,
-            new TestWork("snapshot", 7L, new CountDownLatch(1), applies, new AtomicReference<>(), null)
-        )));
-        assertEquals(1, applies.get());
-        assertEquals(1L, this.relief.metrics().inlineFallbacks());
-    }
-
-    @Test
     void aRefusedSubmissionRunsTheWorkInline() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
-        // a disabled consumer is exactly what a refusal looks like from the submit path
-        this.scheduler.updateConsumerPolicy(RegionRelief.CONSUMER_ID, disabledPolicy());
+        this.start(reliefSettings(8), 2);
+        // a zero length queue is exactly what a refusal looks like from the submit path
+        this.scheduler.updateConsumerPolicy(RegionRelief.CONSUMER_ID, zeroQueuePolicy());
         final TestOwner owner = new TestOwner();
         final AtomicInteger applies = new AtomicInteger();
 
         assertFalse(this.onRegion(() -> this.relief.submit(
             owner,
             new TestWork("snapshot", 7L, new CountDownLatch(1), applies, new AtomicReference<>(), null)
-        )));
+        )), "a full consumer queue must fall back inline");
         assertEquals(1, applies.get());
         assertEquals(1L, this.relief.metrics().inlineFallbacks());
         assertEquals(0L, this.relief.metrics().accepted());
@@ -186,7 +193,7 @@ class RegionReliefTest {
         final ConsumerPolicy singleSlot = new ConsumerPolicy(
             true, ConsumerPolicy.ConcurrencyLimit.absolute(1), 8, 1.0d, OverflowPolicy.REJECT, Duration.ZERO
         );
-        this.start(reliefSettings(true, 2), 1, singleSlot);
+        this.start(reliefSettings(2), 1, singleSlot);
         final TestOwner owner = new TestOwner();
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicInteger applies = new AtomicInteger();
@@ -210,7 +217,7 @@ class RegionReliefTest {
 
     @Test
     void cancellingAnOwnerReportsTheDiscardAndDropsTheResult() throws Exception {
-        this.start(reliefSettings(true, 4), 1);
+        this.start(reliefSettings(4), 1);
         final TestOwner owner = new TestOwner();
         final CountDownLatch release = new CountDownLatch(1);
         final ProbeWork work = new ProbeWork(7L, release);
@@ -232,7 +239,7 @@ class RegionReliefTest {
 
     @Test
     void aFailedComputationIsReportedOnceAndNeverRerun() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         final ProbeWork work = new ProbeWork(7L, null, true);
 
@@ -253,7 +260,7 @@ class RegionReliefTest {
 
     @Test
     void aStoppedOwnerIsRefusedBeforeAnyReservation() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         owner.stopped = true;
         final ProbeWork work = new ProbeWork(7L);
@@ -273,7 +280,7 @@ class RegionReliefTest {
 
     @Test
     void aCancelledOwnerIsRefusedWithoutCreatingFreshState() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         this.relief.cancel(owner);
         final ProbeWork work = new ProbeWork(7L);
@@ -292,7 +299,7 @@ class RegionReliefTest {
 
     @Test
     void anOwnerPortThatRefusesTheTaskStillGetsTheDiscard() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         owner.refusingPort = true;
         final CountDownLatch release = new CountDownLatch(1);
@@ -317,10 +324,10 @@ class RegionReliefTest {
 
     @Test
     void anEnqueueRuntimeExceptionReleasesTheSlotAndRunsInline() {
-        final ComputeSettings compute = this.compute(true, 2, Map.of());
+        final ComputeSettings compute = this.compute(2, Map.of());
         final FlakyEngine engine = new FlakyEngine(compute);
         this.clock = new FakeClock();
-        final RegionReliefImpl service = new RegionReliefImpl(engine, reliefSettings(true, 1), this.clock);
+        final RegionReliefImpl service = new RegionReliefImpl(engine, reliefSettings(1), this.clock);
         final TestOwner owner = new TestOwner(Thread.currentThread());
         engine.relief(service);
 
@@ -340,9 +347,9 @@ class RegionReliefTest {
 
     @Test
     void anUntrackedSubmissionIsNotCountedAsAccepted() {
-        final ComputeSettings compute = this.compute(true, 2, Map.of());
+        final ComputeSettings compute = this.compute(2, Map.of());
         final CancellingEngine engine = new CancellingEngine(compute);
-        final RegionReliefImpl service = new RegionReliefImpl(engine, reliefSettings(true, 8), new FakeClock());
+        final RegionReliefImpl service = new RegionReliefImpl(engine, reliefSettings(8), new FakeClock());
         final TestOwner owner = new TestOwner(Thread.currentThread());
         engine.cancelDuringEnqueue(service, owner);
         final ProbeWork work = new ProbeWork(7L);
@@ -362,7 +369,7 @@ class RegionReliefTest {
 
     @Test
     void anApplyScheduledOffTheOwnerThreadIsRefused() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         // the owner hands the applicator to the compute worker instead of the region thread
         owner.runInline = true;
@@ -383,7 +390,7 @@ class RegionReliefTest {
 
     @Test
     void anExpiredRequestIsRerunInlineOnTheOwnerThread() throws Exception {
-        this.start(reliefSettings(true, 8), 1);
+        this.start(reliefSettings(8), 1);
         final CountDownLatch release = new CountDownLatch(1);
         // the only worker is busy, so the relief request waits in the queue and can expire there
         final CompletableFuture<Boolean> blocker = this.scheduler.submit(
@@ -421,7 +428,7 @@ class RegionReliefTest {
 
     @Test
     void submittingFromAnotherThreadIsRejected() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
 
         assertThrows(IllegalStateException.class, () -> this.relief.submit(
@@ -432,7 +439,7 @@ class RegionReliefTest {
 
     @Test
     void theSavedTimeEstimateCountsAppliedComputeTime() throws Exception {
-        this.start(reliefSettings(true, 8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         final CountDownLatch applied = new CountDownLatch(1);
 
@@ -451,7 +458,7 @@ class RegionReliefTest {
 
     @Test
     void theConsumerIsRegisteredAtNormalPriorityOnly() throws Exception {
-        this.start(reliefSettings(false, 8), 2);
+        this.start(reliefSettings(8), 2);
         final var consumer = this.scheduler.consumer(RegionRelief.CONSUMER_ID).orElseThrow();
         assertEquals(ComputePriority.NORMAL, consumer.maxPriority());
         assertTrue(consumer.policy().enabled());
@@ -480,7 +487,7 @@ class RegionReliefTest {
         final Map<String, ConsumerPolicy> overrides = reliefPolicy == null
             ? Map.of()
             : Map.of(RegionRelief.CONSUMER_ID, reliefPolicy);
-        this.startWithCompute(this.compute(true, workers, overrides), settings);
+        this.startWithCompute(this.compute(workers, overrides), settings);
     }
 
     private void startWithCompute(final ComputeSettings compute, final RegionReliefSettings settings) throws Exception {
@@ -498,28 +505,63 @@ class RegionReliefTest {
         this.regionThread = this.region.submit(Thread::currentThread).get(5L, TimeUnit.SECONDS);
     }
 
-    private ComputeSettings compute(final boolean enabled, final int workers, final Map<String, ConsumerPolicy> overrides) {
+    /**
+     * Creates the scheduler without starting it, so the relief path can be observed against an engine
+     * that accepts no work.
+     *
+     * @param settings relief configuration
+     * @throws Exception if the region thread cannot be created
+     */
+    private void startStoppedEngine(final RegionReliefSettings settings) throws Exception {
+        this.clock = new FakeClock();
+        this.scheduler = ComputeSchedulers.create(
+            this.compute(2, Map.of()),
+            this.clock,
+            ComputeBudgetPort.fixed(8, "test"),
+            ComputeThreadFactoryPort.legacy(),
+            settings
+        );
+        this.relief = this.scheduler.regionRelief().orElseThrow();
+        this.region = Executors.newSingleThreadExecutor(runnable -> new Thread(runnable, this.prefix() + "-region"));
+        this.regionThread = this.region.submit(Thread::currentThread).get(5L, TimeUnit.SECONDS);
+    }
+
+    private ComputeSettings compute(final int workers, final Map<String, ConsumerPolicy> overrides) {
         final String prefix = this.prefix();
         return new ComputeSettings(
-            enabled,
             new ComputeSettings.Workers(workers, 1, workers, Duration.ofSeconds(30), prefix),
             new ComputeSettings.QueueSettings(64, OverflowPolicy.REJECT),
             ComputeSettings.Scheduling.defaults(),
             new ComputeSettings.Consumers(ConsumerPolicy.defaults(), overrides, true),
-            new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, Duration.ofMillis(20)),
+            new ComputeSettings.Metrics(false, Duration.ofSeconds(10), Duration.ofMillis(20)),
             ComputeSettings.Adaptive.defaults(),
-            ComputeSettings.Lanes.withoutVirtual(),
+            // relief work is NORMAL: with the NORMAL spill closed it waits in the queue, which is what
+            // the expiry and refusal tests need. LOW routing is untouched.
+            new ComputeSettings.Lanes(
+                new ComputeSettings.Lanes.Virtual(64, Duration.ofHours(1L), 0)
+            ),
             Duration.ofSeconds(3)
         );
     }
 
-    private static RegionReliefSettings reliefSettings(final boolean enabled, final int cap) {
-        return new RegionReliefSettings(enabled, cap, 0, RegionReliefSettings.defaultConsumerPolicy());
+    private static RegionReliefSettings reliefSettings(final int cap) {
+        return new RegionReliefSettings(cap, 0, RegionReliefSettings.defaultConsumerPolicy());
     }
 
-    private static ConsumerPolicy disabledPolicy() {
+    /**
+     * Builds the settings through the deprecated constructor that still passes the removed switch as
+     * {@code false}, so a test can prove the switch is ignored.
+     *
+     * @param cap per-region in-flight cap
+     * @return the settings
+     */
+    private static RegionReliefSettings reliefSettingsWithRemovedSwitch(final int cap) {
+        return new RegionReliefSettings(false, cap, 0, RegionReliefSettings.defaultConsumerPolicy());
+    }
+
+    private static ConsumerPolicy zeroQueuePolicy() {
         return new ConsumerPolicy(
-            false, ConsumerPolicy.ConcurrencyLimit.automatic(), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO
+            ConsumerPolicy.ConcurrencyLimit.automatic(), 0, 1.0d, OverflowPolicy.REJECT, Duration.ZERO
         );
     }
 

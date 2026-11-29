@@ -184,7 +184,7 @@ class BoundedComputeQueueEvictionTest {
     private BoundedComputeQueue queue(final int capacity, final ConsumerPolicy policy) {
         return new BoundedComputeQueue(
             capacity,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             policy,
             this.clock
         );

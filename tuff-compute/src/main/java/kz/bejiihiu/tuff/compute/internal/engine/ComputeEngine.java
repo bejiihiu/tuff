@@ -156,8 +156,8 @@ public interface ComputeEngine {
     /**
      * Returns the region relief path of this engine.
      *
-     * <p>The service exists before the engine starts and keeps working while the engine is disabled;
-     * submissions then run inline.
+     * <p>The service exists before the engine starts and keeps working while the engine is not
+     * running; submissions then run inline.
      *
      * @return the relief service, never {@code null}
      */

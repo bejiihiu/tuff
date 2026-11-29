@@ -39,8 +39,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Lane ownership invariants:
  * <ul>
- *     <li>only the pump claims from the queue, and it claims with the lane mask computed from
- *     {@link ComputeSettings.Lanes.Virtual#servesLow()} plus the live spill decision;</li>
+ *     <li>only the pump claims from the queue, and it always claims LOW plus, while the spill
+ *     decision is open, NORMAL;</li>
  *     <li>the dispatcher reserves the consumer quota slot during the claim and releases it on the
  *     terminal path, exactly like a platform worker, so a VT task holds one quota slot;</li>
  *     <li>cancellation is cooperative: this class never interrupts a task; a running task is only
@@ -221,8 +221,8 @@ final class VirtualLane {
      * Tells the lane that work was submitted, so it can wake up without waiting for the tick.
      *
      * <p>Called on the submitting thread after the entry was accepted. It only signals for work the
-     * lane actually owns or may own: LOW always, NORMAL only when spilling is enabled and the pool is
-     * already saturated.
+     * lane actually owns or may own: LOW always, NORMAL only while the platform pool is already
+     * saturated.
      *
      * @param priority priority of the accepted submission
      */
@@ -230,11 +230,11 @@ final class VirtualLane {
         if (!this.running) {
             return;
         }
-        if (priority == ComputePriority.LOW && this.config.servesLow()) {
+        if (priority == ComputePriority.LOW) {
             this.signalPump();
             return;
         }
-        if (priority == ComputePriority.NORMAL && this.config.allowsSpill() && this.platformSaturated()) {
+        if (priority == ComputePriority.NORMAL && this.platformSaturated()) {
             this.signalPump();
         }
     }
@@ -404,7 +404,7 @@ final class VirtualLane {
     }
 
     boolean spillOpen() {
-        if (!this.config.allowsSpill() || !this.platformSaturated()) {
+        if (!this.platformSaturated()) {
             return false;
         }
         final int depth = this.queue.queuedAtLevel(this.normalLevel);
@@ -423,10 +423,7 @@ final class VirtualLane {
     }
 
     private int queuedForLane() {
-        int mask = 0;
-        if (this.config.servesLow()) {
-            mask |= 1 << ComputePriority.LOW.level();
-        }
+        int mask = 1 << ComputePriority.LOW.level();
         if (this.spillOpen()) {
             mask |= 1 << this.normalLevel;
         }

@@ -40,7 +40,7 @@ class EngineLifecycleTest {
 
     @Test
     void newEngineAcceptsNoWorkAndOwnsNoThread() {
-        final EngineTestSupport.SettingsBuilder builder = settings().noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().defaultLane();
         final ComputeSettings configuration = builder.build();
         final AsyncComputeScheduler compute = scheduler(engine(configuration, new EngineTestSupport.FakeClock()));
         assertEquals(SchedulerState.NEW, compute.state());
@@ -56,7 +56,7 @@ class EngineLifecycleTest {
 
     @Test
     void startIsIdempotentAndTerminationIsFinal() throws Exception {
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(2).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(2).defaultLane();
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
         final String prefix = builder.prefix();
         compute.start();
@@ -89,7 +89,7 @@ class EngineLifecycleTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicInteger executed = new AtomicInteger();
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).grace(millis(100L)).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).grace(millis(100L)).defaultLane();
         final String prefix = builder.prefix();
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
         final CompletableFuture<Integer> blocker = compute.submit(() -> {
@@ -119,7 +119,7 @@ class EngineLifecycleTest {
     void shutdownNowCancelsTheQueueImmediatelyButNeverInterruptsRunningWork() throws Exception {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).defaultLane();
         final String prefix = builder.prefix();
         final AsyncComputeSchedulerImpl compute = new AsyncComputeSchedulerImpl(engine(
             builder.build(),
@@ -146,11 +146,24 @@ class EngineLifecycleTest {
 
     @Test
     void theRemovedSwitchCannotKeepThePoolFromStarting() throws Exception {
-        final EngineTestSupport.SettingsBuilder builder = settings().enabled(false).noVirtualLane();
-        final String prefix = builder.prefix();
-        final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
+        final ComputeSettings defaults = settings().defaultLane().build();
+        // the deprecated compatibility constructor is the only way to still pass the removed key
+        final ComputeSettings withRemovedSwitch = new ComputeSettings(
+            false,
+            defaults.workers(),
+            defaults.queue(),
+            defaults.scheduling(),
+            defaults.consumers(),
+            defaults.metrics(),
+            defaults.adaptive(),
+            defaults.lanes(),
+            defaults.shutdownGracePeriod()
+        );
+        final String prefix = defaults.workers().threadNamePrefix();
+        final AsyncComputeScheduler compute = startedScheduler(withRemovedSwitch, new EngineTestSupport.FakeClock());
         try {
             assertEquals(SchedulerState.RUNNING, compute.state());
+            assertTrue(compute.settings().enabled(), "the accessor is a constant, the key cannot disable anything");
             assertFalse(engineThreadNames(prefix).isEmpty(), "workers start whatever the old key said");
             assertEquals(1, compute.submit(() -> 1).get(10L, TimeUnit.SECONDS));
         } finally {
@@ -164,7 +177,7 @@ class EngineLifecycleTest {
     @Test
     void shutdownIsIdempotentInEveryOrder() {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).noVirtualLane().build(),
+            settings().fixedWorkers(2).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         compute.shutdown();
@@ -177,7 +190,7 @@ class EngineLifecycleTest {
     void graceExpiryTerminatesAndLetsTheRunningTaskFinishLater() throws Exception {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).grace(millis(10L)).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).grace(millis(10L)).defaultLane();
         final String prefix = builder.prefix();
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
         try {

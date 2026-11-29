@@ -60,7 +60,7 @@ public interface LaneAwareQueue extends ComputeQueue {
      * @param lane       lane the caller is dispatching for
      * @param levelMask  bit set of priority levels the lane may take
      * @param admission  admission check, typically the quota controller
-     * @return a stolen entry, or {@code null} if stealing is disabled or nothing is eligible
+     * @return a stolen entry, or {@code null} if nothing is eligible
      */
     @Nullable QueueEntry steal(int thiefIndex, Lane lane, int levelMask, ConsumerAdmission admission);
 

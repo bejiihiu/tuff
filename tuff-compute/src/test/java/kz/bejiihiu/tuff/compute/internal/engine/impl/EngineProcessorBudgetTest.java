@@ -22,24 +22,31 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Runtime processor budget: the third factory argument and {@code applyProcessorBudget} are budgets,
- * not raw core counts, and a budget change reshapes an automatically sized pool without losing work.
+ * not raw core counts, and a budget change reshapes the ceiling and the applied limit of an
+ * automatically sized pool without losing work. The adaptive controller is the only writer of the
+ * short-term limit, so a budget raise lifts the ceiling and leaves the current throttle alone.
  */
 @Timeout(90)
 class EngineProcessorBudgetTest {
+
+    /** Permits of the default lane the tests below configure; part of the quota capacity. */
+    private static final int LANE_PERMITS = 64;
 
     @Test
     void budgetChangesTheAutomaticPoolAndItsLimits() throws Exception {
         final EngineTestSupport.SettingsBuilder builder = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
             .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
-            // capacity is the platform count here: the assertions compare it with the pool size
-            .noVirtualLane()
+            .defaultLane()
             .grace(Duration.ofSeconds(1));
         final ComputeEngineImpl engine = engine(builder.build(), new EngineTestSupport.FakeClock(), 8);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
         final CountDownLatch release = new CountDownLatch(1);
         compute.start();
         try {
+            final int initial = engine.desiredWorkers();
+            assertTrue(initial > 2, "an eight processor budget must start more than two workers");
+
             final List<CompletableFuture<Integer>> futures = new ArrayList<>();
             for (int index = 0; index < 6; index++) {
                 futures.add(compute.submit(() -> {
@@ -47,15 +54,19 @@ class EngineProcessorBudgetTest {
                     return 1;
                 }));
             }
-            assertEventually("the pool grows under the backlog", Duration.ofSeconds(5), () -> engine.desiredWorkers() >= 4);
+            assertEventually("the pool is at its starting size", Duration.ofSeconds(5), () ->
+                engine.desiredWorkers() == initial);
 
             engine.applyProcessorBudget(3);
-            assertEventually("a smaller budget caps the pool", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() <= 3 && engine.totalLimit() <= 3 && engine.totalLimit() >= 1);
+            assertEventually("a smaller budget caps the applied limit", Duration.ofSeconds(5), () ->
+                engine.desiredWorkers() == 2
+                    && engine.totalLimit() == engine.desiredWorkers() + LANE_PERMITS);
 
+            // the ceiling moved, the controller keeps its short-term throttle: raising the budget does
+            // not jump the limit back up on its own
             engine.applyProcessorBudget(8);
-            assertEventually("a bigger budget allows growth again", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() >= 4 && engine.totalLimit() >= 4);
+            assertEventually("a bigger budget lifts the ceiling only", Duration.ofSeconds(5), () ->
+                engine.adaptiveController().maxLimit() == 8 && engine.desiredWorkers() == 2);
 
             release.countDown();
             for (final CompletableFuture<Integer> future : futures) {
@@ -70,70 +81,57 @@ class EngineProcessorBudgetTest {
     }
 
     @Test
-    void budgetRaisesTheCeilingOfAnAutomaticPool() throws Exception {
+    void budgetRaisesTheCeilingAndATinyBudgetShrinksTheLimit() {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final ComputeEngineImpl engine = engine(
             settings()
                 .autoWorkers(1, -1, Duration.ofSeconds(30))
                 .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
-                .noVirtualLane()
+                .defaultLane()
                 .build(),
             clock,
             4
         );
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
-        final CountDownLatch release = new CountDownLatch(1);
         compute.start();
         try {
-            for (int index = 0; index < 8; index++) {
-                compute.submit(() -> {
-                    release.await();
-                    return 1;
-                });
-            }
-            assertEventually("the backlog fills the initial budget", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() == 4);
+            final int initial = engine.desiredWorkers();
+            assertEquals(3, initial, "an automatic pool keeps one processor as headroom");
+            assertEquals(4, engine.adaptiveController().maxLimit(), "the ceiling is the whole budget");
 
-            // maxThreads is automatic, so the construction budget is not the ceiling any more
             engine.applyProcessorBudget(7);
-            assertEventually("a raised budget raises the ceiling and the limit follows", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() == 6 && engine.totalLimit() == 6);
+            assertEquals(7, engine.adaptiveController().maxLimit(), "the ceiling follows the budget");
+            assertEquals(initial, engine.desiredWorkers(), "the controller keeps its short-term throttle");
 
             engine.applyProcessorBudget(1);
             assertEventually("a tiny budget shrinks to the contract floor", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() == 1 && engine.totalLimit() == 1);
+                engine.desiredWorkers() == 1 && engine.totalLimit() == 1 + LANE_PERMITS);
+            assertEquals(1, engine.adaptiveController().maxLimit(), "the ceiling follows the budget down");
         } finally {
-            release.countDown();
             compute.shutdown();
         }
     }
 
     @Test
-    void explicitMaximumStillWinsOverTheBudget() throws Exception {
+    void explicitMaximumCapsThePoolAndSurvivesABudgetRaise() {
         final ComputeEngineImpl engine = engine(
             settings()
                 .autoWorkers(1, 5, Duration.ofSeconds(30))
                 .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
-                .noVirtualLane()
+                .defaultLane()
                 .build(),
             new EngineTestSupport.FakeClock(),
             8
         );
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
-        final CountDownLatch release = new CountDownLatch(1);
         compute.start();
         try {
-            for (int index = 0; index < 6; index++) {
-                compute.submit(() -> {
-                    release.await();
-                    return 1;
-                });
-            }
+            assertEquals(5, engine.desiredWorkers(), "the explicit maximum is the starting size");
             engine.applyProcessorBudget(100);
-            assertEventually("explicit maxThreads is the ceiling", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() == 5 && engine.totalLimit() == 5);
+            assertEquals(5, engine.desiredWorkers(), "explicit maxThreads is the ceiling");
+            assertEquals(5, engine.adaptiveController().maxLimit(), "the controller cannot exceed it either");
+            assertEquals(5 + LANE_PERMITS, engine.totalLimit());
         } finally {
-            release.countDown();
             compute.shutdown();
         }
     }
@@ -141,7 +139,7 @@ class EngineProcessorBudgetTest {
     @Test
     void minimumWinsOverASmallBudget() {
         final ComputeEngineImpl engine = engine(
-            settings().autoWorkers(4, -1, Duration.ofSeconds(30)).noVirtualLane().build(),
+            settings().autoWorkers(4, -1, Duration.ofSeconds(30)).defaultLane().build(),
             new EngineTestSupport.FakeClock(),
             8
         );
@@ -159,7 +157,7 @@ class EngineProcessorBudgetTest {
     @Test
     void fixedPoolIgnoresTheBudget() {
         final ComputeEngineImpl engine = engine(
-            settings().fixedWorkers(3).noVirtualLane().build(),
+            settings().fixedWorkers(3).defaultLane().build(),
             new EngineTestSupport.FakeClock(),
             8
         );
@@ -169,7 +167,7 @@ class EngineProcessorBudgetTest {
             engine.applyProcessorBudget(1);
             engine.applyProcessorBudget(100);
             assertEquals(3, engine.desiredWorkers());
-            assertEquals(3, engine.totalLimit());
+            assertEquals(3 + LANE_PERMITS, engine.totalLimit());
         } finally {
             compute.shutdown();
         }
@@ -204,7 +202,7 @@ class EngineProcessorBudgetTest {
             settings()
                 .autoWorkers(1, 8, Duration.ofSeconds(30))
                 .adaptive(new ComputeSettings.Adaptive(true, 1, 8, millis(100L), 5, 0.5d, 0.5d, 0.9d))
-                .noVirtualLane()
+                .defaultLane()
                 .build(),
             clock,
             8
@@ -213,8 +211,8 @@ class EngineProcessorBudgetTest {
         compute.start();
         try {
             engine.applyProcessorBudget(3);
-            assertTrue(engine.totalLimit() <= 2, "the budget target caps the applied limit");
-            assertTrue(engine.desiredWorkers() <= 2, "the pool follows the applied limit");
+            assertEquals(2, engine.desiredWorkers(), "the budget target caps the applied limit");
+            assertEquals(2 + LANE_PERMITS, engine.totalLimit());
 
             for (int sample = 0; sample < 1024; sample++) {
                 engine.adaptiveController().recordSample(0L, millisNanos(1L), false);
@@ -222,8 +220,8 @@ class EngineProcessorBudgetTest {
             clock.advance(Duration.ofSeconds(2));
             engine.evaluateAdaptiveNow();
             engine.evaluateAdaptiveNow();
-            assertTrue(engine.totalLimit() <= 2, "the controller must not fight the budget ceiling");
-            assertTrue(engine.desiredWorkers() <= 2);
+            assertTrue(engine.desiredWorkers() <= 2, "the controller must not fight the budget ceiling");
+            assertEquals(engine.desiredWorkers() + LANE_PERMITS, engine.totalLimit());
         } finally {
             compute.shutdown();
         }

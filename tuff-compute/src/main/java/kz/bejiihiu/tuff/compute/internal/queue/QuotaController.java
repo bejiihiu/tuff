@@ -72,7 +72,7 @@ public interface QuotaController extends ComputeQueue.ConsumerAdmission {
      * Returns the current execution capacity.
      *
      * <p>Relative consumer limits are resolved against this number: it is the platform worker count
-     * plus the virtual lane permits when the lane is enabled. Absolute limits ignore it.
+     * plus the virtual lane permits. Absolute limits ignore it.
      *
      * @return the maximum number of slots relative limits are derived from, at least {@code 1}
      */

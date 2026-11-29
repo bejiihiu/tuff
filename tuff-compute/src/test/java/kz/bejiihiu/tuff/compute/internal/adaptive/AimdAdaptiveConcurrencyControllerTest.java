@@ -51,7 +51,6 @@ class AimdAdaptiveConcurrencyControllerTest {
         assertEquals(DecisionReason.NOT_STARTED, controller.lastDecisionReason());
         assertEquals(3, controller.currentLimit());
         assertEquals(3, controller.desiredLimit());
-        assertTrue(controller.enabled());
         assertEquals(0, controller.snapshot().samples());
         assertEquals(Duration.ZERO, controller.snapshot().averageQueueWait());
         assertEquals(clock.instant(), controller.snapshot().capturedAt());
@@ -181,15 +180,13 @@ class AimdAdaptiveConcurrencyControllerTest {
         final AimdAdaptiveConcurrencyController controller =
             controller(settings(automatic(1, 8), false, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 4);
 
-        assertTrue(controller.enabled(), "automatic concurrency has no off switch");
         assertEquals(4, controller.currentLimit());
 
         clock.advance(WINDOW);
         feed(controller, 100, 1L, 50L);
         controller.onQueueState(50, 8192);
-        controller.evaluate();
-        assertNotEquals(DecisionReason.DISABLED, controller.lastDecisionReason(),
-            "a calm window must be judged, not skipped");
+        final int steered = controller.evaluate();
+        assertNotEquals(4, steered, "a load window must move the limit, not be skipped");
     }
 
     @Test
@@ -280,7 +277,6 @@ class AimdAdaptiveConcurrencyControllerTest {
         assertEquals(controller.desiredLimit(), snapshot.desiredLimit());
         assertEquals(controller.minLimit(), snapshot.minLimit());
         assertEquals(controller.maxLimit(), snapshot.maxLimit());
-        assertTrue(snapshot.enabled());
     }
 
     @Test

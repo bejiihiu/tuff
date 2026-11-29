@@ -300,7 +300,7 @@ class BoundedComputeQueueTest {
         final ConsumerPolicy defaults = ConsumerPolicy.defaults();
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             8,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             defaults,
             this.clock
         );
@@ -324,26 +324,18 @@ class BoundedComputeQueueTest {
     }
 
     @Test
-    void stealIsDisabledUnlessConfigured() {
-        final BoundedComputeQueue disabled = this.queue(8, TestSupport.policy(-1, 1.0d, OverflowPolicy.REJECT));
-        disabled.offer(this.entry("a", ComputePriority.NORMAL));
-        assertNull(disabled.steal(0, admitted -> true));
-
-        final BoundedComputeQueue enabled = new BoundedComputeQueue(
-            8,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, true),
-            TestSupport.policy(-1, 1.0d, OverflowPolicy.REJECT),
-            this.clock
-        );
+    void stealAlwaysTakesFromAnotherConsumer() {
+        final BoundedComputeQueue queue = this.queue(8, TestSupport.policy(-1, 1.0d, OverflowPolicy.REJECT));
         final QueueEntry a = this.entry("a", ComputePriority.NORMAL);
         final QueueEntry b = this.entry("b", ComputePriority.NORMAL);
-        enabled.offer(a);
-        enabled.offer(b);
+        queue.offer(a);
+        queue.offer(b);
 
-        assertNull(enabled.steal(0, admitted -> false));
-        assertNotNull(enabled.steal(-3, admitted -> true));
-        assertNotNull(enabled.steal(7, admitted -> true));
-        assertTrue(enabled.isEmpty());
+        // stealing is unconditional: it needs only an admitted victim
+        assertNull(queue.steal(0, admitted -> false), "a refused victim stays where it is");
+        assertNotNull(queue.steal(-3, admitted -> true), "a negative index still rotates");
+        assertNotNull(queue.steal(7, admitted -> true), "an index past the consumer count still rotates");
+        assertTrue(queue.isEmpty());
     }
 
     /**
@@ -356,7 +348,7 @@ class BoundedComputeQueueTest {
     private BoundedComputeQueue queue(final int capacity, final ConsumerPolicy policy) {
         return new BoundedComputeQueue(
             capacity,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             policy,
             this.clock
         );

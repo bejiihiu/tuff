@@ -170,7 +170,6 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
     private static final double CPU_CEILING = 0.9d;
 
     private final ComputeClock clock;
-    private final boolean adaptiveEnabled;
     private final boolean workerCountAutomatic;
     private final int minLimit;
     private volatile int maxLimit;
@@ -284,7 +283,6 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
         this.cpuLoadSupplier = Preconditions.requireNonNull(cpuLoad, "cpuLoad");
 
         final ComputeSettings.Adaptive adaptive = settings.adaptive();
-        this.adaptiveEnabled = adaptive.enabled();
         this.workerCountAutomatic = settings.workers().automaticThreadCount();
         this.windowNanos = Durations.toNanosSaturated(adaptive.sampleWindow());
         this.decisionIntervalNanos = Math.max(this.windowNanos, MINIMUM_DECISION_INTERVAL);
@@ -311,11 +309,6 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
         this.desired = start;
         this.windowStartNanos = this.clock.nanoTime();
         this.windowBaseSequence = this.sampleSequence.get();
-    }
-
-    @Override
-    public boolean enabled() {
-        return this.adaptiveEnabled;
     }
 
     @Override
@@ -412,9 +405,6 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
     public int evaluate() {
         this.decisionLock.lock();
         try {
-            if (!this.adaptiveEnabled) {
-                return this.hold(DecisionReason.DISABLED);
-            }
             if (!this.running) {
                 return this.hold(DecisionReason.NOT_STARTED);
             }
@@ -486,7 +476,6 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
     public AdaptiveSnapshot snapshot() {
         return new AdaptiveSnapshot(
             this.clock.instant(),
-            this.adaptiveEnabled,
             this.current,
             this.desired,
             this.minLimit,
@@ -741,11 +730,6 @@ public final class AimdAdaptiveConcurrencyController implements AdaptiveConcurre
      * What the last evaluation did, and why.
      */
     public enum DecisionReason {
-
-        /**
-         * Adaptive concurrency is disabled in the configuration.
-         */
-        DISABLED,
 
         /**
          * The controller was never started, or was stopped.

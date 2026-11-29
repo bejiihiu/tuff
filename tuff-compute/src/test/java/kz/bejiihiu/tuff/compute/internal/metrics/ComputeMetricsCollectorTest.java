@@ -156,21 +156,22 @@ class ComputeMetricsCollectorTest {
     }
 
     @Test
-    void consumerLifecycleUpdatesEnablementAndKeepsLastSnapshot() {
+    void consumerLifecycleKeepsTheLastSnapshotUntilUnregistered() {
         final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
         final ComputeConsumer enabled = MetricsFixtures.consumer("ai");
         collector.onConsumerRegistered(enabled, 3);
         assertTrue(collector.consumerMetrics("ai").enabled());
 
+        // a policy cannot disable a consumer: the removed flag is ignored, the consumer is still on
         collector.onConsumerPolicyUpdated(MetricsFixtures.disabledConsumer("ai"), 3);
-
-        assertFalse(collector.consumerMetrics("ai").enabled());
+        assertTrue(collector.consumerMetrics("ai").enabled(),
+            "a consumer has no off switch; only unregistering stops it");
 
         collector.onConsumerUnregistered("ai");
 
         final SchedulerMetrics afterRemoval = collector.schedulerMetrics();
         assertTrue(afterRemoval.consumer("ai").isPresent());
-        assertFalse(afterRemoval.consumer("ai").orElseThrow().enabled());
+        assertFalse(afterRemoval.consumer("ai").orElseThrow().enabled(), "an unregistered consumer is off");
         assertNull(collector.consumerMetrics("missing"));
     }
 
@@ -223,7 +224,8 @@ class ComputeMetricsCollectorTest {
     }
 
     @Test
-    void disabledCollectorStaysEmptyAndAcceptsHooks() {
+    void collectionCannotBeTurnedOffByTheRemovedSwitch() {
+        // the deprecated metrics section still passes the removed switch as false and is ignored
         final ComputeMetricsCollector collector = this.collector(false, false, new MetricsFixtures.FakeClock());
 
         collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 1);
@@ -235,14 +237,13 @@ class ComputeMetricsCollectorTest {
 
         final SchedulerMetrics snapshot = collector.schedulerMetrics();
 
-        assertFalse(collector.enabled());
-        assertFalse(snapshot.enabled());
-        assertEquals(0L, snapshot.submittedTasks());
-        assertEquals(0L, snapshot.completedTasks());
-        assertEquals(0L, snapshot.rejectedTasks());
-        assertTrue(snapshot.consumers().isEmpty());
-        assertTrue(collector.consumerMetrics().isEmpty());
-        assertTrue(Double.isNaN(snapshot.cpuUtilization()));
+        assertTrue(collector.enabled(), "collection is unconditional");
+        assertTrue(snapshot.enabled());
+        assertEquals(1L, snapshot.submittedTasks());
+        assertEquals(1L, snapshot.completedTasks());
+        assertEquals(1L, snapshot.rejectedTasks());
+        assertTrue(snapshot.consumer("chunk").isPresent());
+        assertEquals(1L, snapshot.consumer("chunk").orElseThrow().completedTasks());
     }
 
     @Test

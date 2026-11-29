@@ -15,15 +15,9 @@ import java.time.Duration;
  * <p>The controller does not touch the pool. It exposes {@link #currentLimit()}, and the engine calls
  * {@link #evaluate()} on a timer and pushes the result into the worker pool and the quota controller.
  * Keeping the two apart makes the controller testable with a fake clock and a synthetic sample stream.
+ * There is no off mode: the engine always creates it and always lets it steer.
  */
 public interface AdaptiveConcurrencyController {
-
-    /**
-     * Checks whether the controller is allowed to move the limit.
-     *
-     * @return {@code true} if adaptive concurrency is enabled in the configuration
-     */
-    boolean enabled();
 
     /**
      * Starts the controller, for example by scheduling its evaluation timer.
@@ -107,10 +101,10 @@ public interface AdaptiveConcurrencyController {
     /**
      * Recomputes the desired limit from the samples collected since the previous evaluation.
      *
-     * <p>Does nothing and returns the current limit when the controller is disabled, when the sample
-     * window is not full yet, or when fewer than the configured minimum number of samples arrived.
-     * When it does move, the change is at most one additive increase step or one multiplicative
-     * decrease, and the result is clamped into {@code [minLimit, maxLimit]}.
+     * <p>Does nothing and returns the current limit when the sample window is not full yet, or when
+     * fewer than the configured minimum number of samples arrived. When it does move, the change is at
+     * most one additive increase step or one multiplicative decrease, and the result is clamped into
+     * {@code [minLimit, maxLimit]}.
      *
      * @return the limit that should now be applied to the pool
      */

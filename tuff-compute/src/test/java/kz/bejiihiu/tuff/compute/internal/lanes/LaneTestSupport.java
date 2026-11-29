@@ -20,8 +20,11 @@ import kz.bejiihiu.tuff.compute.ComputeTaskHandle;
 import kz.bejiihiu.tuff.compute.ConsumerMetrics;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 
 /**
@@ -57,8 +60,15 @@ final class LaneTestSupport {
     }
 
     static AsyncComputeScheduler start(final SettingsBuilder settings, final ComputeClock clock) {
-        final AsyncComputeScheduler scheduler =
-            ComputeSchedulers.create(settings.build(), clock, settings.processorBudget());
+        final AsyncComputeScheduler scheduler = ComputeSchedulers.create(
+            settings.build(),
+            clock,
+            ComputeBudgetPort.fixed(settings.processorBudget(), "test"),
+            ComputeThreadFactoryPort.legacy(),
+            // no relief reserve: these tests are about lanes and sizing arithmetic, and the reserve has
+            // its own test in the engine package
+            new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy())
+        );
         scheduler.start();
         return scheduler;
     }
@@ -473,15 +483,12 @@ final class LaneTestSupport {
         }
 
         SettingsBuilder virtualLane(
-            final boolean lowPriority,
-            final boolean normalSpill,
             final int maxConcurrent,
             final Duration spillWait,
             final int spillQueueDepth
         ) {
             this.lanes = new ComputeSettings.Lanes(
-                new ComputeSettings.Lanes.Virtual(true, lowPriority, normalSpill, maxConcurrent, spillWait,
-                    spillQueueDepth));
+                new ComputeSettings.Lanes.Virtual(maxConcurrent, spillWait, spillQueueDepth));
             return this;
         }
 
@@ -490,8 +497,14 @@ final class LaneTestSupport {
             return this;
         }
 
-        SettingsBuilder noVirtualLane() {
-            this.lanes = ComputeSettings.Lanes.withoutVirtual();
+        /**
+         * Uses the default virtual lane. The lane cannot be removed, so this is exactly the shipped
+         * configuration and the capacity includes its permits.
+         *
+         * @return this builder
+         */
+        SettingsBuilder defaultLane() {
+            this.lanes = ComputeSettings.Lanes.defaults();
             return this;
         }
 

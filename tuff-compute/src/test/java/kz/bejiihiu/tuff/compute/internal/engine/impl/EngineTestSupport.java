@@ -16,6 +16,8 @@ import kz.bejiihiu.tuff.compute.ComputeCancelledException;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 
 /**
@@ -64,12 +66,49 @@ final class EngineTestSupport {
         return new AsyncComputeSchedulerImpl(engine);
     }
 
+    /**
+     * Relief settings that hold no worker back, so pool arithmetic in a test is only the workers it
+     * asked for. The reserve itself is covered by its own test.
+     */
+    static final RegionReliefSettings NO_RELIEF_RESERVE =
+        new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy());
+
     static ComputeEngineImpl engine(final ComputeSettings settings, final ComputeClock clock) {
-        return new ComputeEngineImpl(settings, clock, PROCESSORS);
+        return engine(settings, clock, PROCESSORS);
     }
 
     static ComputeEngineImpl engine(final ComputeSettings settings, final ComputeClock clock, final int processorBudget) {
-        return new ComputeEngineImpl(settings, clock, processorBudget);
+        return engine(settings, clock, processorBudget, 0);
+    }
+
+    /**
+     * Creates an engine whose pool keeps {@code reliefReserve} extra workers for region relief.
+     *
+     * @param settings       scheduler configuration
+     * @param clock          clock used by every component
+     * @param processorBudget processors available to the engine
+     * @param reliefReserve  cores held back for the relief path
+     * @return the engine
+     */
+    static ComputeEngineImpl engine(
+        final ComputeSettings settings,
+        final ComputeClock clock,
+        final int processorBudget,
+        final int reliefReserve
+    ) {
+        final RegionReliefSettings relief = new RegionReliefSettings(
+            8,
+            reliefReserve,
+            RegionReliefSettings.defaultConsumerPolicy()
+        );
+        return new ComputeEngineImpl(
+            settings,
+            clock,
+            processorBudget,
+            ComputeThreadFactoryPort.legacy(),
+            relief,
+            false
+        );
     }
 
     static AsyncComputeScheduler startedScheduler(final ComputeSettings settings, final ComputeClock clock) {
@@ -194,7 +233,6 @@ final class EngineTestSupport {
     static final class SettingsBuilder {
 
         private final String prefix = uniquePrefix("test");
-        private boolean enabled = true;
         private ComputeSettings.Workers workers =
             new ComputeSettings.Workers(4, 1, 4, Duration.ofSeconds(30), this.prefix);
         private ComputeSettings.QueueSettings queue =
@@ -284,21 +322,38 @@ final class EngineTestSupport {
         }
 
         SettingsBuilder virtualLane(
-            final boolean lowPriority,
-            final boolean normalSpill,
             final int maxConcurrent,
             final Duration spillWait,
             final int spillQueueDepth
         ) {
             this.lanes = new ComputeSettings.Lanes(
-                new ComputeSettings.Lanes.Virtual(true, lowPriority, normalSpill, maxConcurrent, spillWait, spillQueueDepth)
+                new ComputeSettings.Lanes.Virtual(maxConcurrent, spillWait, spillQueueDepth)
             );
             return this;
         }
 
-        SettingsBuilder noVirtualLane() {
-            this.lanes = ComputeSettings.Lanes.withoutVirtual();
+        /**
+         * Uses the default virtual lane (sixty four permits) and keeps the pool arithmetic in a test
+         * explicit about it.
+         *
+         * @return this builder
+         */
+        SettingsBuilder defaultLane() {
+            this.lanes = ComputeSettings.Lanes.defaults();
             return this;
+        }
+
+        /**
+         * Configures a lane whose NORMAL spill cannot open inside a short test.
+         *
+         * <p>The lane always exists and always takes LOW; only the NORMAL spill thresholds are
+         * configurable, so a test that needs NORMAL work to stay queued raises them.
+         *
+         * @param maxConcurrent lane permits
+         * @return this builder
+         */
+        SettingsBuilder laneWithoutNormalSpill(final int maxConcurrent) {
+            return this.virtualLane(maxConcurrent, Duration.ofHours(1L), 0);
         }
 
         SettingsBuilder grace(final Duration value) {
@@ -306,14 +361,8 @@ final class EngineTestSupport {
             return this;
         }
 
-        SettingsBuilder enabled(final boolean value) {
-            this.enabled = value;
-            return this;
-        }
-
         ComputeSettings build() {
             return new ComputeSettings(
-                this.enabled,
                 this.workers,
                 this.queue,
                 this.scheduling,

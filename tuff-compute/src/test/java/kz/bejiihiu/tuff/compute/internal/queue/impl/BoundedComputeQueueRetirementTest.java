@@ -135,7 +135,7 @@ class BoundedComputeQueueRetirementTest {
     private BoundedComputeQueue queue(final int capacity) {
         return new BoundedComputeQueue(
             capacity,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             ConsumerPolicy.defaults(),
             this.clock
         );

@@ -49,7 +49,7 @@ class LaneLabelTest {
     @Test
     void labelsAreExposedAndDoNotChangeOrderingOrQuotas() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("label-order").fixedWorkers(1).virtualLane(true, true, 1, millis(50L), 64));
+            SettingsBuilder.of("label-order").fixedWorkers(1).virtualLane(1, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("labelled", absolute(1)));
         final String[] labels = {"zzz-first", "aaa-second", ""};
         final CountDownLatch[] releases = new CountDownLatch[labels.length];
@@ -113,7 +113,7 @@ class LaneLabelTest {
     @Test
     void distinctLabelsDoNotBuyExtraQuota() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("label-quota").fixedWorkers(2).virtualLane(true, true, 2, millis(50L), 64));
+            SettingsBuilder.of("label-quota").fixedWorkers(2).virtualLane(2, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("labelled", absolute(1)));
         final CountDownLatch firstStarted = new CountDownLatch(1);
         final CountDownLatch secondStarted = new CountDownLatch(1);
@@ -156,7 +156,7 @@ class LaneLabelTest {
     void blankAndLongLabelsDoNotBreakJfrEvents() throws Exception {
         final SettingsBuilder settings = SettingsBuilder.of("label-jfr")
             .fixedWorkers(1)
-            .virtualLane(true, true, 2, millis(50L), 64)
+            .virtualLane(2, millis(50L), 64)
             .metrics(new ComputeSettings.Metrics(true, true, Duration.ofSeconds(10L), false, millis(10L)));
         try (Recording recording = new Recording()) {
             recording.enable(TaskSubmittedEvent.class);

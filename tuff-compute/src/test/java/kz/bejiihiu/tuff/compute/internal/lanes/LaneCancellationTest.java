@@ -39,7 +39,7 @@ class LaneCancellationTest {
     @Test
     void cancellingAQueuedLowTaskKeepsItOutOfTheLane() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("cancel-queued-low").fixedWorkers(1).virtualLane(true, true, 1, millis(50L), 64));
+            SettingsBuilder.of("cancel-queued-low").fixedWorkers(1).virtualLane(1, millis(50L), 64));
         final CountDownLatch blockerStarted = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicInteger executed = new AtomicInteger();
@@ -77,7 +77,7 @@ class LaneCancellationTest {
     @Test
     void cancellingARunningLowTaskDiscardsItsResultWithoutInterruptingIt() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("cancel-running-low").fixedWorkers(1).virtualLane(true, true, 2, millis(50L), 64));
+            SettingsBuilder.of("cancel-running-low").fixedWorkers(1).virtualLane(2, millis(50L), 64));
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
@@ -117,7 +117,7 @@ class LaneCancellationTest {
     @Test
     void cancellingTheResultFutureRoutesThroughTheHandle() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("cancel-future").fixedWorkers(1).virtualLane(true, true, 1, millis(50L), 64));
+            SettingsBuilder.of("cancel-future").fixedWorkers(1).virtualLane(1, millis(50L), 64));
         final CountDownLatch blockerStarted = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicInteger executed = new AtomicInteger();
@@ -168,7 +168,7 @@ class LaneCancellationTest {
                 .fixedWorkers(1)
                 .capacity(2)
                 .overflow(OverflowPolicy.DROP_OLDEST)
-                .virtualLane(true, true, 1, millis(50L), 64));
+                .virtualLane(1, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("evict", dropOldest));
         final CountDownLatch blockerStarted = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
@@ -219,7 +219,7 @@ class LaneCancellationTest {
     @Test
     void cancellingAFinishedTaskChangesNothing() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("cancel-late").fixedWorkers(1).virtualLane(true, true, 2, millis(50L), 64));
+            SettingsBuilder.of("cancel-late").fixedWorkers(1).virtualLane(2, millis(50L), 64));
         try {
             final ComputeTaskHandle<String> handle = compute.enqueue(new ComputeRequest<>(
                 "low",

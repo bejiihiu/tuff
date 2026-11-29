@@ -30,10 +30,11 @@ import org.jspecify.annotations.Nullable;
  *     <li><b>carried expiry</b> — entries that left the queue but never started are the dispatcher's
  *     job, so the same sweep covers them;</li>
  *     <li><b>gauges</b> — queue depth and worker counts are pushed to the metrics collector and the
- *     adaptive controller once per configured sample interval;</li>
- *     <li><b>autoscaling</b> — the engine's reconciliation callback runs every tick when the static
- *     autoscaler owns pool sizing.</li>
+ *     adaptive controller once per configured sample interval.</li>
  * </ul>
+ *
+ * <p>The adaptive controller is the only writer of the pool size, which is why the janitor always
+ * feeds it and never runs a second autoscaler.
  *
  * <p>The thread never touches task bodies, never interrupts a worker and never runs user code. An
  * expired entry is terminalized with a deferred future completion, so a dependent stage that blocks
@@ -49,8 +50,7 @@ final class QueueJanitor implements Runnable {
     private final MetricsCollector metrics;
     private final WorkerPool pool;
     private final ComputeClock clock;
-    private final @Nullable AdaptiveConcurrencyController adaptive;
-    private final @Nullable Runnable autoscale;
+    private final AdaptiveConcurrencyController adaptive;
     private final IntSupplier platformDepth;
     private final long tickMillis;
     private final long sampleIntervalNanos;
@@ -69,8 +69,7 @@ final class QueueJanitor implements Runnable {
      * @param metrics             metrics collector for periodic gauges
      * @param pool                worker pool whose gauges are sampled
      * @param clock               scheduler clock used for expiry and adaptive queue state
-     * @param adaptive            adaptive controller, or {@code null} when disabled
-     * @param autoscale           static autoscaler reconciliation callback, or {@code null}
+     * @param adaptive            adaptive controller that owns the pool size
      * @param platformDepth       queue depth the platform pool can act on
      * @param tickMillis          how often the sweep runs, at least {@code 1}
      * @param sampleIntervalNanos how often gauges are sampled, at least {@code 1}
@@ -81,8 +80,7 @@ final class QueueJanitor implements Runnable {
         final MetricsCollector metrics,
         final WorkerPool pool,
         final ComputeClock clock,
-        final @Nullable AdaptiveConcurrencyController adaptive,
-        final @Nullable Runnable autoscale,
+        final AdaptiveConcurrencyController adaptive,
         final IntSupplier platformDepth,
         final long tickMillis,
         final long sampleIntervalNanos
@@ -92,8 +90,7 @@ final class QueueJanitor implements Runnable {
         this.metrics = Objects.requireNonNull(metrics, "metrics");
         this.pool = Objects.requireNonNull(pool, "pool");
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.adaptive = adaptive;
-        this.autoscale = autoscale;
+        this.adaptive = Objects.requireNonNull(adaptive, "adaptive");
         this.platformDepth = Objects.requireNonNull(platformDepth, "platformDepth");
         this.tickMillis = Math.max(1L, tickMillis);
         this.sampleIntervalNanos = Math.max(1L, sampleIntervalNanos);
@@ -207,16 +204,9 @@ final class QueueJanitor implements Runnable {
             }
         }
         this.dispatcher.sweepCarried(now, defer);
-        final AdaptiveConcurrencyController controller = this.adaptive;
-        if (controller != null) {
-            // the adaptive controller models the platform pool only; virtual lane backlog must not
-            // make it grow
-            controller.onQueueState(this.platformDepth.getAsInt(), this.queue.capacity());
-        }
-        final Runnable scaler = this.autoscale;
-        if (scaler != null) {
-            scaler.run();
-        }
+        // the adaptive controller models the platform pool only; virtual lane backlog must not make
+        // it grow, which is why the engine hands over the platform backlog without relief work
+        this.adaptive.onQueueState(this.platformDepth.getAsInt(), this.queue.capacity());
     }
 
     private void sampleGauges() {

@@ -37,7 +37,7 @@ class BoundedComputeQueueConcurrencyTest {
     void manyProducersAndConsumersLoseNothing() throws Exception {
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             8192,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, true, 3, true),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 3),
             ConsumerPolicy.defaults(),
             ComputeClock.system()
         );
@@ -101,7 +101,7 @@ class BoundedComputeQueueConcurrencyTest {
         final int total = 4 * perProducer;
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             4096,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             ConsumerPolicy.defaults(),
             ComputeClock.system()
         );
@@ -185,7 +185,7 @@ class BoundedComputeQueueConcurrencyTest {
         final int total = 2 * perProducer;
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             2048,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             ConsumerPolicy.defaults(),
             ComputeClock.system()
         );
@@ -266,7 +266,7 @@ class BoundedComputeQueueConcurrencyTest {
         final int total = producers * perProducer;
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             64,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             TestSupport.policy(32, 1.0d, OverflowPolicy.DROP_OLDEST),
             ComputeClock.system()
         );
@@ -332,7 +332,7 @@ class BoundedComputeQueueConcurrencyTest {
         final long staleStamp = System.nanoTime() - Duration.ofHours(1).toNanos();
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             4096,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             TestSupport.policy(-1, 1.0d, OverflowPolicy.REJECT, Duration.ofSeconds(1)),
             ComputeClock.system()
         );

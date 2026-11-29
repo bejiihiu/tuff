@@ -34,7 +34,7 @@ class EngineConsumerTest {
     @Test
     void registrationIsIdempotentAndVisible() {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -56,7 +56,7 @@ class EngineConsumerTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(1).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -101,7 +101,7 @@ class EngineConsumerTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(1).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -146,7 +146,7 @@ class EngineConsumerTest {
     @Test
     void reRegistrationAfterUnregisterStartsFresh() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -171,7 +171,7 @@ class EngineConsumerTest {
             settings()
                 .fixedWorkers(2)
                 .overrides(Map.of("configured", ConsumerPolicy.absolute(1)))
-                .noVirtualLane()
+                .defaultLane()
                 .build(),
             new EngineTestSupport.FakeClock()
         );

@@ -12,7 +12,7 @@ import java.util.Objects;
  * policy from then on.
  *
  * <p>The relative concurrency limit is a share of the total execution capacity (the platform worker
- * pool plus the virtual lane permits when the lane is enabled), not a CPU reservation, so one
+ * pool plus the virtual lane permits (which always exist), not a CPU reservation, so one
  * consumer can use both lanes at the same time. An absolute limit is not a share and is never capped
  * by that capacity. The same limit is enforced across both lanes, so a virtual task holds a slot
  * exactly like a worker task. It only caps how many tasks of one consumer may run at the same time,

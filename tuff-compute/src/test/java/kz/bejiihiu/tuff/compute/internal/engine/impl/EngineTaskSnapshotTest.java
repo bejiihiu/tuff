@@ -30,7 +30,7 @@ class EngineTaskSnapshotTest {
     void aRunningTaskIsReportedUntilItFinishes() throws Exception {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).noVirtualLane().build(), clock);
+            settings().fixedWorkers(2).defaultLane().build(), clock);
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         try {
@@ -78,7 +78,7 @@ class EngineTaskSnapshotTest {
     @Test
     void aLowTaskIsReportedOnTheVirtualLane() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).virtualLane(true, true, 4, millis(50L), 64).build(),
+            settings().fixedWorkers(2).virtualLane(4, millis(50L), 64).build(),
             new EngineTestSupport.FakeClock());
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
@@ -108,7 +108,7 @@ class EngineTaskSnapshotTest {
     @Test
     void theCompletionRingIsBoundedAndSortedByExecution() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).noVirtualLane().build(), new EngineTestSupport.FakeClock());
+            settings().fixedWorkers(1).defaultLane().build(), new EngineTestSupport.FakeClock());
         try {
             for (int index = 0; index < 200; index++) {
                 compute.submit(() -> "value").get(10L, TimeUnit.SECONDS);
@@ -138,7 +138,7 @@ class EngineTaskSnapshotTest {
     @Test
     void anIdleEngineReportsNoTasks() {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).noVirtualLane().build(), new EngineTestSupport.FakeClock());
+            settings().fixedWorkers(1).defaultLane().build(), new EngineTestSupport.FakeClock());
         try {
             assertTrue(compute.metrics().runningTasks().isEmpty());
             assertTrue(compute.metrics().slowestRecentTasks(10).isEmpty());
@@ -150,7 +150,7 @@ class EngineTaskSnapshotTest {
     @Test
     void aQueuedCancellationDoesNotEnterTheRing() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).noVirtualLane().build(), new EngineTestSupport.FakeClock());
+            settings().fixedWorkers(1).defaultLane().build(), new EngineTestSupport.FakeClock());
         final CountDownLatch started = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         try {
@@ -183,7 +183,7 @@ class EngineTaskSnapshotTest {
     void theRunningListIsSortedByElapsedTime() throws Exception {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(4).noVirtualLane().build(), clock);
+            settings().fixedWorkers(4).defaultLane().build(), clock);
         final CountDownLatch firstStarted = new CountDownLatch(1);
         final CountDownLatch bothStarted = new CountDownLatch(2);
         final CountDownLatch release = new CountDownLatch(1);
