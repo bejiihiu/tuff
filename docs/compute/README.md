@@ -114,6 +114,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   sits in the pool's worker floor.
 - [Container slot sync](container-sync.md) — how the per-tick menu comparison and packet assembly move to a
   worker, when the region runs the vanilla path instead, and the counters.
+- [Loot unpack](loot-unpack.md) — how the roll of a container's loot table moves to a worker, which tables
+  may leave the region at all, exactly once, and the counters.
 - [Recipe lookup cache](recipe-cache.md) — the bounded per-manager cache behind furnace, brewing and
   campfire lookups, its invalidation and its counters.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.
