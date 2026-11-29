@@ -34,14 +34,7 @@ final class SchedulerMirror {
         if (global == null) {
             return ThreadManagementSettings.RegionScheduler.EDF;
         }
-        final @Nullable GlobalConfiguration.ThreadedRegions threaded = global.threadedRegions;
-        if (threaded == null) {
-            return ThreadManagementSettings.RegionScheduler.EDF;
-        }
-        final @Nullable TickRegionScheduler.SchedulerType type = threaded.scheduler;
-        if (type == null) {
-            return ThreadManagementSettings.RegionScheduler.EDF;
-        }
+        final TickRegionScheduler.SchedulerType type = global.threadedRegions.scheduler;
         return switch (type) {
             case EDF -> ThreadManagementSettings.RegionScheduler.EDF;
             case WORK_STEALING -> ThreadManagementSettings.RegionScheduler.WORK_STEALING;
