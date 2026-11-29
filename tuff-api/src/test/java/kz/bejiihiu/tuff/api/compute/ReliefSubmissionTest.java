@@ -303,11 +303,15 @@ class ReliefSubmissionTest {
 
     @Test
     void aQueuedRequestThatExpiresReportsWhereTheBodyReallyRan() throws Exception {
-        final FakeRelief relief = new FakeRelief(this.workers, Mode.EXPIRED_RERUN, null);
+        // the gate keeps the worker from rerunning the body before submit has returned: without it
+        // a fast machine turns the handle's execution into INLINE before this thread reads it
+        final CountDownLatch gate = new CountDownLatch(1);
+        final FakeRelief relief = new FakeRelief(this.workers, Mode.EXPIRED_RERUN, gate);
 
         final ReliefHandle handle = this.submit(relief, this.request(null, null, this.upperCase()));
 
         assertEquals(ReliefExecution.ASYNC, handle.execution(), "the submission was handed to the pool");
+        gate.countDown();
         this.awaitOutcomes(1);
         final ReliefOutcome.Applied<String> applied = asApplied(this.outcomes.get(0));
         assertEquals(ReliefExecution.INLINE, applied.execution(), "the expired request reran on the region thread");
