@@ -316,7 +316,7 @@ public interface ComputeQueue {
      *
      * <p>The queue drops the consumer's policy and unlinks its queued entries. Ownership of the
      * returned entries transfers to the caller, which must complete every handle, normally with
-     * {@link kz.bejiihiu.tuff.compute.ComputeCancelledException.Reason#CONSUMER_DISABLED}.
+     * {@link kz.bejiihiu.tuff.compute.ComputeCancelledException.Reason#CONSUMER_UNREGISTERED}.
      *
      * @param consumerId consumer to remove
      * @return the entries that were queued for that consumer, in dispatch order

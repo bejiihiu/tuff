@@ -17,6 +17,7 @@ import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
+import kz.bejiihiu.tuff.threads.config.ThreadsConfigSchema;
 import org.bukkit.configuration.Configuration;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
@@ -59,7 +60,7 @@ final class ComputeConfigParser {
 
     private static final Set<String> ROOT_KEYS = Set.of(SECTION, THREAD_MANAGEMENT);
     private static final Set<String> SETTINGS_KEYS = Set.of(
-        "enabled", "workers", "queue", "scheduling", "consumers", "metrics", "adaptive", "lanes", "relief",
+        "workers", "queue", "scheduling", "consumers", "metrics", "adaptive", "lanes", "relief",
         "shutdown-grace-seconds"
     );
     private static final Set<String> WORKER_KEYS = Set.of(
@@ -67,30 +68,60 @@ final class ComputeConfigParser {
     );
     private static final Set<String> QUEUE_KEYS = Set.of("capacity", "overflow-policy");
     private static final Set<String> SCHEDULING_KEYS = Set.of(
-        "strategy", "work-stealing", "priority-aging", "aging-interval-millis", "max-aging-boost", "idle-wait-millis"
+        "strategy", "aging-interval-millis", "max-aging-boost", "idle-wait-millis"
     );
     private static final Set<String> CONSUMERS_KEYS = Set.of(ALLOW_DYNAMIC_REGISTRATION, DEFAULT_CONSUMER);
     private static final Set<String> CONSUMER_KEYS = Set.of(
-        "enabled", "max-concurrent", "fair-share-weight", "max-queued-tasks", "overflow-policy", "max-queue-wait-seconds"
+        "max-concurrent", "fair-share-weight", "max-queued-tasks", "overflow-policy", "max-queue-wait-seconds"
     );
     private static final Set<String> METRICS_KEYS = Set.of(
-        "enabled", "jfr", "throughput-window-seconds", "sample-cpu", "sample-interval-seconds"
+        "jfr", "throughput-window-seconds", "sample-interval-seconds"
     );
     private static final Set<String> ADAPTIVE_KEYS = Set.of(
-        "enabled", "min-concurrency", "max-concurrency", "sample-window-seconds", "min-samples",
+        "min-concurrency", "max-concurrency", "sample-window-seconds", "min-samples",
         "increase-step", "decrease-factor", "target-utilization"
     );
     private static final Set<String> LANES_KEYS = Set.of("virtual");
     private static final Set<String> LANE_VIRTUAL_KEYS = Set.of(
-        "enabled", "low-priority", "normal-spill", "max-concurrent", "spill-wait-millis", "spill-queue-depth"
+        "max-concurrent", "spill-wait-millis", "spill-queue-depth"
     );
     private static final Set<String> RELIEF_KEYS = Set.of(
-        "enabled", "max-in-flight-per-region", "reserved-cores", "consumer", "trigger"
+        "max-in-flight-per-region", "reserved-cores", "consumer", "trigger"
     );
     private static final Set<String> TRIGGER_KEYS = Set.of(
-        "enabled", "overrun-millis", "enter-overruns", "exit-calm-ticks", "cooldown-seconds",
+        "overrun-millis", "enter-overruns", "exit-calm-ticks", "cooldown-seconds",
         "max-windows", "rate-window-seconds", "stale-after-seconds"
     );
+
+    /**
+     * Keys that used to be switches and are no longer part of the schema.
+     *
+     * <p>They are skipped by the unknown key scan instead of being reported: an operator's old file
+     * already says what it says, and a warning per retired key on every boot is noise, not information.
+     */
+    private static final Set<String> RETIRED_KEYS = Set.of(
+        SECTION + ".enabled",
+        SCHEDULING_PATH + ".work-stealing",
+        SCHEDULING_PATH + ".priority-aging",
+        CONSUMERS_PATH + "." + DEFAULT_CONSUMER + ".enabled",
+        METRICS_PATH + ".enabled",
+        METRICS_PATH + ".sample-cpu",
+        ADAPTIVE_PATH + ".enabled",
+        LANE_VIRTUAL_PATH + ".enabled",
+        LANE_VIRTUAL_PATH + ".low-priority",
+        LANE_VIRTUAL_PATH + ".normal-spill",
+        RELIEF_PATH + ".enabled",
+        RELIEF_CONSUMER_PATH + ".enabled",
+        TRIGGER_PATH + ".enabled"
+    );
+
+    /**
+     * Consumer sections of the template whose {@code enabled} key was retired with the others.
+     *
+     * <p>Listed by name because a consumer id is free form: any {@code consumers.<id>.enabled} is a
+     * retired key, whoever wrote the section.
+     */
+    private static final String RETIRED_CONSUMER_SUFFIX = ".enabled";
 
     private ComputeConfigParser() {
     }
@@ -132,7 +163,6 @@ final class ComputeConfigParser {
             return defaults;
         }
 
-        final boolean enabled = readBoolean(root, "enabled", defaults.enabled(), SECTION + ".enabled", problems);
         final ComputeSettings.Workers workers = parseWorkers(readSection(root, "workers", WORKERS_PATH, problems), defaults.workers(), problems);
         final ComputeSettings.QueueSettings queue = parseQueue(readSection(root, "queue", QUEUE_PATH, problems), defaults.queue(), problems);
         final ComputeSettings.Scheduling scheduling = parseScheduling(readSection(root, "scheduling", SCHEDULING_PATH, problems), defaults.scheduling(), problems);
@@ -143,7 +173,7 @@ final class ComputeConfigParser {
         final Duration grace = readSeconds(root, "shutdown-grace-seconds", defaults.shutdownGracePeriod(), true, SECTION + ".shutdown-grace-seconds", problems);
 
         try {
-            return new ComputeSettings(enabled, workers, queue, scheduling, consumers, metrics, adaptive, lanes, grace);
+            return new ComputeSettings(workers, queue, scheduling, consumers, metrics, adaptive, lanes, grace);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             // sections are validated on their own, so this only catches a cross-section mistake we do
             // not know about - keep the server alive and say so
@@ -178,7 +208,6 @@ final class ComputeConfigParser {
      */
     static Map<String, String> flatten(final ComputeSettings settings, final @Nullable Configuration configuration) {
         final Map<String, String> flat = new LinkedHashMap<>();
-        flat.put(SECTION + ".enabled", Boolean.toString(settings.enabled()));
 
         final ComputeSettings.Workers workers = settings.workers();
         flat.put(WORKERS_PATH + ".threads", Integer.toString(workers.threads()));
@@ -192,8 +221,6 @@ final class ComputeConfigParser {
 
         final ComputeSettings.Scheduling scheduling = settings.scheduling();
         flat.put(SCHEDULING_PATH + ".strategy", formatStrategy(scheduling.strategy()));
-        flat.put(SCHEDULING_PATH + ".work-stealing", Boolean.toString(scheduling.workStealing()));
-        flat.put(SCHEDULING_PATH + ".priority-aging", Boolean.toString(scheduling.priorityAging()));
         flat.put(SCHEDULING_PATH + ".aging-interval-millis", Long.toString(scheduling.agingInterval().toMillis()));
         flat.put(SCHEDULING_PATH + ".max-aging-boost", Integer.toString(scheduling.maxAgingBoost()));
         flat.put(SCHEDULING_PATH + ".idle-wait-millis", Long.toString(scheduling.idleWait().toMillis()));
@@ -206,14 +233,11 @@ final class ComputeConfigParser {
         }
 
         final ComputeSettings.Metrics metrics = settings.metrics();
-        flat.put(METRICS_PATH + ".enabled", Boolean.toString(metrics.enabled()));
         flat.put(METRICS_PATH + ".jfr", Boolean.toString(metrics.jfrEnabled()));
         flat.put(METRICS_PATH + ".throughput-window-seconds", formatSeconds(metrics.throughputWindow()));
-        flat.put(METRICS_PATH + ".sample-cpu", Boolean.toString(metrics.sampleCpuUtilization()));
         flat.put(METRICS_PATH + ".sample-interval-seconds", formatSeconds(metrics.sampleInterval()));
 
         final ComputeSettings.Adaptive adaptive = settings.adaptive();
-        flat.put(ADAPTIVE_PATH + ".enabled", Boolean.toString(adaptive.enabled()));
         flat.put(ADAPTIVE_PATH + ".min-concurrency", Integer.toString(adaptive.minConcurrency()));
         flat.put(ADAPTIVE_PATH + ".max-concurrency", Integer.toString(adaptive.maxConcurrency()));
         flat.put(ADAPTIVE_PATH + ".sample-window-seconds", formatSeconds(adaptive.sampleWindow()));
@@ -223,9 +247,6 @@ final class ComputeConfigParser {
         flat.put(ADAPTIVE_PATH + ".target-utilization", Double.toString(adaptive.targetUtilization()));
 
         final ComputeSettings.Lanes.Virtual virtual = settings.lanes().virtual();
-        flat.put(LANE_VIRTUAL_PATH + ".enabled", Boolean.toString(virtual.enabled()));
-        flat.put(LANE_VIRTUAL_PATH + ".low-priority", Boolean.toString(virtual.lowPriority()));
-        flat.put(LANE_VIRTUAL_PATH + ".normal-spill", Boolean.toString(virtual.normalSpill()));
         flat.put(LANE_VIRTUAL_PATH + ".max-concurrent", Integer.toString(virtual.maxConcurrent()));
         flat.put(LANE_VIRTUAL_PATH + ".spill-wait-millis", Long.toString(virtual.spillWait().toMillis()));
         flat.put(LANE_VIRTUAL_PATH + ".spill-queue-depth", Integer.toString(virtual.spillQueueDepth()));
@@ -242,6 +263,9 @@ final class ComputeConfigParser {
      * honouring tomorrow must not silently fall outside the diff. The section is restart only as a
      * whole, so an unrecognised leaf still only ever produces a restart notice.
      *
+     * <p>Retired keys are skipped: they are not part of the schema, so deleting one from the file is
+     * not a change a running server has to hear about.
+     *
      * @param flat          map to append to
      * @param configuration loaded file, or {@code null}
      */
@@ -257,12 +281,15 @@ final class ComputeConfigParser {
             if (section.isConfigurationSection(key)) {
                 continue;
             }
-            flat.put(THREAD_MANAGEMENT + "." + key, String.valueOf(section.get(key)));
+            final String path = THREAD_MANAGEMENT + "." + key;
+            if (ThreadsConfigSchema.isRetired(path)) {
+                continue;
+            }
+            flat.put(path, String.valueOf(section.get(key)));
         }
     }
 
     private static void flattenPolicy(final Map<String, String> flat, final String path, final ConsumerPolicy policy) {
-        flat.put(path + ".enabled", Boolean.toString(policy.enabled()));
         flat.put(path + ".max-concurrent", formatLimit(policy.concurrencyLimit()));
         flat.put(path + ".fair-share-weight", Double.toString(policy.fairShareWeight()));
         flat.put(path + ".max-queued-tasks", Integer.toString(policy.maxQueuedTasks()));
@@ -341,13 +368,11 @@ final class ComputeConfigParser {
             return fallback;
         }
         final ComputeSettings.Scheduling.Strategy strategy = readStrategy(section, fallback.strategy(), problems);
-        final boolean workStealing = readBoolean(section, "work-stealing", fallback.workStealing(), SCHEDULING_PATH + ".work-stealing", problems);
-        final boolean aging = readBoolean(section, "priority-aging", fallback.priorityAging(), SCHEDULING_PATH + ".priority-aging", problems);
         final Duration agingInterval = readMillis(section, "aging-interval-millis", fallback.agingInterval(), false, SCHEDULING_PATH + ".aging-interval-millis", problems);
         final int maxAgingBoost = readInt(section, "max-aging-boost", fallback.maxAgingBoost(), SCHEDULING_PATH + ".max-aging-boost", problems);
         final Duration idleWait = readMillis(section, "idle-wait-millis", fallback.idleWait(), false, SCHEDULING_PATH + ".idle-wait-millis", problems);
         try {
-            return new ComputeSettings.Scheduling(strategy, workStealing, aging, agingInterval, maxAgingBoost, idleWait);
+            return new ComputeSettings.Scheduling(strategy, agingInterval, maxAgingBoost, idleWait);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(SCHEDULING_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
@@ -362,13 +387,11 @@ final class ComputeConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), METRICS_PATH + ".enabled", problems);
         final boolean jfr = readBoolean(section, "jfr", fallback.jfrEnabled(), METRICS_PATH + ".jfr", problems);
         final Duration window = readSeconds(section, "throughput-window-seconds", fallback.throughputWindow(), false, METRICS_PATH + ".throughput-window-seconds", problems);
-        final boolean sampleCpu = readBoolean(section, "sample-cpu", fallback.sampleCpuUtilization(), METRICS_PATH + ".sample-cpu", problems);
         final Duration interval = readSeconds(section, "sample-interval-seconds", fallback.sampleInterval(), false, METRICS_PATH + ".sample-interval-seconds", problems);
         try {
-            return new ComputeSettings.Metrics(enabled, jfr, window, sampleCpu, interval);
+            return new ComputeSettings.Metrics(jfr, window, interval);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(METRICS_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
@@ -383,7 +406,6 @@ final class ComputeConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), ADAPTIVE_PATH + ".enabled", problems);
         final int minConcurrency = readInt(section, "min-concurrency", fallback.minConcurrency(), ADAPTIVE_PATH + ".min-concurrency", problems);
         int maxConcurrency = readInt(section, "max-concurrency", fallback.maxConcurrency(), ADAPTIVE_PATH + ".max-concurrency", problems);
         if (maxConcurrency != -1 && maxConcurrency < minConcurrency) {
@@ -402,7 +424,7 @@ final class ComputeConfigParser {
         final double decrease = readDouble(section, "decrease-factor", fallback.decreaseFactor(), ADAPTIVE_PATH + ".decrease-factor", problems);
         final double target = readDouble(section, "target-utilization", fallback.targetUtilization(), ADAPTIVE_PATH + ".target-utilization", problems);
         try {
-            return new ComputeSettings.Adaptive(enabled, minConcurrency, maxConcurrency, window, minSamples, increase, decrease, target);
+            return new ComputeSettings.Adaptive(minConcurrency, maxConcurrency, window, minSamples, increase, decrease, target);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(ADAPTIVE_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
@@ -451,7 +473,6 @@ final class ComputeConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), RELIEF_PATH + ".enabled", problems);
         int maxInFlight = readInt(
             section, "max-in-flight-per-region", fallback.maxInFlightPerRegion(),
             RELIEF_PATH + ".max-in-flight-per-region", problems
@@ -480,7 +501,7 @@ final class ComputeConfigParser {
             reserved = fallback.reservedCores();
         }
         try {
-            return new RegionReliefSettings(enabled, maxInFlight, reserved, policy);
+            return new RegionReliefSettings(maxInFlight, reserved, policy);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(RELIEF_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
@@ -497,7 +518,6 @@ final class ComputeConfigParser {
     static Map<String, String> flattenRelief(final RegionReliefSettings relief) {
         Objects.requireNonNull(relief, "relief");
         final Map<String, String> flat = new LinkedHashMap<>();
-        flat.put(RELIEF_PATH + ".enabled", Boolean.toString(relief.enabled()));
         flat.put(RELIEF_PATH + ".max-in-flight-per-region", Integer.toString(relief.maxInFlightPerRegion()));
         flat.put(RELIEF_PATH + ".reserved-cores", Integer.toString(relief.reservedCores()));
         flattenPolicy(flat, RELIEF_CONSUMER_PATH, relief.consumerPolicy());
@@ -532,7 +552,6 @@ final class ComputeConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), TRIGGER_PATH + ".enabled", problems);
         final Duration overrun = readMillis(
             section, "overrun-millis", fallback.overrun(), false, TRIGGER_PATH + ".overrun-millis", problems
         );
@@ -559,7 +578,7 @@ final class ComputeConfigParser {
         maxWindows = atLeastOne(maxWindows, fallback.maxWindows(), TRIGGER_PATH + ".max-windows", problems);
         try {
             return new RegionReliefSettings.Trigger(
-                enabled, overrun, enter, exit, cooldown, maxWindows, rateWindow, staleAfter
+                overrun, enter, exit, cooldown, maxWindows, rateWindow, staleAfter
             );
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(TRIGGER_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
@@ -577,7 +596,6 @@ final class ComputeConfigParser {
     static Map<String, String> flattenTrigger(final RegionReliefSettings.Trigger trigger) {
         Objects.requireNonNull(trigger, "trigger");
         final Map<String, String> flat = new LinkedHashMap<>();
-        flat.put(TRIGGER_PATH + ".enabled", Boolean.toString(trigger.enabled()));
         flat.put(TRIGGER_PATH + ".overrun-millis", Long.toString(trigger.overrun().toMillis()));
         flat.put(TRIGGER_PATH + ".enter-overruns", Integer.toString(trigger.enterOverruns()));
         flat.put(TRIGGER_PATH + ".exit-calm-ticks", Integer.toString(trigger.exitCalm()));
@@ -604,9 +622,6 @@ final class ComputeConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), LANE_VIRTUAL_PATH + ".enabled", problems);
-        final boolean lowPriority = readBoolean(section, "low-priority", fallback.lowPriority(), LANE_VIRTUAL_PATH + ".low-priority", problems);
-        final boolean normalSpill = readBoolean(section, "normal-spill", fallback.normalSpill(), LANE_VIRTUAL_PATH + ".normal-spill", problems);
         int maxConcurrent = readInt(section, "max-concurrent", fallback.maxConcurrent(), LANE_VIRTUAL_PATH + ".max-concurrent", problems);
         final Duration spillWait = readMillis(section, "spill-wait-millis", fallback.spillWait(), true, LANE_VIRTUAL_PATH + ".spill-wait-millis", problems);
         int spillQueueDepth = readInt(section, "spill-queue-depth", fallback.spillQueueDepth(), LANE_VIRTUAL_PATH + ".spill-queue-depth", problems);
@@ -627,7 +642,7 @@ final class ComputeConfigParser {
             spillQueueDepth = fallback.spillQueueDepth();
         }
         try {
-            return new ComputeSettings.Lanes.Virtual(enabled, lowPriority, normalSpill, maxConcurrent, spillWait, spillQueueDepth);
+            return new ComputeSettings.Lanes.Virtual(maxConcurrent, spillWait, spillQueueDepth);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(LANE_VIRTUAL_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
@@ -680,14 +695,13 @@ final class ComputeConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), path + ".enabled", problems);
         final ConsumerPolicy.ConcurrencyLimit limit = readLimit(section, "max-concurrent", fallback.concurrencyLimit(), path + ".max-concurrent", problems);
         final double weight = readDouble(section, "fair-share-weight", fallback.fairShareWeight(), path + ".fair-share-weight", problems);
         final int maxQueued = readInt(section, "max-queued-tasks", fallback.maxQueuedTasks(), path + ".max-queued-tasks", problems);
         final OverflowPolicy overflow = readOverflow(section, "overflow-policy", fallback.overflowPolicy(), path + ".overflow-policy", problems);
         final Duration maxWait = readSeconds(section, "max-queue-wait-seconds", fallback.maxQueueWait(), true, path + ".max-queue-wait-seconds", problems);
         try {
-            return new ConsumerPolicy(enabled, limit, maxQueued, weight, overflow, maxWait);
+            return new ConsumerPolicy(limit, maxQueued, weight, overflow, maxWait);
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(path, "rejected (" + ex.getMessage() + "), using the inherited policy"));
             return fallback;
@@ -1105,9 +1119,28 @@ final class ComputeConfigParser {
             return;
         }
         for (final String key : section.getKeys(false)) {
-            if (!known.contains(key)) {
-                problems.add(new ConfigProblem(path + "." + key, "unknown key, ignored"));
+            final String full = path + "." + key;
+            if (known.contains(key) || isRetired(full)) {
+                continue;
             }
+            problems.add(new ConfigProblem(full, "unknown key, ignored"));
         }
+    }
+
+    /**
+     * Checks whether a dotted path names a key that was part of the schema and is not any more.
+     *
+     * <p>Retired keys are ignored without a problem entry, because reporting them would tell an
+     * operator their file is wrong when it only carries a key this build no longer reads.
+     *
+     * @param path full dotted path
+     * @return {@code true} for a retired key
+     */
+    private static boolean isRetired(final String path) {
+        if (RETIRED_KEYS.contains(path)) {
+            return true;
+        }
+        // any consumer section may still carry "enabled": the id is free form, the key is retired
+        return path.startsWith(CONSUMERS_PATH + ".") && path.endsWith(RETIRED_CONSUMER_SUFFIX);
     }
 }

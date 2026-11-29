@@ -352,7 +352,6 @@ public final class KairosReport {
     private static String describeReason(final DegradedReason reason) {
         return switch (reason) {
             case OBSERVE_ONLY -> "the pool is observed only";
-            case FEATURE_DISABLED -> "the feature that would manage this pool is off";
             case BUDGET_EXHAUSTED -> "the reserves and minimums do not fit the usable cores";
             case TOPOLOGY_UNKNOWN -> "the processor topology could not be measured";
             case SCHEDULER_LIMITATION -> "the pool owner cannot expose the control this layer needs";
@@ -360,7 +359,6 @@ public final class KairosReport {
             case POOL_UNRESPONSIVE -> "a pool stopped answering probes";
             case NUMA_UNAVAILABLE -> "NUMA or affinity information is unavailable";
             case CONFIG_CONFLICT -> "a legacy key disagrees with the unified one";
-            case METRICS_UNAVAILABLE -> "metrics collection is disabled";
             case CRITICAL_POOL_PRESSURE -> "a critical pool is short of its guaranteed share";
             case CRITICAL_OVERCOMMIT -> "the critical pools are promised more than the ledger has";
             case LOAD_SHEDDING -> "capacity is temporarily withheld to keep a critical lane alive";

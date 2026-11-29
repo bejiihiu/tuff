@@ -157,7 +157,7 @@ public interface AsyncComputeScheduler {
      * Unregisters a consumer.
      *
      * <p>Queued tasks of that consumer are cancelled with
-     * {@link ComputeCancelledException.Reason#CONSUMER_DISABLED}. Tasks that already started are not
+     * {@link ComputeCancelledException.Reason#CONSUMER_UNREGISTERED}. Tasks that already started are not
      * cancelled: workers are never interrupted, the task runs to completion and its future completes
      * normally with the produced value. New submissions for the id are handled as if the consumer
      * had never existed.

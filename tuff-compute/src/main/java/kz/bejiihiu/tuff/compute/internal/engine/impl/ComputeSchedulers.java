@@ -23,10 +23,8 @@ import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
  * sizes.
  *
  * <p>The returned scheduler is in {@code NEW}. It owns no thread until {@link AsyncComputeScheduler#start()};
- * a scheduler created with {@link ComputeSettings#enabled()} false still starts and moves to
- * {@code RUNNING}, but refuses submissions with
- * {@link kz.bejiihiu.tuff.compute.ComputeRejectedException.Reason#SCHEDULER_DISABLED} and never creates
- * a worker.
+ * a created scheduler starts, moves to {@code RUNNING} and accepts work; there is no disabled shape
+ * of the engine.
  *
  * <p>Worker sizing uses a processor <b>budget</b>: the processors left after the platform reserved its
  * region/chunk/IO threads. The no-argument factory uses the JVM processor count as the initial

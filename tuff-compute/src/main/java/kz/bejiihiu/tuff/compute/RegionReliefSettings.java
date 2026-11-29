@@ -6,29 +6,24 @@ import java.util.Objects;
 /**
  * Configuration of the region relief path.
  *
- * <p>Relief is a separate concern from the generic consumer tree: it has its own switch, its own
- * in-flight bound and a core reserve that tick pressure must not take away. It is carried outside
- * {@link ComputeSettings} so an embedder that does not know about relief keeps compiling and keeps
- * exactly the old behaviour.
+ * <p>Relief is a separate concern from the generic consumer tree: it has its own in-flight bound, a
+ * consumer policy and a core reserve that tick pressure must not take away. It is carried outside
+ * {@link ComputeSettings} so an embedder that does not know about relief keeps compiling.
  *
- * <p>The defaults are deliberately quiet. {@link #enabled()} is {@code false}: the consumer and the
- * {@link RegionRelief} service exist and are usable, but a submission runs its work inline instead of
- * queueing it, which is what a server that never opted in already does. Switching it on is what turns
- * offloading on.
+ * <p>Offloading is always on: a region that is behind may hand one pure computation to the pool and
+ * apply the result back on its own thread. When the path itself fails - the pool is saturated, the
+ * queue is full, the result is stale - the request runs inline instead. That is an error path, not a
+ * mode.
  *
- * <p>{@link #reservedCores()} only takes effect while {@link #enabled()} is {@code true}, so a server
- * that never uses relief also never withholds a core from tick pressure. The consumer policy defaults
- * match the shape relief needs: a bounded queue, refusal instead of eviction, and a short queue wait
- * because a stale relief result is worthless.
+ * <p>{@link #reservedCores()} always holds a core back from tick pressure, so the relief consumer has
+ * somewhere to run even while the regions are lagging.
  *
- * @param enabled              whether relief work may be offloaded at all
  * @param maxInFlightPerRegion accepted requests one region may have outstanding at the same time
  * @param reservedCores        cores the compute pool keeps for relief under tick pressure, at least
- *                             zero, only applied while {@link #enabled()} is {@code true}
+ *                             zero
  * @param consumerPolicy       policy of the {@code region-relief} consumer
  */
 public record RegionReliefSettings(
-    boolean enabled,
     int maxInFlightPerRegion,
     int reservedCores,
     ConsumerPolicy consumerPolicy
@@ -58,13 +53,43 @@ public record RegionReliefSettings(
     }
 
     /**
-     * Returns the defaults: offloading off, eight requests per region, one reserved core and the
-     * dedicated consumer policy.
+     * Creates the settings of a caller that still passes the removed offloading switch.
+     *
+     * @param enabled              ignored, offloading always runs
+     * @param maxInFlightPerRegion accepted requests one region may have outstanding
+     * @param reservedCores        cores the pool keeps for relief
+     * @param consumerPolicy       policy of the {@code region-relief} consumer
+     * @deprecated relief has no off switch; the inline path is its failure mode, not a mode.
+     */
+    @Deprecated(forRemoval = true)
+    public RegionReliefSettings(
+        final boolean enabled,
+        final int maxInFlightPerRegion,
+        final int reservedCores,
+        final ConsumerPolicy consumerPolicy
+    ) {
+        this(maxInFlightPerRegion, reservedCores, consumerPolicy);
+    }
+
+    /**
+     * Reports whether relief work may be offloaded.
+     *
+     * @return always {@code true}
+     * @deprecated the inline path is a fallback, not a configured mode.
+     */
+    @Deprecated(forRemoval = true)
+    public boolean enabled() {
+        return true;
+    }
+
+    /**
+     * Returns the defaults: eight requests per region, one reserved core and the dedicated consumer
+     * policy.
      *
      * @return the default relief settings
      */
     public static RegionReliefSettings defaults() {
-        return new RegionReliefSettings(false, 8, 1, defaultConsumerPolicy());
+        return new RegionReliefSettings(8, 1, defaultConsumerPolicy());
     }
 
     /**
@@ -78,7 +103,6 @@ public record RegionReliefSettings(
      */
     public static ConsumerPolicy defaultConsumerPolicy() {
         return new ConsumerPolicy(
-            true,
             ConsumerPolicy.ConcurrencyLimit.relative(0.25d),
             64,
             0.5d,
@@ -88,15 +112,12 @@ public record RegionReliefSettings(
     }
 
     /**
-     * Returns the reserve that is actually held back from tick pressure.
-     *
-     * <p>Zero while relief is off, so a server that never opted in hands every core to the pressure
-     * policy exactly as before.
+     * Returns the reserve that is held back from tick pressure.
      *
      * @return the effective reserve in cores, never negative
      */
     public int effectiveReservedCores() {
-        return this.enabled ? this.reservedCores : 0;
+        return this.reservedCores;
     }
 
     /**
@@ -107,7 +128,7 @@ public record RegionReliefSettings(
      * @throws NullPointerException if {@code policy} is {@code null}
      */
     public RegionReliefSettings withConsumerPolicy(final ConsumerPolicy policy) {
-        return new RegionReliefSettings(this.enabled, this.maxInFlightPerRegion, this.reservedCores, policy);
+        return new RegionReliefSettings(this.maxInFlightPerRegion, this.reservedCores, policy);
     }
 
     /**
@@ -122,10 +143,9 @@ public record RegionReliefSettings(
      * consecutive calm ones. Rate: a closed window stays closed for {@link #cooldown()}, and one region
      * may open at most {@link #maxWindows()} windows inside {@link #rateWindow()}.
      *
-     * <p>The defaults are quiet: the trigger is off, and switching it on does nothing until a subsystem
-     * registers a work unit. See the region relief documentation for the exact predicate.
+     * <p>The trigger always runs; it opens nothing until a subsystem registers a work unit. See the
+     * region relief documentation for the exact predicate.
      *
-     * @param enabled       whether overrun bodies may open a relief window at all
      * @param overrun       body duration, or start lag, that counts as an overrun
      * @param enterOverruns consecutive overrun bodies that open a window
      * @param exitCalm      consecutive calm bodies that close an open window
@@ -135,7 +155,6 @@ public record RegionReliefSettings(
      * @param staleAfter    silence after which a region's trigger state is forgotten
      */
     public record Trigger(
-        boolean enabled,
         Duration overrun,
         int enterOverruns,
         int exitCalm,
@@ -180,14 +199,52 @@ public record RegionReliefSettings(
         }
 
         /**
-         * Returns the defaults: the trigger is off, so a server that never opted in pays one flag check
-         * per tick and nothing else.
+         * Creates the trigger policy of a caller that still passes the removed switch.
+         *
+         * @param enabled       ignored, the trigger always runs
+         * @param overrun       body duration or start lag that counts as an overrun
+         * @param enterOverruns consecutive overrun bodies that open a window
+         * @param exitCalm      consecutive calm bodies that close an open window
+         * @param cooldown      time a region must stay calm before the next window
+         * @param maxWindows    windows one region may open inside one rate window
+         * @param rateWindow    length of the sliding rate window
+         * @param staleAfter    silence after which a region's state is forgotten
+         * @deprecated the trigger has no off switch; a region without work units simply has nothing to
+         *     open a window for.
+         */
+        @Deprecated(forRemoval = true)
+        public Trigger(
+            final boolean enabled,
+            final Duration overrun,
+            final int enterOverruns,
+            final int exitCalm,
+            final Duration cooldown,
+            final int maxWindows,
+            final Duration rateWindow,
+            final Duration staleAfter
+        ) {
+            this(overrun, enterOverruns, exitCalm, cooldown, maxWindows, rateWindow, staleAfter);
+        }
+
+        /**
+         * Reports whether overrun bodies may open a relief window.
+         *
+         * @return always {@code true}
+         * @deprecated the trigger has no off switch.
+         */
+        @Deprecated(forRemoval = true)
+        public boolean enabled() {
+            return true;
+        }
+
+        /**
+         * Returns the defaults: forty millisecond bodies, three overruns to open, six calm ticks to
+         * close, a thirty second cooldown and four windows per five minutes.
          *
          * @return the default trigger policy
          */
         public static Trigger defaults() {
             return new Trigger(
-                false,
                 Duration.ofMillis(40L),
                 3,
                 6,

@@ -11,11 +11,10 @@ import java.util.Optional;
  * operator asks during an incident - how many threads exist, which pool owns them, what is saturated,
  * what was created and destroyed recently - without requiring a profiler or a thread dump.
  *
- * <p>When collection is disabled {@link #enabled()} is {@code false} and the snapshot carries no
- * measurement: it still lists the registered pools and the threads the registry accounts for, with
- * {@code -1} for everything that would have been measured, an empty per thread list and
- * {@link DegradedReason#METRICS_UNAVAILABLE} at the top level. Callers must check the flag before
- * treating any number as a measurement.
+ * <p>Collection runs for the whole life of the manager. A stopped manager still answers, and the
+ * snapshot then carries no measurement: it lists the registered pools and the threads the registry
+ * accounts for, with {@code -1} for everything that would have been measured and an empty per thread
+ * list. {@link #enabled()} says whether the numbers in a snapshot are measurements.
  *
  * <p>Threading: all methods are thread safe and non blocking. Snapshot construction is bounded and does
  * not take pool locks, so it may be called from a command handler; it still should not be called from a

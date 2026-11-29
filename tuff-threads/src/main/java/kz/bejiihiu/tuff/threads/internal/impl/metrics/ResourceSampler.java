@@ -186,9 +186,9 @@ public final class ResourceSampler {
      * Returns the current snapshot, taking a new one when the interval has elapsed.
      *
      * <p>With collection disabled the answer is a structural snapshot: the registered pools and the
-     * threads the registry accounts for, without probes, CPU or rates. That is what makes a disabled
-     * manager still report "7 pools registered" instead of a fake "0", while
-     * {@link DegradedReason#METRICS_UNAVAILABLE} and {@link #enabled()} say that nothing was measured.
+     * threads the registry accounts for, without probes, CPU or rates. That is what makes a stopped
+     * manager still report "7 pools registered" instead of a fake "0", while {@link #enabled()} says
+     * that nothing was measured.
      *
      * @return the latest snapshot, never {@code null}
      */
@@ -346,8 +346,7 @@ public final class ResourceSampler {
      * each accounts for and what states those threads are in. Queues, capacity, task counters and CPU
      * stay {@code -1}, saturation stays {@link SaturationReport#unknown(PoolId)}, the thread list is not
      * published, and the peak equals the current total because no history is kept while collection is
-     * off. {@link DegradedReason#METRICS_UNAVAILABLE} at the top level is the explicit "metrics disabled"
-     * status.
+     * off.
      *
      * @return a structural snapshot, never {@code null}
      */
@@ -404,7 +403,7 @@ public final class ResourceSampler {
             -1.0d,
             poolSnapshots,
             List.of(),
-            Set.of(DegradedReason.METRICS_UNAVAILABLE),
+            Set.of(),
             Optional.of(this.budget.budgetLedger()),
             this.shedding()
         );
@@ -508,7 +507,7 @@ public final class ResourceSampler {
             final SaturationReport saturation = saturation(
                 id, alive, active, queued, capacity, this.leaseWaitNanos(id)
             );
-            final List<DegradedReason> reasons = this.poolReasons(id, cpuSupported);
+            final List<DegradedReason> reasons = this.poolReasons(id);
             // region data comes from the probe itself: the sampler has no region view of its own, and a
             // pool that does not tick regions simply has nothing here
             final Optional<RegionPoolMetrics> regionMetrics = observation == null
@@ -605,22 +604,15 @@ public final class ResourceSampler {
     /**
      * Returns the reasons a pool carries after this pass.
      *
-     * <p>Two sources on purpose: the measurement (CPU accounting unsupported) and the controller (budget
-     * exhausted, a critical pool under pressure, capacity withheld by load shedding). Neither knows the
-     * other's reason, and an operator needs both to tell "we cannot measure it" from "we decided not to
-     * give it capacity".
+     * <p>The controller is the only source: budget exhausted, a critical pool under pressure, capacity
+     * withheld by load shedding. An operator reads them next to the numbers to tell "the ledger is
+     * short" from "we decided not to give it capacity".
      *
-     * @param pool         pool id
-     * @param cpuSupported whether the JVM exposes per thread CPU time
+     * @param pool pool id
      * @return an immutable reason list, empty when everything is fine
      */
-    private List<DegradedReason> poolReasons(final PoolId pool, final boolean cpuSupported) {
-        final Set<DegradedReason> reasons = new LinkedHashSet<>(2);
-        if (!cpuSupported) {
-            reasons.add(DegradedReason.METRICS_UNAVAILABLE);
-        }
-        reasons.addAll(this.controllerReasons(pool));
-        return List.copyOf(reasons);
+    private List<DegradedReason> poolReasons(final PoolId pool) {
+        return List.copyOf(this.controllerReasons(pool));
     }
 
     /**

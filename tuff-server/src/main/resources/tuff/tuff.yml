@@ -1,79 +1,41 @@
 # Tuff - server configuration.
 #
-# Two subsystems read this file. "thread-management" is the unified thread layer: it observes (and
-# later manages) the thread pools the server already runs. "async-compute" is the shared worker pool
-# for server side work that must not touch world state from a foreign thread: chunk generation,
-# pathfinding, AI planning and anything a plugin wants to offload. Workers never own entities or
-# chunks; results are handed back to the region thread that asked for them.
+# Two subsystems read this file. "thread-management" is the unified thread layer: it registers the
+# pools the server already runs, divides the processor budget between them and protects the critical
+# lanes. "async-compute" is the shared worker pool for server side work that must not touch world
+# state from a foreign thread: chunk generation, pathfinding, AI planning and anything a plugin wants
+# to offload. Workers never own entities or chunks; results are handed back to the region thread that
+# asked for them.
 #
-# Values marked "-1" mean "let the scheduler choose". Durations are written in the unit named in the
-# key. Keys you leave out keep their default, unknown keys are reported in the console and ignored,
-# and a value that cannot be used is replaced by its default with a warning instead of stopping the
-# server.
+# Everything in both subsystems is always on. There are no switches in this file: every key is a
+# limit, a window, a threshold or a weight. The only booleans left are diagnostics (JFR recording) and
+# metric detail. The region scheduler is not chosen here either - paper-global.yml owns
+# threaded-regions.scheduler, and this file only carries the limits of the fund that scheduler runs.
+#
+# Values marked "-1" mean "let the server work it out". Durations are written in the unit named in the
+# key. Keys you leave out keep their default, unknown keys are reported in the console and ignored, and
+# a value that cannot be used is replaced by its default with a warning instead of stopping the server.
 #
 # The file is read at startup and re-read by /tuff reload. Most settings are baked into the running
-# pools (enabled, workers, queue capacity, scheduling, metrics, adaptive, dynamic registration, lanes,
-# the shutdown grace period and the whole thread-management section); the reload log lists them as
-# "takes effect after a restart". Only compute consumer policies can change on a live pool.
+# pools (workers, queue capacity, scheduling, metrics, adaptive, lanes, the shutdown grace period and
+# the whole thread-management section); the reload log lists them as "takes effect after a restart".
+# Only compute consumer policies can change on a live pool.
 
 thread-management:
-  # Master switch of the unified thread layer. When false no runtime is created at all: no pool is
-  # registered, no metrics are sampled and no thread is started. /tuff threads still answers and says
-  # where the switch is. Changing it needs a restart.
-  enabled: true
-
   resources:
-    # Size pools from the platform's real processor count and container limits instead of a static
-    # table. Keep this on unless you are diagnosing a wrong topology reading.
-    cpu-aware: true
     # Processors never handed to managed pools, kept for GC, JIT, the kernel and unexpected work.
     # Zero is legal but risky on small machines. Changes here need a restart.
     reserve-cores: 1
     # Global cap on concurrently executing leased tasks, or -1 for no cap. Pools still apply their
     # own limits on top.
     max-concurrent-tasks: -1
-    # Load shedding. When true and a critical pool (region ticks, network loops) is at its capacity
-    # with requests waiting while every non critical pool is already fully leased, the background pools
-    # give up one core at a time (never below their declared minimum) and get it back after the critical
-    # queue has been calm for a few seconds. Held work is never interrupted; only new leases are
-    # refused. The trigger needs a critical pool that can lease, i.e. L3 or deeper; region execution and
-    # network are at most L2 in this build, so an enabled policy reports "dormant" and changes nothing.
-    # Off keeps the budget fixed whatever the pressure. Needs a restart.
-    load-shedding: false
-
-  lifecycle:
-    # New server owned threads must come from the central factory. This is a policy statement that
-    # code review and the static guard enforce; it does not change threads that already exist.
-    centralized-thread-factory: true
-    # Sample thread states, CPU time and creation/termination rates. Turning this off keeps the layer
-    # running but leaves the counters empty; /tuff threads then says that metrics are disabled.
-    monitor-threads: true
 
   region-execution:
-    # Let the thread layer account for Folia's region tick threads. Folia still creates, names and
-    # schedules them; the manager wraps the tick body so the thread is registered while it runs. It
-    # never creates these threads itself and never changes their class. Off is observation only.
-    # Managed mode is a separate, reviewed step and needs its own load test, so the default is off.
-    managed: false
-    # Must stay true. Folia owns tick order, catch up and region ownership; turning this off is
-    # rejected at startup instead of being silently ignored.
-    preserve-folia-scheduling: true
-    # Region scheduler variant:
-    #   edf           - Folia's earliest deadline first, cannot be resized while running (default)
-    #   work-stealing - Folia's alternative, supports live resize
-    #   kairos        - Tuff's experimental elastic scheduler, also needs kairos-unstable: true
-    scheduler: edf
-    # Tick thread count the layer models for this pool: the deduction from its ledger and, when it
-    # answers a Kairos fund, the number added back to the fund's ceiling. It does not create or resize
-    # Folia's threads: those come from paper-global.yml threaded-regions.threads, and that started
-    # count is also the fund's floor. -1 leaves the deduction at zero. Restart only.
+    # Tick thread count the layer models for this pool: the deduction from its ledger and the number
+    # added back to the Kairos fund's ceiling. It does not create or resize Folia's threads: those
+    # come from paper-global.yml threaded-regions.threads, and that started count is also the fund's
+    # floor. -1 leaves the deduction at zero. Restart only.
     threads: -1
-    # Region grid exponent, between 0 and 31. Smaller regions split the world more finely. Restart
-    # only.
-    grid-exponent: 4
-    # Explicit opt in for the experimental Kairos scheduler. Never enabled implicitly; turning it on
-    # without its own A/B run is not supported.
-    kairos-unstable: false
     metrics:
       # Record every executed region tick body as tuff.scheduler.Tick, whatever scheduler runs it:
       # EDF, work stealing or Kairos. The event carries the deadline the body was measured against
@@ -83,12 +45,8 @@ thread-management:
       # kairos.metrics.jfr below.
       jfr: false
     # Limits of the Kairos fund. The floor is threads above; everything here is about growing past it.
-    # Only read while scheduler is kairos. Restart only.
+    # Only read while paper-global.yml selects kairos. Restart only.
     kairos:
-      # Let the fund add tick threads while regions wait and retire idle ones afterwards. Off keeps the
-      # fixed fund that was already load tested: min == max, no supervisor thread. Turn this on only
-      # together with a load test of your own.
-      elastic: false
       # Ceiling of the fund, or -1 for the thread layer budget when it runs (otherwise "80% of the
       # cores", the compute budget rule). A budget below the floor leaves the fund fixed and shows up
       # as NO_HEADROOM in /tuff scheduler.
@@ -97,14 +55,13 @@ thread-management:
       keep-alive-seconds: 30
       # How many new tick threads may be started per second while regions are waiting.
       spawn-rate-per-second: 10
-      # What one late region is allowed to do. Off by default: the stock behaviour runs one tick body
-      # and writes off the whole backlog, which is exactly Folia.
+      # What one late region is allowed to do: run several tick bodies back to back instead of writing
+      # off the whole backlog, so missed ticks are actually run.
       catch-up:
         # Tick bodies a region may run back to back while it is behind. Each of them accounts for one
-        # period, so the missed ticks are actually run instead of skipped; the last body of the burst
-        # writes off whatever is left, so the region returns to its normal cadence. 1 is the stock
-        # behaviour. The value only takes effect together with a budget above 0. Allowed: 1 to 64.
-        cap-ticks: 1
+        # period; the last body of the burst writes off whatever is left, so the region returns to its
+        # normal cadence. Allowed: 1 to 64, and 1 is the stock Folia behaviour.
+        cap-ticks: 4
         # Wall clock a single catch-up burst may spend, in milliseconds. 0 disables catch-up, because a
         # cap without a budget would let one slow region hold a permit for a whole tick. Allowed: 0 to
         # 600000.
@@ -117,7 +74,7 @@ thread-management:
         # Ticks a runner may keep for the region it just ticked. 0 is the stock single queue; above 0
         # is soft affinity: the tick tends to come back to the same thread, and another runner only
         # takes it when it is past `steal.threshold-millis`. Allowed: 0 to 256.
-        local-queue-size: 0
+        local-queue-size: 256
       lease:
         # Warn (once per ten seconds) when a tick waited longer than this for its permit. 0 keeps the
         # measurement in /tuff scheduler and the JFR event only, with no log line. Allowed: 0 to 3600.
@@ -127,22 +84,12 @@ thread-management:
         # (tuff.scheduler.Tick, tuff.scheduler.Fund). Off costs one field read per tick. Turn it on for
         # a measurement run, not permanently: the per-tick event is one event per tick per region.
         jfr: false
-      # Let tick threads do bounded housekeeping while they have nothing to tick. Off by default and
-      # experimental: it can only add work to a thread that is already parked, never to one that is
-      # ticking, and it is measured against the tick it precedes. Restart only.
+      # Bounded housekeeping that tick threads do while they have nothing to tick. It can only add
+      # work to a thread that is already parked, never to one that is ticking, and it is measured
+      # against the tick it precedes. Restart only.
       idle-work:
-        # Master switch. Off means neither source below is touched and the fund behaves exactly like it
-        # did before this section existed.
-        enabled: false
-        # A runner that holds a region's permit and is waiting for the deadline may drain that region's
-        # intermediate tasks through the handle's own runTasks path, in one slice per wait.
-        mid-tick: false
-        # A runner with no permit at all may take a job from the thread layer's idle-safe source. The
-        # only producer shipped is the one-second metrics refresh of that layer; it runs at most once
-        # every five seconds on an idle fund, and the refresher thread keeps the rest.
-        utmi-jobs: false
         # Wall clock one slice of idle work may take, in milliseconds. A slice that overruns is the
-        # signal below, not a second chance.
+        # signal below, not a second chance. Allowed: 1 to 100.
         slice-millis: 1
         # Lateness a tick may suffer because of idle work before the whole idle path disables itself.
         # It re-arms after five seconds without another violation. 0 disables idle work on the first
@@ -152,22 +99,9 @@ thread-management:
         max-share-percent: 25
 
   async-compute:
-    # Older spelling of execution-pools.compute.managed below: both keys describe one switch and
-    # either one turns compute management on. Prefer the execution-pools key. Off keeps the engine's
-    # own sizing and its own queue; the engine is observed either way. Needs a restart.
-    managed: false
-    # Ceiling recorded on the observed compute pool spec, or -1 to declare none there. This value does
-    # not bound the running engine: the worker count comes from async-compute.workers.threads and the
-    # ceiling from async-compute.workers.max-threads, and with compute management on the adapter
-    # registers the pool from those worker keys. It stays part of the registered spec and the reload
-    # diff. Needs a restart.
-    max-threads: -1
-
-    # Cores the compute pool gives back while the regions fall behind. Off by default: it changes the
-    # size of a live pool and needs its own load test. Only a managed compute pool can apply it; an
-    # observed one logs the decisions and /tuff threads shows them, but nothing is resized.
+    # Cores the compute pool gives back while the regions fall behind. The decision runs every sample;
+    # a calm cluster simply never moves the pool.
     tick-pressure:
-      enabled: false
       # Pressure starts when at least this share of regions is below 18 TPS (0.25 = one of four
       # regions), or when the slowest region drops below enter-min-tps.
       enter-lag-fraction: 0.25
@@ -182,47 +116,18 @@ thread-management:
       cooldown-seconds: 5
       # Most cores the pool may give up, and how many move per decision. The pool never falls below
       # its own min-threads plus the relief reserve, and the budget it yields is the compute pool's
-      # share of the ledger after load shedding, not the ledger's usable number; the worker ceiling
-      # above caps what the engine does with it.
+      # share of the ledger, not the ledger's usable number; the worker ceiling below caps what the
+      # engine does with it.
       max-reserve-cores: 2
       step-cores: 1
 
-  execution-pools:
-    network:
-      # Influence the network event loop pools. Off observes them only; their sizing, ordering and
-      # affinity stay netty's.
-      managed: false
-      # Must stay true. Network loops cannot be merged or reshaped without changing their semantics;
-      # turning this off is rejected at startup.
-      preserve-specialization: true
-    chunk-system:
-      # Influence the chunk generation and chunk IO pools. Off observes them only.
-      managed: false
-      # Must stay true, for the same reason as above.
-      preserve-specialization: true
-    compute:
-      # managed = the compute engine takes its worker threads and its processor budget from this
-      # thread layer instead of creating both itself. Off keeps the engine's own factory and its own
-      # budget arithmetic; the pool is observed either way. Needs a restart.
-      managed: false
-      # Must stay true. Compute workers are never merged with region, chunk or network threads.
-      preserve-specialization: true
-
   metrics:
-    # Collect pool and thread state at all. With collection off the other flags have no effect; the
-    # snapshot stays structural (registered pools, registry threads, -1 for everything unmeasured) and
-    # /tuff threads says that metrics are disabled. It never fakes measured zeros.
-    enabled: true
     # Publish per pool counters and saturation.
     per-pool: true
     # Publish the per thread list. Disabling it keeps pool totals but removes individual threads.
     per-thread: true
 
 async-compute:
-  # Master switch. When false the scheduler starts no worker threads and every submission is
-  # rejected; /tuff status still answers so the state is visible.
-  enabled: true
-
   workers:
     # Worker threads. -1 sizes the pool from the CPU budget left after the region, chunk and IO
     # threads already running on the machine. A positive number is requested, but the pool ceiling
@@ -253,11 +158,6 @@ async-compute:
     #   priority      - strict priority order, aged so low priority work still runs
     #   fifo          - submission order, ignores priority and weight (benchmark baseline)
     strategy: weighted-fair
-    # Let an idle worker take a task that belongs to another worker's local batch. Only enable it
-    # when benchmarks show a gain.
-    work-stealing: false
-    # Raise the effective priority of long waiting tasks so background work cannot starve.
-    priority-aging: true
     # Milliseconds a task waits before it gains one aging step. Must be positive.
     aging-interval-millis: 1000
     # Highest number of aging steps a task may gain. At least 1.
@@ -275,7 +175,6 @@ async-compute:
     # Policy for consumers without a section of their own, and the base for the overrides below:
     # every key you leave out of a consumer section is inherited from here.
     default:
-      enabled: true
       # Tasks of one consumer that may run at the same time:
       #   -1    - the whole pool (default)
       #   0.60  - a share of the pool; fractions are written with a decimal point
@@ -296,7 +195,6 @@ async-compute:
     # The three consumers below are the server subsystems that offload work first. Their limits are
     # relative shares, not CPU guarantees - tune them under real load.
     chunk-generation:
-      enabled: true
       max-concurrent: 0.60
       fair-share-weight: 1.0
       max-queued-tasks: -1
@@ -304,7 +202,6 @@ async-compute:
       max-queue-wait-seconds: 0
 
     pathfinding:
-      enabled: true
       max-concurrent: 0.30
       fair-share-weight: 1.0
       max-queued-tasks: -1
@@ -312,7 +209,6 @@ async-compute:
       max-queue-wait-seconds: 0
 
     ai-computation:
-      enabled: true
       max-concurrent: 0.20
       fair-share-weight: 1.0
       max-queued-tasks: -1
@@ -320,23 +216,14 @@ async-compute:
       max-queue-wait-seconds: 0
 
   metrics:
-    # Counters and gauges: queue size, active and idle workers, submitted, completed, rejected,
-    # failed, wait and execution averages, throughput.
-    enabled: true
     # Emit Java Flight Recorder events for submissions, executions and worker state changes.
     jfr: false
     # Seconds in the rolling window used for throughput and averages. Must be positive.
     throughput-window-seconds: 10
-    # Estimate pool CPU utilisation from busy worker time. Coarse by design and never a system wide
-    # reading.
-    sample-cpu: true
     # Seconds between gauge samples for JFR and periodic logging. Must be positive.
     sample-interval-seconds: 1
 
   adaptive:
-    # Let the scheduler move the concurrency limit between min-concurrency and max-concurrency based
-    # on observed queue wait instead of claiming more work than the machine can chew.
-    enabled: false
     # Lowest limit the controller may pick. At least 1.
     min-concurrency: 1
     # Highest limit, or -1 for the whole worker pool with no adaptive-specific cap. The controller
@@ -362,15 +249,6 @@ async-compute:
     # CPU bound work on the lane competes with the platform workers for the same cores and can slow
     # the server down, so keep CPU bound work on the platform lane.
     virtual:
-      # Create the virtual lane. When false, LOW tasks fall back to the platform workers, which is
-      # the behaviour before lanes existed. Changing this needs a restart.
-      enabled: true
-      # Route LOW priority tasks to the virtual lane. They never occupy a platform worker; when the
-      # lane limit is reached they wait in the bounded queue instead of moving to the workers.
-      low-priority: true
-      # Let NORMAL tasks spill to the virtual lane while every platform worker is busy and one of
-      # the thresholds below is met. HIGH and CRITICAL tasks never spill.
-      normal-spill: true
       # Hard limit of virtual tasks executing at the same time. At least 1. This is a ceiling, not a
       # reservation, and the lane never grows the platform pool or the processor budget.
       max-concurrent: 64
@@ -381,35 +259,28 @@ async-compute:
       # trigger off, so spill-wait-millis stays the only condition.
       spill-queue-depth: 64
 
-  # Region relief: a region that is behind may hand one pure computation to this pool and apply the
-  # result back on its own thread. The path is off by default; every submission then runs inline on the
-  # region thread. Needs a restart.
+  # Region relief: a region that is behind hands one pure computation to this pool and applies the
+  # result back on its own thread. When the request cannot be queued or the result would be stale, the
+  # computation runs inline on the region thread instead. Restart only.
   relief:
-    # Offload relief work at all. Off keeps the consumer registered but every submission runs inline and
-    # the reserve below is zero.
-    enabled: false
     # Accepted relief requests one region may have outstanding. The next submission runs inline.
     max-in-flight-per-region: 8
-    # Workers the pool keeps for relief under tick pressure. Only applied while enabled; it also raises
-    # the pool's idle floor by the same amount, so neither keep-alive nor the idle autoscaler can shrink
-    # the reserve away.
+    # Workers the pool keeps for relief under tick pressure. It also raises the pool's idle floor by
+    # the same amount, so neither keep-alive nor the idle autoscaler can shrink the reserve away.
     reserved-cores: 1
     # Policy of the region-relief consumer. An explicit async-compute.consumers.region-relief section
     # overrides the whole policy. A stale relief result is worthless, so the queue wait is short and
     # overflow refuses instead of evicting.
     consumer:
-      enabled: true
       max-concurrent: 0.25
       fair-share-weight: 0.5
       max-queued-tasks: 64
       overflow-policy: reject
       max-queue-wait-seconds: 2
     # Overrun trigger: watches the per-region tick feed and opens a relief window when one region keeps
-    # running long. Off by default, and it only acts while the relief switch above is on: a window is a
-    # permission for a registered work unit, not a task. Needs a restart.
+    # running long. A window is a permission for a registered work unit, not a task; with no work unit
+    # registered it opens nothing. Restart only.
     trigger:
-      # Open windows at all. Off means the tick feed costs one flag check and nothing else.
-      enabled: false
       # Body duration, or start lag past the deadline, that counts as an overrun.
       overrun-millis: 40
       # Consecutive overrun bodies that open a window.

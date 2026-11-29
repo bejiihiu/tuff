@@ -45,9 +45,9 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
     /**
      * Reasons that mean the manager cannot honour its own configuration.
      *
-     * <p>Everything else is either a coverage statement ({@code OBSERVE_ONLY}, {@code FEATURE_DISABLED})
-     * or a measurement gap ({@code METRICS_UNAVAILABLE}, {@code NUMA_UNAVAILABLE}); those belong in the
-     * snapshot, not in the state. Load shedding is not in this set: it is the policy working as configured,
+     * <p>Everything else is either a coverage statement ({@code OBSERVE_ONLY}) or a platform gap
+     * ({@code NUMA_UNAVAILABLE}); those belong in the snapshot, not in the state. Load shedding is not
+     * in this set: it is the policy working as configured,
      * and the reason it fired ({@code CRITICAL_POOL_PRESSURE}) is what moves the state.
      */
     private static final Set<DegradedReason> DEGRADING = Set.of(
@@ -304,41 +304,22 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
     private boolean managesKind(final PoolSpec spec, final Set<DegradedReason> reasons) {
         return switch (spec.kind()) {
             case REGION_EXECUTION -> {
-                final boolean managed = this.settings.regionExecution().managed();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                } else if (this.settings.regionExecution().scheduler()
+                if (this.settings.regionExecution().scheduler()
                     == ThreadManagementSettings.RegionScheduler.EDF) {
                     // EDF cannot be resized, so L2 is as deep as this integration can promise
                     reasons.add(DegradedReason.SCHEDULER_LIMITATION);
                 }
-                yield managed;
+                yield true;
             }
             case COMPUTE, VIRTUAL -> {
-                final boolean managed = this.settings.computeManaged();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                } else if (!spec.coverage().managesThreads()) {
+                if (!spec.coverage().managesThreads()) {
                     // the compute adapter owns the L4 spec and the budget; until it registers, the
                     // configuration asks for management this runtime cannot provide
                     reasons.add(DegradedReason.CONFIG_CONFLICT);
                 }
-                yield managed;
+                yield true;
             }
-            case CHUNK, IO -> {
-                final boolean managed = this.settings.executionPools().chunkSystem().managed();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                }
-                yield managed;
-            }
-            case NETWORK -> {
-                final boolean managed = this.settings.executionPools().network().managed();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                }
-                yield managed;
-            }
+            case CHUNK, IO, NETWORK -> true;
             case SERVICE -> false;
         };
     }

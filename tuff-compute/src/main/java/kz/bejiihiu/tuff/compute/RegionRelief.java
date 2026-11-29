@@ -15,13 +15,13 @@ package kz.bejiihiu.tuff.compute;
  *     <li><b>boundedness</b> - one region never has more than
  *     {@link RegionReliefSettings#maxInFlightPerRegion()} accepted requests in flight, the consumer
  *     queue is bounded and a request that waited too long expires instead of arriving late;</li>
- *     <li><b>no obligation</b> - disabled compute, a full queue, a refusal, an expired request or a
- *     stopped region all end in "ran inline" or "dropped", never in lost work or a failed tick.</li>
+ *     <li><b>no obligation</b> - a full queue, a refusal, an expired request or a stopped region all
+ *     end in "ran inline" or "dropped", never in lost work or a failed tick.</li>
  * </ul>
  *
- * <p>The service is owned by the scheduler. It exists even while {@code async-compute.enabled} is
- * {@code false}; submissions then run inline immediately, so callers do not need a special case for
- * a disabled engine.
+ * <p>The service is owned by the scheduler and always exists. A submission runs inline when the
+ * engine is not running or refuses the request, so callers do not need a special case for a stopped
+ * engine.
  *
  * <p>All methods are thread safe. {@link #submit(RegionReliefOwner, RegionReliefWork)} is the only
  * one restricted to a thread, and that restriction is checked.

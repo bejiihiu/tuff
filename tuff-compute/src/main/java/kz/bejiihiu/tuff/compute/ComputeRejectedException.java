@@ -88,18 +88,8 @@ public final class ComputeRejectedException extends ComputeException {
         PRIORITY_NOT_ALLOWED,
 
         /**
-         * The consumer policy is disabled.
-         */
-        CONSUMER_DISABLED,
-
-        /**
          * The consumer id is unknown and dynamic registration is turned off.
          */
-        CONSUMER_UNKNOWN,
-
-        /**
-         * The scheduler itself is disabled by configuration.
-         */
-        SCHEDULER_DISABLED
+        CONSUMER_UNKNOWN
     }
 }

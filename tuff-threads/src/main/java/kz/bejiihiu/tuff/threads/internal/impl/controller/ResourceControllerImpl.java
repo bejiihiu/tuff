@@ -73,13 +73,13 @@ import org.jspecify.annotations.Nullable;
  * with requests parked reports {@link DegradedReason#CRITICAL_POOL_PRESSURE}; the numbers are in
  * {@link #sheddingReport()}.
  *
- * <p>Load shedding is the temporary half of that protection, and it is opt in
- * ({@link ThreadManagementSettings.Resources#loadShedding()}). While a critical pool has a live parked
- * request and every non critical managed pool is at its capacity, the controller withholds one core more
- * from the non critical pools per cooldown period, lowest admission weight first, never below a pool's
- * declared minimum. When the critical queue has been quiet for a few evaluations it gives one core back
- * per cooldown, so a sawtooth cannot move the pools every second. Held permits are never revoked; only new
- * leases are refused. The policy is restart only, like the rest of the section.
+ * <p>Load shedding is the temporary half of that protection and it is always evaluated. While a
+ * critical pool has a live parked request and every non critical managed pool is at its capacity, the
+ * controller withholds one core more from the non critical pools per cooldown period, lowest
+ * admission weight first, never below a pool's declared minimum. When the critical queue has been quiet
+ * for a few evaluations it gives one core back per cooldown, so a sawtooth cannot move the pools every
+ * second. Held permits are never revoked; only new leases are refused. The policy is restart only, like
+ * the rest of the section.
  */
 public final class ResourceControllerImpl implements ThreadResourceController {
 
@@ -116,7 +116,6 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     private final ThreadEventSink events;
     private final MonotonicClock clock;
     private final int globalLimit;
-    private final boolean loadShedding;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition permitFreed = this.lock.newCondition();
     private final List<Waiter> waiters = new ArrayList<>();
@@ -161,7 +160,6 @@ public final class ResourceControllerImpl implements ThreadResourceController {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.events = Objects.requireNonNull(events, "events");
         this.globalLimit = resources.maxConcurrentTasks();
-        this.loadShedding = resources.loadShedding();
         this.regionThreads = RegionThreadDetector.registered(
             Objects.requireNonNull(threads, "threads"),
             RegionThreadDetector.byThreadName()
@@ -195,9 +193,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
                 .sorted()
                 .toList();
             final SheddingReport.State state;
-            if (!this.loadShedding) {
-                state = SheddingReport.State.OFF;
-            } else if (!this.criticalLanesManagedLocked()) {
+            if (!this.criticalLanesManagedLocked()) {
                 state = SheddingReport.State.DORMANT;
             } else if (this.shedCores > 0) {
                 state = SheddingReport.State.SHEDDING;
@@ -206,7 +202,6 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             }
             return new SheddingReport(
                 this.ledger.plan().criticalReserveCores(),
-                this.loadShedding,
                 state,
                 this.shedCores,
                 pools,
@@ -810,14 +805,6 @@ public final class ResourceControllerImpl implements ThreadResourceController {
      */
     private boolean evaluateSheddingLocked(final long now) {
         final long before = this.shedVersion;
-        if (!this.loadShedding) {
-            if (this.shedCores != 0 || !this.shedShares.isEmpty()) {
-                this.shedCores = 0;
-                this.calmEvaluations = 0;
-                this.publishShedSharesLocked();
-            }
-            return before != this.shedVersion;
-        }
         if (!this.criticalPressureLocked(now)) {
             if (this.shedCores == 0) {
                 this.calmEvaluations = 0;
@@ -1040,8 +1027,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             ? reserve + " core(s) held for the critical lanes"
             : "no core held for the critical lanes";
         return switch (state) {
-            case OFF -> held + "; load shedding off";
-            case DORMANT -> held + "; load shedding on but dormant: no critical pool can lease capacity "
+            case DORMANT -> held + "; load shedding active but dormant: no critical pool can lease capacity "
                 + "(region and network are at most L2), so the trigger cannot fire";
             case ARMED -> held + "; load shedding on, nothing withheld";
             case SHEDDING -> {

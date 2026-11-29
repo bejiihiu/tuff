@@ -12,13 +12,16 @@ import java.util.Objects;
  * its own validation: an instance of this type can be handed to
  * {@link AsyncComputeScheduler} without further checking.
  *
+ * <p>Every feature of the engine is always on: workers start with the server, metrics are collected,
+ * the adaptive controller steers the concurrency limit, work stealing and priority aging run, the
+ * virtual lane exists and region relief offloads. What is left in this tree are limits - worker
+ * counts, queue capacity, dispatch strategy, consumer caps, lane ceilings and the adaptive numbers.
+ *
  * <p>Sizing values use {@code -1} for "let the scheduler decide", which is resolved against the
  * processor budget when the scheduler starts (and again whenever the platform applies a new budget at
  * runtime). The budget is what is left after the server reserved its own region, chunk and IO
  * threads; it is not the raw core count.
  *
- * @param enabled              whether the scheduler runs at all; a disabled scheduler rejects every
- *                             submission and starts no worker threads
  * @param workers              worker pool sizing and lifecycle
  * @param queue                global queue sizing and overflow behaviour
  * @param scheduling           dispatch strategy and fairness options
@@ -30,7 +33,6 @@ import java.util.Objects;
  *                             claiming new work; queued tasks that did not start are cancelled
  */
 public record ComputeSettings(
-    boolean enabled,
     Workers workers,
     QueueSettings queue,
     Scheduling scheduling,
@@ -71,12 +73,38 @@ public record ComputeSettings(
     }
 
     /**
-     * Creates settings with the default execution lanes.
+     * Creates settings of a caller that still passes the removed {@code enabled} switch.
      *
-     * <p>Kept so code that predates the lane model keeps compiling: it is equivalent to the full
-     * constructor with {@link Lanes#defaults()}.
+     * @param enabled             ignored, the scheduler always runs
+     * @param workers             worker pool sizing
+     * @param queue               queue sizing
+     * @param scheduling          dispatch strategy
+     * @param consumers           consumer policies
+     * @param metrics             metrics options
+     * @param adaptive            adaptive concurrency options
+     * @param lanes               lane options
+     * @param shutdownGracePeriod shutdown grace period
+     * @deprecated the scheduler has no off switch; call the canonical constructor instead.
+     */
+    @Deprecated(forRemoval = true)
+    public ComputeSettings(
+        final boolean enabled,
+        final Workers workers,
+        final QueueSettings queue,
+        final Scheduling scheduling,
+        final Consumers consumers,
+        final Metrics metrics,
+        final Adaptive adaptive,
+        final Lanes lanes,
+        final Duration shutdownGracePeriod
+    ) {
+        this(workers, queue, scheduling, consumers, metrics, adaptive, lanes, shutdownGracePeriod);
+    }
+
+    /**
+     * Creates settings of a caller that predates the lane model.
      *
-     * @param enabled             whether the scheduler runs at all
+     * @param enabled             ignored, the scheduler always runs
      * @param workers             worker pool sizing
      * @param queue               queue sizing
      * @param scheduling          dispatch strategy
@@ -84,7 +112,9 @@ public record ComputeSettings(
      * @param metrics             metrics options
      * @param adaptive            adaptive concurrency options
      * @param shutdownGracePeriod shutdown grace period
+     * @deprecated lanes are always configured; pass {@link Lanes#defaults()} explicitly.
      */
+    @Deprecated(forRemoval = true)
     public ComputeSettings(
         final boolean enabled,
         final Workers workers,
@@ -95,7 +125,7 @@ public record ComputeSettings(
         final Adaptive adaptive,
         final Duration shutdownGracePeriod
     ) {
-        this(enabled, workers, queue, scheduling, consumers, metrics, adaptive, Lanes.defaults(), shutdownGracePeriod);
+        this(workers, queue, scheduling, consumers, metrics, adaptive, Lanes.defaults(), shutdownGracePeriod);
     }
 
     /**
@@ -105,7 +135,6 @@ public record ComputeSettings(
      */
     public static ComputeSettings defaults() {
         return new ComputeSettings(
-            true,
             Workers.defaults(),
             QueueSettings.defaults(),
             Scheduling.defaults(),
@@ -117,6 +146,17 @@ public record ComputeSettings(
             // server without the key reports a timeout that the operator never configured
             Duration.ofSeconds(5)
         );
+    }
+
+    /**
+     * Reports that the scheduler runs.
+     *
+     * @return always {@code true}
+     * @deprecated the scheduler has no off switch; a stopped engine is a state, not a setting.
+     */
+    @Deprecated(forRemoval = true)
+    public boolean enabled() {
+        return true;
     }
 
     /**
@@ -278,23 +318,18 @@ public record ComputeSettings(
     /**
      * Dispatch strategy and fairness options.
      *
+     * <p>Work stealing and priority aging are unconditional: an idle worker may take eligible work
+     * from another consumer's stream, and a task that waits gains effective priority so low priority
+     * work cannot starve.
+     *
      * @param strategy       how the next task is chosen when several are runnable
-     * @param workStealing   whether an idle worker may, when the normal dispatch order has nothing
-     *                       runnable for it, take the next eligible task from another consumer's
-     *                       stream; the queue has no per worker batches. Only enable once benchmarks
-     *                       show it helps
-     * @param priorityAging  whether waiting tasks gain effective priority over time so low priority
-     *                       work cannot starve
      * @param agingInterval  how long a task waits before it gains one aging step, must be positive
-     *                       when aging is enabled
      * @param maxAgingBoost  maximum number of levels a task may gain through aging, at least {@code 1}
      * @param idleWait       how long an idle worker waits for work before it parks or, above the
      *                       minimum pool size, retires; must be positive
      */
     public record Scheduling(
         Strategy strategy,
-        boolean workStealing,
-        boolean priorityAging,
         Duration agingInterval,
         int maxAgingBoost,
         Duration idleWait
@@ -323,12 +358,57 @@ public record ComputeSettings(
         }
 
         /**
+         * Creates the scheduling options of a caller that still passes the removed switches.
+         *
+         * @param strategy      how the next task is chosen
+         * @param workStealing  ignored, stealing is unconditional
+         * @param priorityAging ignored, aging is unconditional
+         * @param agingInterval how long a task waits before it gains one aging step
+         * @param maxAgingBoost maximum aging levels
+         * @param idleWait      how long an idle worker waits for work
+         * @deprecated the two switches are gone; call the canonical constructor instead.
+         */
+        @Deprecated(forRemoval = true)
+        public Scheduling(
+            final Strategy strategy,
+            final boolean workStealing,
+            final boolean priorityAging,
+            final Duration agingInterval,
+            final int maxAgingBoost,
+            final Duration idleWait
+        ) {
+            this(strategy, agingInterval, maxAgingBoost, idleWait);
+        }
+
+        /**
+         * Reports whether an idle worker may steal eligible work.
+         *
+         * @return always {@code true}
+         * @deprecated stealing has no switch.
+         */
+        @Deprecated(forRemoval = true)
+        public boolean workStealing() {
+            return true;
+        }
+
+        /**
+         * Reports whether waiting tasks gain effective priority.
+         *
+         * @return always {@code true}
+         * @deprecated aging has no switch.
+         */
+        @Deprecated(forRemoval = true)
+        public boolean priorityAging() {
+            return true;
+        }
+
+        /**
          * Returns the default scheduling options.
          *
-         * @return weighted fair scheduling with aging enabled and work stealing off
+         * @return weighted fair scheduling, one second aging steps and a fifty millisecond idle wait
          */
         public static Scheduling defaults() {
-            return new Scheduling(Strategy.WEIGHTED_FAIR, false, true, Duration.ofSeconds(1), 3, Duration.ofMillis(50));
+            return new Scheduling(Strategy.WEIGHTED_FAIR, Duration.ofSeconds(1), 3, Duration.ofMillis(50));
         }
 
         /**
@@ -423,21 +503,18 @@ public record ComputeSettings(
     /**
      * Metrics and profiling options.
      *
-     * @param enabled                whether counters and gauges are collected at all
+     * <p>Collection itself is unconditional; {@code jfrEnabled} is diagnostics and the rest are
+     * windows. CPU utilisation is always estimated from busy worker time.
+     *
      * @param jfrEnabled             whether JFR events are emitted for submissions, executions and
      *                               worker state changes
      * @param throughputWindow       rolling window used for throughput and averages, must be positive
-     *                               when metrics are enabled
-     * @param sampleCpuUtilization   whether the pool estimates CPU utilisation from busy worker time;
-     *                               the estimate is coarse and never a system wide CPU reading
      * @param sampleInterval         how often gauges are sampled for JFR and periodic logging, must be
      *                               positive
      */
     public record Metrics(
-        boolean enabled,
         boolean jfrEnabled,
         Duration throughputWindow,
-        boolean sampleCpuUtilization,
         Duration sampleInterval
     ) {
 
@@ -459,24 +536,65 @@ public record ComputeSettings(
         }
 
         /**
+         * Creates the metrics options of a caller that still passes the removed switches.
+         *
+         * @param enabled              ignored, counters and gauges are always collected
+         * @param jfrEnabled           whether JFR events are emitted
+         * @param throughputWindow     rolling window for throughput and averages
+         * @param sampleCpuUtilization ignored, the CPU estimate always runs
+         * @param sampleInterval       how often gauges are sampled
+         * @deprecated collection has no switch; call the canonical constructor instead.
+         */
+        @Deprecated(forRemoval = true)
+        public Metrics(
+            final boolean enabled,
+            final boolean jfrEnabled,
+            final Duration throughputWindow,
+            final boolean sampleCpuUtilization,
+            final Duration sampleInterval
+        ) {
+            this(jfrEnabled, throughputWindow, sampleInterval);
+        }
+
+        /**
+         * Reports that counters and gauges are collected.
+         *
+         * @return always {@code true}
+         * @deprecated collection has no switch.
+         */
+        @Deprecated(forRemoval = true)
+        public boolean enabled() {
+            return true;
+        }
+
+        /**
+         * Reports whether CPU utilisation is estimated.
+         *
+         * @return always {@code true}
+         * @deprecated the estimate has no switch; it is coarse by design, not optional.
+         */
+        @Deprecated(forRemoval = true)
+        public boolean sampleCpuUtilization() {
+            return true;
+        }
+
+        /**
          * Returns the default metrics options.
          *
-         * @return metrics on, JFR off, ten second window, CPU estimate on, one second sampling
+         * @return JFR off, ten second window, one second sampling
          */
         public static Metrics defaults() {
-            return new Metrics(true, false, Duration.ofSeconds(10), true, Duration.ofSeconds(1));
+            return new Metrics(false, Duration.ofSeconds(10), Duration.ofSeconds(1));
         }
     }
 
     /**
      * Adaptive concurrency options.
      *
-     * <p>When enabled, the scheduler observes queue wait against execution time and moves the
-     * concurrency limit between {@code minConcurrency} and {@code maxConcurrency}. The goal is to
-     * stop claiming more work than the machine can actually chew; it is never allowed to disable the
-     * pool completely.
+     * <p>The scheduler observes queue wait against execution time and moves the concurrency limit
+     * between {@code minConcurrency} and {@code maxConcurrency}. The goal is to stop claiming more
+     * work than the machine can actually chew; it is never allowed to disable the pool completely.
      *
-     * @param enabled            whether the adaptive controller may change the concurrency limit
      * @param minConcurrency     lowest limit the controller may pick, at least {@code 1}
      * @param maxConcurrency     highest limit, or {@code -1} for the worker ceiling: with automatic
      *                           worker sizing that is {@link Workers#resolveMaxThreads(int)}, which
@@ -491,7 +609,6 @@ public record ComputeSettings(
      * @param targetUtilization  estimated utilisation the controller aims for, in {@code (0.0, 1.0]}
      */
     public record Adaptive(
-        boolean enabled,
         int minConcurrency,
         int maxConcurrency,
         Duration sampleWindow,
@@ -533,13 +650,50 @@ public record ComputeSettings(
         }
 
         /**
+         * Creates the adaptive options of a caller that still passes the removed switch.
+         *
+         * @param enabled           ignored, the controller always steers
+         * @param minConcurrency    lowest limit the controller may pick
+         * @param maxConcurrency    highest limit, or {@code -1} for the worker ceiling
+         * @param sampleWindow      window over which samples are aggregated
+         * @param minSamples        finished tasks needed before the limit may move
+         * @param increaseStep      additive increase
+         * @param decreaseFactor    multiplicative decrease
+         * @param targetUtilization utilisation the controller aims for
+         * @deprecated automatic concurrency has no off switch.
+         */
+        @Deprecated(forRemoval = true)
+        public Adaptive(
+            final boolean enabled,
+            final int minConcurrency,
+            final int maxConcurrency,
+            final Duration sampleWindow,
+            final int minSamples,
+            final double increaseStep,
+            final double decreaseFactor,
+            final double targetUtilization
+        ) {
+            this(minConcurrency, maxConcurrency, sampleWindow, minSamples, increaseStep, decreaseFactor, targetUtilization);
+        }
+
+        /**
+         * Reports whether the controller may move the limit.
+         *
+         * @return always {@code true}
+         * @deprecated the controller has no off switch.
+         */
+        @Deprecated(forRemoval = true)
+        public boolean enabled() {
+            return true;
+        }
+
+        /**
          * Returns the default adaptive options.
          *
-         * @return disabled, one to the worker ceiling, five second window, twenty samples, gentle
-         *     AIMD steps
+         * @return one to the worker ceiling, five second window, twenty samples, gentle AIMD steps
          */
         public static Adaptive defaults() {
-            return new Adaptive(false, 1, -1, Duration.ofSeconds(5), 20, 0.1d, 0.5d, 0.9d);
+            return new Adaptive(1, -1, Duration.ofSeconds(5), 20, 0.1d, 0.5d, 0.9d);
         }
     }
 
@@ -577,7 +731,7 @@ public record ComputeSettings(
         }
 
         /**
-         * Returns the default lanes: the virtual lane is enabled.
+         * Returns the default lanes: the virtual lane is on.
          *
          * @return the default lanes
          */
@@ -586,25 +740,23 @@ public record ComputeSettings(
         }
 
         /**
-         * Returns lanes with the virtual lane turned off.
+         * Returns the lane options.
          *
-         * <p>LOW tasks then fall back to the platform lane, which is the pre-lane behaviour.
-         *
-         * @return lanes without a virtual lane
+         * @return the same as {@link #defaults()}
+         * @deprecated the virtual lane cannot be removed; this alias only keeps old callers compiling.
          */
+        @Deprecated(forRemoval = true)
         public static Lanes withoutVirtual() {
-            return new Lanes(Virtual.withoutVirtual());
+            return defaults();
         }
 
         /**
          * Virtual lane options.
          *
-         * @param enabled         whether the virtual lane exists at all; when off, LOW work falls back
-         *                        to the platform lane
-         * @param lowPriority     whether {@link ComputePriority#LOW} tasks are routed to the virtual
-         *                        lane; when off, LOW work falls back to the platform lane
-         * @param normalSpill     whether saturated {@link ComputePriority#NORMAL} work may spill to the
-         *                        virtual lane
+         * <p>The lane always exists, always routes {@link ComputePriority#LOW} and always lets
+         * saturated {@link ComputePriority#NORMAL} work spill. Only the ceilings and thresholds are
+         * configurable.
+         *
          * @param maxConcurrent   hard limit of virtual tasks executing at the same time, at least
          *                        {@code 1}
          * @param spillWait       how long a NORMAL task must have waited before it becomes eligible to
@@ -613,9 +765,6 @@ public record ComputeSettings(
          *                        wait, not negative; {@code 0} disables the depth trigger
          */
         public record Virtual(
-            boolean enabled,
-            boolean lowPriority,
-            boolean normalSpill,
             int maxConcurrent,
             Duration spillWait,
             int spillQueueDepth
@@ -642,41 +791,92 @@ public record ComputeSettings(
             }
 
             /**
-             * Returns the default virtual lane: enabled, LOW routed to it, NORMAL may spill, sixty
-             * four concurrent tasks, fifty millisecond spill wait and a sixty four deep NORMAL queue
-             * trigger.
+             * Creates the lane options of a caller that still passes the removed switches.
+             *
+             * @param enabled         ignored, the lane always exists
+             * @param lowPriority     ignored, LOW always runs on the lane
+             * @param normalSpill     ignored, NORMAL always spills when the thresholds are met
+             * @param maxConcurrent   hard limit of concurrent virtual tasks
+             * @param spillWait       wait before a NORMAL task may spill
+             * @param spillQueueDepth queue depth that makes a NORMAL task eligible
+             * @deprecated the lane has no switches; call the canonical constructor instead.
+             */
+            @Deprecated(forRemoval = true)
+            public Virtual(
+                final boolean enabled,
+                final boolean lowPriority,
+                final boolean normalSpill,
+                final int maxConcurrent,
+                final Duration spillWait,
+                final int spillQueueDepth
+            ) {
+                this(maxConcurrent, spillWait, spillQueueDepth);
+            }
+
+            /**
+             * Returns the default virtual lane: sixty four concurrent tasks, fifty millisecond spill
+             * wait and a sixty four deep NORMAL queue trigger.
              *
              * @return the default virtual lane
              */
             public static Virtual defaults() {
-                return new Virtual(true, true, true, 64, Duration.ofMillis(50L), 64);
+                return new Virtual(64, Duration.ofMillis(50L), 64);
             }
 
             /**
-             * Returns a virtual lane that is switched off.
+             * Reports whether the lane exists.
              *
-             * @return the lane options in their disabled shape
+             * @return always {@code true}
+             * @deprecated the lane has no off switch.
              */
-            public static Virtual withoutVirtual() {
-                return new Virtual(false, false, false, 1, Duration.ZERO, 0);
+            @Deprecated(forRemoval = true)
+            public boolean enabled() {
+                return true;
+            }
+
+            /**
+             * Reports whether the lane routes {@code LOW} tasks.
+             *
+             * @return always {@code true}
+             * @deprecated routing has no switch.
+             */
+            @Deprecated(forRemoval = true)
+            public boolean lowPriority() {
+                return true;
+            }
+
+            /**
+             * Reports whether NORMAL work may spill onto the lane.
+             *
+             * @return always {@code true}
+             * @deprecated the spill has thresholds, not a switch.
+             */
+            @Deprecated(forRemoval = true)
+            public boolean normalSpill() {
+                return true;
             }
 
             /**
              * Checks whether the lane is allowed to take {@link ComputePriority#LOW} work.
              *
-             * @return {@code true} when the lane exists and routes LOW tasks
+             * @return always {@code true}
+             * @deprecated the lane always routes LOW; kept while callers migrate to the unconditional
+             *     routing of the engine.
              */
+            @Deprecated(forRemoval = true)
             public boolean servesLow() {
-                return this.enabled && this.lowPriority;
+                return true;
             }
 
             /**
              * Checks whether NORMAL work may spill onto the lane.
              *
-             * @return {@code true} when the lane exists and spilling is enabled
+             * @return always {@code true}
+             * @deprecated the spill has thresholds, not a switch.
              */
+            @Deprecated(forRemoval = true)
             public boolean allowsSpill() {
-                return this.enabled && this.normalSpill;
+                return true;
             }
         }
     }

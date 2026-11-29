@@ -247,7 +247,7 @@ final class DispatcherImpl implements Dispatcher {
             }
             if (this.registry.find(entry.consumerId()).isEmpty()) {
                 // the consumer was unregistered while the entry was being polled
-                this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+                this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
                 continue;
             }
             if (this.quota.tryAcquire(entry.consumerId())) {
@@ -670,7 +670,7 @@ final class DispatcherImpl implements Dispatcher {
             return null;
         }
         if (this.registry.find(entry.consumerId()).isEmpty()) {
-            this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+            this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
             return null;
         }
         if (this.quota.tryAcquire(entry.consumerId())) {
@@ -701,7 +701,7 @@ final class DispatcherImpl implements Dispatcher {
                 continue;
             }
             if (this.registry.find(entry.consumerId()).isEmpty()) {
-                this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+                this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
                 continue;
             }
             if (this.quota.tryAcquire(entry.consumerId())) {

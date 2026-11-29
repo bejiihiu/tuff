@@ -33,9 +33,9 @@ public record ComputeConsumer(
     /**
      * Validates and freezes the consumer.
      *
-     * <p>A disabled policy is legal and does not block registration: the consumer exists and keeps
-     * its metrics, but every submission is rejected with
-     * {@link ComputeRejectedException.Reason#CONSUMER_DISABLED} until the policy is enabled again.
+     * <p>A policy never blocks registration: the consumer exists and keeps its metrics while the
+     * scheduler runs, and unregistering it cancels its queued work with
+     * {@link ComputeCancelledException.Reason#CONSUMER_UNREGISTERED}.
      *
      * @throws IllegalArgumentException if the id or display name is blank, or no task type is
      *     allowed

@@ -74,8 +74,8 @@ public final class ComputeCancelledException extends CancellationException {
         SHUTDOWN,
 
         /**
-         * The consumer was disabled while the task was still queued.
+         * The consumer was unregistered while the task was still queued.
          */
-        CONSUMER_DISABLED
+        CONSUMER_UNREGISTERED
     }
 }

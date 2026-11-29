@@ -110,13 +110,13 @@ public final class TuffComputeConfig {
     public static ComputeSettings defaultSettings() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         return new ComputeSettings(
-            defaults.enabled(),
             defaults.workers(),
             defaults.queue(),
             defaults.scheduling(),
             defaults.consumers(),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             SERVER_SHUTDOWN_GRACE
         );
     }

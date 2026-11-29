@@ -9,22 +9,20 @@ package kz.bejiihiu.tuff.threads.kairos;
  * copies them into the fund. Changing any of them needs a restart, exactly like the rest of the
  * section.
  *
- * <p>{@code elastic == false} is the fixed fund of the first prototype: {@code min == max}, no
- * supervisor thread, no growth and no retire. It is the default, so a server that only flips the
- * scheduler stays on the behaviour that was already load tested.
+ * <p>The fund is always elastic: it grows while regions wait and retires idle runners afterwards.
+ * There is no fixed {@code min == max} deployment any more; the floor is the configured thread count
+ * and everything here describes what happens above it.
  *
- * <p>The fields are: whether the fund is <em>elastic</em> at all; the hard ceiling of the fund; the
- * keep alive a runner must sit out before it may be retired; the spawn rate in new tick threads per
- * second; and the supervisor period between two passes.
+ * <p>The fields are: the hard ceiling of the fund; the keep alive a runner must sit out before it may
+ * be retired; the spawn rate in new tick threads per second; and the supervisor period between two
+ * passes.
  *
- * @param elastic                whether the fund may grow and shrink at all
  * @param maxThreads             hard ceiling of the fund, or {@code -1} for the core count rule
  * @param keepAliveMillis        how long a runner must sit idle before it may be retired, at least 1
  * @param spawnRatePerSecond     how many new tick threads the supervisor may start per second, at least 1
  * @param supervisorPeriodMillis pause between two supervisor passes, at least 1, at most 60000
  */
 public record KairosTuning(
-    boolean elastic,
     int maxThreads,
     int keepAliveMillis,
     int spawnRatePerSecond,
@@ -56,12 +54,56 @@ public record KairosTuning(
     }
 
     /**
-     * Returns the fixed fund of the first prototype: no elasticity, no supervisor.
+     * Creates the knobs of a caller that still passes the removed elasticity switch.
      *
-     * @return the tuning that keeps {@code min == max}
+     * @param elastic                ignored, the fund is always elastic
+     * @param maxThreads             hard ceiling of the fund, or {@code -1}
+     * @param keepAliveMillis        idle time before a runner may be retired
+     * @param spawnRatePerSecond     new tick threads the supervisor may start per second
+     * @param supervisorPeriodMillis pause between two supervisor passes
+     * @deprecated the fund has no fixed mode; call the canonical constructor instead.
      */
+    @Deprecated(forRemoval = true)
+    public KairosTuning(
+        final boolean elastic,
+        final int maxThreads,
+        final int keepAliveMillis,
+        final int spawnRatePerSecond,
+        final long supervisorPeriodMillis
+    ) {
+        this(maxThreads, keepAliveMillis, spawnRatePerSecond, supervisorPeriodMillis);
+    }
+
+    /**
+     * Reports whether the fund may grow and shrink.
+     *
+     * @return always {@code true}
+     * @deprecated the fixed fund was a prototype mode, not a supported deployment.
+     */
+    @Deprecated(forRemoval = true)
+    public boolean elastic() {
+        return true;
+    }
+
+    /**
+     * Returns the shipped knobs: ceiling from the core count, thirty second keep alive, ten spawns per
+     * second and a one second supervisor period.
+     *
+     * @return the tuning of an elastic fund
+     */
+    public static KairosTuning defaults() {
+        return new KairosTuning(-1, 30_000, 10, 1_000L);
+    }
+
+    /**
+     * Returns the shipped knobs.
+     *
+     * @return the same as {@link #defaults()}
+     * @deprecated the fixed-fund prototype is gone; this alias only keeps old callers compiling.
+     */
+    @Deprecated(forRemoval = true)
     public static KairosTuning fixed() {
-        return new KairosTuning(false, -1, 30_000, 10, 1_000L);
+        return defaults();
     }
 
     /**

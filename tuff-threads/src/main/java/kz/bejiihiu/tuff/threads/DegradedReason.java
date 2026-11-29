@@ -4,9 +4,12 @@ package kz.bejiihiu.tuff.threads;
  * Why a pool or the manager cannot be managed as fully as its configuration asks.
  *
  * <p>Degradation is a first class state, not a log line: it shows up in every snapshot, it is included
- * in JFR pool events and the command surface prints it next to the pool. The point is that "observe
- * only" and "we wanted to manage this but could not" look different to an operator, instead of both
- * looking like a healthy zero.
+ * in JFR pool events and the command surface prints it next to the pool. The point is that "the owner
+ * cannot expose the control" and "we wanted to manage this but could not" look different to an
+ * operator, instead of both looking like a healthy zero.
+ *
+ * <p>None of these reasons mean "a switch is off". Every feature is always on, so a pool is managed
+ * unless its owner physically cannot be managed, and that limitation is named here.
  */
 public enum DegradedReason {
 
@@ -17,13 +20,6 @@ public enum DegradedReason {
      * before its integration phase lands.
      */
     OBSERVE_ONLY,
-
-    /**
-     * The feature that would manage this pool is disabled by configuration.
-     *
-     * <p>For example region execution with {@code managed: false}, which is the safe default.
-     */
-    FEATURE_DISABLED,
 
     /**
      * The declared reserves and minimums do not fit into the usable core budget.
@@ -74,7 +70,7 @@ public enum DegradedReason {
     NUMA_UNAVAILABLE,
 
     /**
-     * A legacy configuration key and the unified configuration disagree.
+     * Two sources of the same value disagree.
      *
      * <p>The unified value wins, as documented for the migration, and the conflict is reported so the
      * operator can remove the stale key.
@@ -82,18 +78,13 @@ public enum DegradedReason {
     CONFIG_CONFLICT,
 
     /**
-     * Metrics collection is disabled, so the pool is registered but cannot be observed.
-     */
-    METRICS_UNAVAILABLE,
-
-    /**
      * A critical pool (region execution or network) is short of its guaranteed share.
      *
      * <p>Two situations produce it: the pool's lease queue is growing while every permit it owns is
      * taken, or the arithmetic could only honour its declared minimum by overcommitting the ledger. The
-     * guarantee itself is not renegotiated - the controller keeps the minimum and, when load shedding is
-     * on, takes the missing cores back from the non critical pools. The numbers live in
-     * {@link SheddingReport#summary()} and in the pool's saturation, the enum only names the state.
+     * guarantee itself is not renegotiated - the controller keeps the minimum and takes the missing
+     * cores back from the non critical pools. The numbers live in {@link SheddingReport#summary()} and
+     * in the pool's saturation, the enum only names the state.
      */
     CRITICAL_POOL_PRESSURE,
 

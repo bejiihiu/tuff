@@ -328,10 +328,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             }
             try {
                 this.registerConfiguredConsumers();
-                if (!this.settings.enabled()) {
-                    this.state.set(AsyncComputeScheduler.SchedulerState.RUNNING);
-                    return;
-                }
                 this.wireRuntime();
                 // publish RUNNING only after the whole runtime exists, so a concurrent submission
                 // can never observe a running scheduler with a half built metrics collector
@@ -383,15 +379,7 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         if (current != AsyncComputeScheduler.SchedulerState.RUNNING) {
             throw new ComputeShutdownException("compute scheduler is not running (state=" + current + ')');
         }
-        if (!this.settings.enabled()) {
-            throw this.reject(request.consumerId(), request.priority(), ComputeRejectedException.Reason.SCHEDULER_DISABLED,
-                "compute scheduler is disabled by configuration");
-        }
         final ComputeConsumer consumer = this.resolveConsumer(request.consumerId());
-        if (!consumer.policy().enabled()) {
-            throw this.reject(request.consumerId(), request.priority(), ComputeRejectedException.Reason.CONSUMER_DISABLED,
-                "consumer " + consumer.id() + " is disabled");
-        }
         if (!consumer.allowedTaskTypes().contains(request.taskType())) {
             throw this.reject(request.consumerId(), request.priority(), ComputeRejectedException.Reason.TASK_TYPE_NOT_ALLOWED,
                 "consumer " + consumer.id() + " does not allow task type " + request.taskType());
@@ -438,11 +426,11 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         // queued work has not started, so it can still be cancelled; work that is already running is
         // deliberately left alone and completes with its result (workers are never interrupted)
         for (final QueueEntry entry : this.queue.unregisterConsumer(consumerId)) {
-            this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+            this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
         }
         final DispatcherImpl currentDispatcher = this.dispatcher;
         if (currentDispatcher != null) {
-            currentDispatcher.cancelCarriedConsumer(consumerId, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+            currentDispatcher.cancelCarriedConsumer(consumerId, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
         }
         this.unregisteredConsumers.add(consumerId);
         this.removeQuotaIfIdle(consumerId);
