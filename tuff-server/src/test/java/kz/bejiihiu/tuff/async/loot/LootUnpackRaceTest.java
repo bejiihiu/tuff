@@ -24,7 +24,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.storage.loot.LootTable;
-import org.bukkit.support.RegistryHelper;
 import org.bukkit.support.environment.AllFeatures;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -223,7 +222,7 @@ class LootUnpackRaceTest {
         assertNull(chest.getLootTable(), "the container must end up unpacked");
         assertEquals(1L, after.staleDropped() - before.staleDropped(),
             "a roll computed against the old registries must be dropped");
-        assertEquals(1L, after.inline(LootUnpackMetrics.Reason.STALE) - before.inline(LootUnpackMetrics.Reason.STALE),
+        assertEquals(1L, after.staleFallbacks() - before.staleFallbacks(),
             "the drop must be visible as a stale fallback");
         assertArrayEquals(expected, LootFixture.content(chest),
             () -> "the reloaded table must roll what vanilla rolls: "
@@ -233,7 +232,7 @@ class LootUnpackRaceTest {
     @Test
     void aTableThatNeedsTheWorldGoesInlineAndTheMetricsSaySo() {
         final ChestBlockEntity chest = LootFixture.chest(level, LootFixture.CONTEXT_TABLE, 12345L);
-        final LootUnpackMetrics.Reason verdict = LootTableScan.refusal(LootFixture.table(LootFixture.CONTEXT_TABLE), RegistryHelper.registryAccess());
+        final LootUnpackMetrics.Reason verdict = LootTableScan.refusal(LootFixture.table(LootFixture.CONTEXT_TABLE), LootFixture.loot().lookup());
         assertEquals(LootUnpackMetrics.Reason.CONTEXT, verdict,
             "the scan must know that this table searches the world for a structure");
         final long before = Counters.read().inline(LootUnpackMetrics.Reason.CONTEXT);
@@ -249,7 +248,7 @@ class LootUnpackRaceTest {
         final List<String> rollable = new ArrayList<>();
         final List<String> refused = new ArrayList<>();
         for (final ResourceKey<LootTable> key : LootFixture.chestTables()) {
-            final LootUnpackMetrics.@Nullable Reason reason = LootTableScan.refusal(LootFixture.table(key), RegistryHelper.registryAccess());
+            final LootUnpackMetrics.@Nullable Reason reason = LootTableScan.refusal(LootFixture.table(key), LootFixture.loot().lookup());
             if (reason == null) {
                 rollable.add(key.identifier().getPath());
             } else {
@@ -261,7 +260,7 @@ class LootUnpackRaceTest {
         System.out.println("[tuff-loot] tables that stay inline (" + refused.size() + "): "
             + String.join(", ", refused));
         for (final ResourceKey<LootTable> key : LootFixture.ROLLABLE) {
-            assertNull(LootTableScan.refusal(LootFixture.table(key), RegistryHelper.registryAccess()),
+            assertNull(LootTableScan.refusal(LootFixture.table(key), LootFixture.loot().lookup()),
                 key.identifier() + " must be rollable off the region");
         }
         assertFalse(rollable.isEmpty(), "the vanilla data pack must have rollable chest tables");
@@ -303,6 +302,42 @@ class LootUnpackRaceTest {
         );
     }
 
+    @Test
+    void aFailingRollFallsBackInlineAndLeavesTheContainerUntouched() throws InterruptedException {
+        // the level answers the splitter once, then throws: the roll dies on the worker, not on the region
+        final ServerLevel failing = LootFixture.levelThatFailsOnce();
+        final ResourceKey<LootTable> key = LootFixture.ROLLABLE.get(6);
+        final long lootSeed = 515253L;
+        final ChestBlockEntity chest = LootFixture.chest(failing, key, lootSeed);
+        final LootUnpackState state = LootUnpack.stateOf(chest);
+        final Counters before = Counters.read();
+        chest.unpackLootTable(player);
+        assertTrue(state.awaitIdle(Duration.ofSeconds(10L)), "the failed roll must settle");
+        assertEquals(1L, Counters.read().failed() - before.failed(), "the failure must be counted");
+
+        // nothing of the worker's work touched the container, so the next open rolls it inline: the
+        // reason is the failed roll, not the missing player, which is why the access has to be an open
+        assertNotNull(chest.getLootTable(), "a failed roll must not clear the table");
+        chest.unpackLootTable(player);
+        assertNull(chest.getLootTable(), "the inline open must clear the table");
+        assertTrue(LootFixture.items(chest) > 0, "the inline open must place the loot");
+        assertEquals(1L, Counters.read().inline(LootUnpackMetrics.Reason.FAILED) - before.inline(LootUnpackMetrics.Reason.FAILED),
+            "the fallback must be counted as a failed roll");
+    }
+
+    @Test
+    void aFailureIsForgottenWhenTheTableInstanceChanges() {
+        final LootUnpackState state = new LootUnpackState();
+        final LootTable table = LootFixture.table(LootFixture.ROLLABLE.get(4));
+        final LootTable reloaded = copyOf(table);
+
+        state.expect(table, null);
+        state.publish(null, new IllegalStateException("the body threw"));
+        assertTrue(state.failedFor(table), "the same table must not be tried again");
+        assertFalse(state.failedFor(reloaded), "a reloaded table gets a fresh chance");
+        assertFalse(state.failedFor(reloaded), "and the failure is forgotten, not re-checked");
+    }
+
     private static AsyncComputeScheduler engine(final int workers, final int permits) {
         final ComputeSettings defaults = ComputeSettings.defaults();
         final ComputeSettings settings = new ComputeSettings(
@@ -323,16 +358,32 @@ class LootUnpackRaceTest {
     /**
      * The counters this class reads.
      *
-     * @param submitted    rolls handed to the pool
-     * @param applied      computed rolls applied
-     * @param inline       vanilla path accesses, by reason
-     * @param staleDropped rolls dropped too late
+     * @param submitted      rolls handed to the pool
+     * @param applied        computed rolls applied
+     * @param inline         vanilla path accesses, by reason
+     * @param staleDropped   rolls dropped too late
+     * @param staleFallbacks drops that forced the access to roll inline
+     * @param failed         rolls the pool could not compute
      */
-    private record Counters(long submitted, long applied, Map<LootUnpackMetrics.Reason, Long> inline, long staleDropped) {
+    private record Counters(
+        long submitted,
+        long applied,
+        Map<LootUnpackMetrics.Reason, Long> inline,
+        long staleDropped,
+        long staleFallbacks,
+        long failed
+    ) {
 
         static Counters read() {
             final LootUnpackMetrics.Snapshot snapshot = LootUnpack.metrics().snapshot();
-            return new Counters(snapshot.submitted(), snapshot.applied(), snapshot.inline(), snapshot.staleDrops());
+            return new Counters(
+                snapshot.submitted(),
+                snapshot.applied(),
+                snapshot.inline(),
+                snapshot.staleDrops(),
+                snapshot.staleFallbacks(),
+                snapshot.failed()
+            );
         }
 
         long inline(final LootUnpackMetrics.Reason reason) {

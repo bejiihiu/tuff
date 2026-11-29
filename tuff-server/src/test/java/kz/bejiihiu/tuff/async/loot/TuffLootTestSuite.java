@@ -16,7 +16,12 @@ import org.junit.platform.suite.api.SuiteDisplayName;
 @Suite(failIfNoTests = false)
 @SuiteDisplayName("Tuff loot unpack tests")
 @IncludeTags("AllFeatures")
-@SelectClasses({LootUnpackParityTest.class, LootUnpackRaceTest.class})
+@SelectClasses({
+    LootUnpackParityTest.class,
+    LootUnpackRaceTest.class,
+    LootTableScanTest.class,
+    LootUnpackEventTest.class
+})
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffLootTestSuite {
 }

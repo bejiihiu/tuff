@@ -3,6 +3,7 @@ package kz.bejiihiu.tuff.async.loot;
 import com.destroystokyo.paper.loottable.PaperLootableInventoryData;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Objects;
@@ -20,6 +21,7 @@ import kz.bejiihiu.tuff.compute.bootstrap.ComputeBootstrap;
 import net.minecraft.advancements.triggers.CriteriaTriggers;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.ReloadableServerRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
@@ -178,7 +180,7 @@ public final class LootUnpack {
         final @Nullable LootUnpackState state = container.lootUnpackState();
         if (state == null) {
             // a container without a state is one this path cannot track, like a decorated pot
-            METRICS.inline(LootUnpackMetrics.Reason.UNSUPPORTED);
+            METRICS.inline(LootUnpackMetrics.Reason.UNSUPPORTED, false);
             return false;
         }
         if (!state.enter()) {
@@ -187,37 +189,39 @@ public final class LootUnpack {
         }
         final long started = System.nanoTime();
         try {
-            final @Nullable LootRoll finished = state.take();
-            if (finished != null && finished.generation() == state.generation()
-                && apply(container, serverLevel, player, forceClear, finished)) {
+            final LootUnpackState.@Nullable Finished finished = state.take();
+            if (finished != null && finished.roll().generation() == state.generation()
+                && apply(container, serverLevel, finished.opener(), forceClear, finished.roll())) {
                 METRICS.applied(System.nanoTime() - started);
                 return true;
             }
-            if (finished != null) {
+            final boolean dropped = finished != null;
+            if (dropped) {
+                // the roll described a container that moved on; whether this access then rolls inline or
+                // resubmits is a separate decision and gets its own counter below
                 METRICS.staleDrop();
-                METRICS.inline(LootUnpackMetrics.Reason.STALE);
             }
 
             if (state.busy()) {
                 // a roll of this container is still running, and an access cannot wait for it
                 state.invalidate();
-                METRICS.inline(LootUnpackMetrics.Reason.IN_FLIGHT);
+                METRICS.inline(LootUnpackMetrics.Reason.IN_FLIGHT, dropped);
                 return false;
             }
 
             if (player == null) {
                 // isEmpty, getItem, a hopper, a comparator: the contents are needed right now
-                METRICS.inline(LootUnpackMetrics.Reason.NO_PLAYER);
+                METRICS.inline(LootUnpackMetrics.Reason.NO_PLAYER, dropped);
                 return false;
             }
 
             final LootUnpackMetrics.@Nullable Reason refusal = refusal(container, serverLevel, state);
             if (refusal != null) {
-                METRICS.inline(refusal);
+                METRICS.inline(refusal, dropped);
                 return false;
             }
 
-            return submit(container, serverLevel, player, key, state);
+            return submit(container, serverLevel, player, key, state, dropped);
         } finally {
             state.exit();
         }
@@ -249,9 +253,6 @@ public final class LootUnpack {
         final ServerLevel level,
         final LootUnpackState state
     ) {
-        if (state.failed()) {
-            return LootUnpackMetrics.Reason.FAILED;
-        }
         if (level.paperConfig().lootables.autoReplenish) {
             // with auto replenish the table stays attached and the seed is reset: nothing one-shot
             return LootUnpackMetrics.Reason.REPLENISH;
@@ -266,9 +267,16 @@ public final class LootUnpack {
         }
         final @Nullable ResourceKey<LootTable> key = container.getLootTable();
         if (key == null) {
-            return LootUnpackMetrics.Reason.STALE;
+            return LootUnpackMetrics.Reason.MOVED;
         }
-        return LootTableScan.refusal(server.reloadableRegistries().getLootTable(key), level.registryAccess());
+        final ReloadableServerRegistries.Holder loot = server.reloadableRegistries();
+        final LootTable table = loot.getLootTable(key);
+        if (state.failedFor(table)) {
+            // a worker already threw on this table; a new instance means the registries were reloaded and
+            // the container gets a fresh chance
+            return LootUnpackMetrics.Reason.FAILED;
+        }
+        return LootTableScan.refusal(table, loot.lookup());
     }
 
     /**
@@ -279,6 +287,7 @@ public final class LootUnpack {
      * @param player    player who opened it
      * @param key       loot table key
      * @param state     state of the container
+     * @param dropped   whether this access already dropped a stale roll
      * @return {@code true} when the roll was submitted
      */
     private static boolean submit(
@@ -286,22 +295,23 @@ public final class LootUnpack {
         final ServerLevel level,
         final Player player,
         final ResourceKey<LootTable> key,
-        final LootUnpackState state
+        final LootUnpackState state,
+        final boolean dropped
     ) {
         final @Nullable AsyncComputeScheduler scheduler = scheduler();
         if (scheduler == null || !scheduler.isRunning() || !registered(scheduler)) {
-            METRICS.inline(LootUnpackMetrics.Reason.NO_ENGINE);
+            METRICS.inline(LootUnpackMetrics.Reason.NO_ENGINE, dropped);
             return false;
         }
         final @Nullable MinecraftServer server = level.getServer();
         if (server == null) {
-            METRICS.inline(LootUnpackMetrics.Reason.NO_ENGINE);
+            METRICS.inline(LootUnpackMetrics.Reason.NO_ENGINE, dropped);
             return false;
         }
         final LootTable table = server.reloadableRegistries().getLootTable(key);
         final int size = container.getContainerSize();
         if (size <= 0) {
-            METRICS.inline(LootUnpackMetrics.Reason.STALE);
+            METRICS.inline(LootUnpackMetrics.Reason.MOVED, dropped);
             return false;
         }
         final ItemStack[] contents = new ItemStack[size];
@@ -318,7 +328,7 @@ public final class LootUnpack {
         final LootParams params = rollParams(container, level, player);
         final long generation = state.nextGeneration();
         final LootRollTask task = new LootRollTask(table, key, seed, generation, params, contents, emptySlots);
-        state.expect();
+        state.expect(table, player);
         METRICS.submit();
         final CompletableFuture<LootRoll> future;
         try {
@@ -327,7 +337,7 @@ public final class LootUnpack {
             // refused: queue full, consumer limit, shutting down. The work never reached the pool, so
             // this access simply stays synchronous
             state.abandon();
-            METRICS.inline(LootUnpackMetrics.Reason.REFUSED);
+            METRICS.inline(LootUnpackMetrics.Reason.REFUSED, dropped);
             return false;
         }
         // the tracked future completes after the callback published the result, not after the body, so
@@ -375,13 +385,18 @@ public final class LootUnpack {
             return false;
         }
 
-        if (player instanceof ServerPlayer serverPlayer) {
-            CriteriaTriggers.GENERATE_LOOT.trigger(serverPlayer, roll.key());
-        }
+        // the replenish decision comes before anything the region cannot take back: it is the only check
+        // that can still refuse this roll, and the loot criterion must not fire for a fill that then
+        // belongs to the vanilla path
         final @Nullable PaperLootableInventoryData data = container.lootableData();
         if (!(forceClear || data == null || data.shouldClearLootTable(container, PaperLootableInventoryData.CONTAINER, player))) {
             // the replenish bookkeeping keeps the table; this path only owns a one-shot fill
             return false;
+        }
+        if (player instanceof ServerPlayer serverPlayer) {
+            // once per container: the table is cleared below, so no later access can reach this line
+            METRICS.criteria();
+            CriteriaTriggers.GENERATE_LOOT.trigger(serverPlayer, roll.key());
         }
         container.setLootTable(null);
 
@@ -390,6 +405,9 @@ public final class LootUnpack {
             .withOptionalRandomSource(RandomSource.create(roll.seed()))
             .create(Optional.empty());
         final ObjectArrayList<ItemStack> loot = new ObjectArrayList<>(roll.roll());
+        // the event hands plugins mirror objects that ARE these stacks, so an in place edit rewrites the
+        // roll itself: keep the pre event copy and compare against it, not against the mutated originals
+        final List<ItemStack> beforeEvent = copyOf(roll.roll());
         final LootGenerateEvent event = CraftEventFactory.callLootGenerateEvent(container, roll.table(), context, loot, false);
         if (event.isCancelled()) {
             // vanilla clears the table and places nothing; the event's loot is gone with it
@@ -400,11 +418,11 @@ public final class LootUnpack {
         final ObjectArrayList<ItemStack> placed = event.getLoot().stream()
             .map(CraftItemStack::asNMSCopy)
             .collect(ObjectArrayList.toList());
-        if (sameItems(placed, roll.roll())) {
+        if (sameItems(placed, beforeEvent)) {
             place(container, roll);
         } else {
-            // the event replaced the loot, so the plan describes the wrong list: roll the same table
-            // from the same seed again to leave the random where vanilla leaves it, and place the
+            // the event replaced or rewrote the loot, so the plan describes the wrong list: roll the same
+            // table from the same seed again to leave the random where vanilla leaves it, and place the
             // list the event produced
             METRICS.replayed();
             final RandomSource random = RandomSource.create(roll.seed());
@@ -413,6 +431,14 @@ public final class LootUnpack {
         }
         container.setChanged();
         return true;
+    }
+
+    private static List<ItemStack> copyOf(final List<ItemStack> stacks) {
+        final List<ItemStack> copy = new ArrayList<>(stacks.size());
+        for (final ItemStack stack : stacks) {
+            copy.add(stack.copy());
+        }
+        return copy;
     }
 
     /**
@@ -474,9 +500,11 @@ public final class LootUnpack {
     /**
      * Builds the parameters the roll runs with: the origin and the luck of the opener, nothing else.
      *
-     * <p>The player is deliberately not part of it. A table that could read {@code THIS_ENTITY} is
-     * refused by {@link LootTableScan}, so the roll cannot tell the difference, and no player object
-     * ever reaches a worker.
+     * <p>{@code THIS_ENTITY} is deliberately not part of it. Vanilla adds it when a player opens a
+     * container, and a table that could read it would then answer differently on a worker. Such a table
+     * never gets here: {@link LootTableScan} refuses any table that names an entity, a block, a tool, a
+     * damage source or a component source, and its allowlist contains no construct that reads one of
+     * those parameters. What is left reads the origin and the luck, which are in these parameters.
      *
      * @param container container being unpacked
      * @param level     level of the container

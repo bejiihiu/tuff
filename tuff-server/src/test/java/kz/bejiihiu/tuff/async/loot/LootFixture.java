@@ -28,8 +28,10 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryOps;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.PlayerAdvancements;
 import net.minecraft.server.ReloadableServerRegistries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.player.Player;
@@ -133,6 +135,33 @@ final class LootFixture {
      */
     static Player player() {
         return Mockito.mock(Player.class);
+    }
+
+    /**
+     * Builds a server player, so the loot criterion path runs.
+     *
+     * <p>The trigger looks up the player's advancement listeners first and finds none, which is why the
+     * mock never has to answer anything else.
+     *
+     * @return a server player with no advancements
+     */
+    static ServerPlayer serverPlayer() {
+        final ServerPlayer player = Mockito.mock(ServerPlayer.class);
+        Mockito.when(player.getAdvancements()).thenReturn(Mockito.mock(PlayerAdvancements.class));
+        return player;
+    }
+
+    /**
+     * Flips the Paper replenish setting of the level double.
+     *
+     * <p>Used to move a container into the "the table stays attached" mode between the submission and
+     * the apply, which is the only way to reach that refusal with a deterministic test.
+     *
+     * @param level level double built by {@link #level(boolean)}
+     * @param value new value of {@code lootables.auto-replenish}
+     */
+    static void autoReplenish(final ServerLevel level, final boolean value) {
+        level.paperConfig().lootables.autoReplenish = value;
     }
 
     /**
@@ -280,6 +309,22 @@ final class LootFixture {
         } catch (final NoSuchFieldException failure) {
             throw new IllegalStateException("no field " + name, failure);
         }
+    }
+
+    /**
+     * Builds a level whose enabled feature set throws on the first read, then works.
+     *
+     * <p>The loot splitter asks the level for its feature set for every item, which makes the worker
+     * throw on the first item and lets the same job succeed the next time.
+     *
+     * @return the level double
+     */
+    static ServerLevel levelThatFailsOnce() {
+        final ServerLevel level = level(false);
+        Mockito.when(level.enabledFeatures())
+            .thenThrow(new IllegalStateException("the worker must not get this far"))
+            .thenReturn(enabledFeatures());
+        return level;
     }
 
     /**

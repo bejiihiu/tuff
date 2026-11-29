@@ -30,25 +30,31 @@ which must run on the region because it is plugin code.
 
 The loot API has no level-free entry point: `LootParams` carries a level, `LootContext.Builder.create` asks it
 for the server, and the stack splitter asks it for the world's enabled features. What the worker may read
-from that level is therefore decided by the table, and Tuff checks the table before it submits:
+from that level is therefore decided by the table, and Tuff checks the table before it submits. The check is
+an allowlist, not a denylist, because a denylist has two holes a data pack can reach: an unlisted construct
+runs, and a reference to a data pack element is a bare id string the table's json never describes.
 
-- the declared parameter set may not require anything except `ORIGIN`, and must allow it;
-- the serialized table may not mention a construct that reads the world or an entity - structure search
-  (`minecraft:exploration_map`), block state lookups (`minecraft:location_check`, `minecraft:match_block`,
-  `minecraft:block_state_property`), weather and time, entity and damage source properties, `minecraft:dynamic`
-  drops, the functions that read the looting entity (`minecraft:apply_bonus`,
-  `minecraft:random_chance_with_looting`, `minecraft:enchanted_count_increase`), and any reference to another
-  table;
-- no context key other than the origin may appear - `entity`, `target`, `tool`, `block_entity`, `block_state`,
-  `damage_source`, `explosion_radius` and their siblings.
+- the declared parameter set may require nothing except `ORIGIN`, and must allow it;
+- every construct the table mentions, inline or nested, must be one the allowlist names. The set of construct
+  names is read from the live type registries (entries, functions, conditions, int and float providers, slot
+  sources), so a type registered later is not allowed and is refused; a test keeps the allowlist, the deny
+  list and the registries in step, so a new construct cannot pass unnoticed;
+- a reference to a data pack element - `"modifier": "ns:id"`, `"condition": "ns:id"`, `"count": "ns:id"`, a
+  bare string in a `conditions` or `functions` list, or any string that resolves in an element registry - is
+  refused. The element's content is not in this table's json, so it cannot be checked here, and checking only
+  its type would miss the references inside it;
+- a key that names a context the snapshot does not have - an entity, a target, a `source` of components, a
+  tool, a block, a damage source, an explosion radius - refuses the table.
 
-A table that fails any of them is unpacked inline, and the reason is counted. On the vanilla data pack, 23 of
+A table that fails any of them is unpacked inline, and the reason is counted. On the vanilla data pack 23 of
 the 29 chest tables pass and six stay inline: `abandoned_camp_common_chest`, `abandoned_camp_secret_chest`,
-`abandoned_mineshaft`, `shipwreck_map`, `underwater_ruin_big` and `underwater_ruin_small`.
+`abandoned_mineshaft`, `shipwreck_map`, `underwater_ruin_big` and `underwater_ruin_small`. A data pack that
+splits a table into a separate item modifier or predicate file stays inline as well: the reference is what the
+scan cannot see through.
 
 The opener is never part of the snapshot. Vanilla adds `THIS_ENTITY` when a player opens a container; a table
-that could read it is refused above, so the roll cannot tell the difference, and no player object reaches a
-worker.
+that could read it - components copied from the player, an entity condition, a looting bonus - is refused
+above, and the allowlist contains no construct that reads an entity, block, tool or damage source parameter.
 
 ## The next access
 
@@ -98,12 +104,14 @@ a block entity that can carry the per container state), and for a table the scan
 `/tuff compute consumers` prints the counters under the consumer table:
 
 ```
-  loot unpack: N submitted, N applied, N inline (N no player, N in flight, ...), N stale dropped, N cancelled, N replayed, N failed
+  loot unpack: N submitted, N applied, N inline (N no player, N in flight, ...), N stale dropped (N then inline), N cancelled, N replayed, N failed, N criterion(s)
     N us on the region, N us in N roll(s), N us average per roll
 ```
 
 `applied` against `submitted` is the hit rate; `inline` is broken down by reason so a fallback is never
-silent; `on the region` against `in roll(s)` is where the time went.
+silent; `stale dropped` counts computed rolls that no longer described their container, and `then inline`
+counts the subset where the drop is what forced the region to roll; `criterion(s)` counts the loot unlocks
+this path granted; `on the region` against `in roll(s)` is where the time went.
 
 ## Configuration
 

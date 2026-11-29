@@ -5,7 +5,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.storage.loot.LootTable;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -25,15 +28,19 @@ public final class LootUnpackState {
 
     private final AtomicInteger inFlight = new AtomicInteger();
 
+    private final AtomicBoolean entered = new AtomicBoolean();
+
     private volatile @Nullable LootRoll pending;
 
     private volatile @Nullable CompletableFuture<LootRoll> future;
 
     private volatile long generation;
 
-    private volatile boolean failed;
+    private volatile @Nullable LootTable submitted;
 
-    private boolean entered;
+    private volatile @Nullable Player opener;
+
+    private volatile @Nullable LootTable failedTable;
 
     /**
      * Creates the state of one container.
@@ -51,18 +58,14 @@ public final class LootUnpackState {
      * @return {@code true} when the caller now owns the unpack
      */
     boolean enter() {
-        if (this.entered) {
-            return false;
-        }
-        this.entered = true;
-        return true;
+        return this.entered.compareAndSet(false, true);
     }
 
     /**
      * Releases the ownership taken by {@link #enter}.
      */
     void exit() {
-        this.entered = false;
+        this.entered.set(false);
     }
 
     /**
@@ -102,23 +105,33 @@ public final class LootUnpackState {
     void invalidate() {
         this.generation++;
         this.pending = null;
+        this.opener = null;
     }
 
     /**
-     * Takes the finished roll, if there is one.
+     * Takes the finished roll, if there is one, together with the player who opened the container.
      *
-     * @return the roll, or {@code null} when nothing finished since the last access
+     * @return the finished roll and its opener, or {@code null} when nothing finished since the last
+     *     access
      */
-    @Nullable LootRoll take() {
+    @Nullable Finished take() {
         final @Nullable LootRoll roll = this.pending;
+        final @Nullable Player player = this.opener;
         this.pending = null;
-        return roll;
+        this.opener = null;
+        return roll == null ? null : new Finished(roll, player);
     }
 
     /**
-     * Records that a roll was submitted.
+     * Records that a roll was submitted for the given table.
+     *
+     * @param table  table the submitted roll will read, remembered so a failure can be tied to it
+     * @param opener player who opened the container, kept on the region so the apply can grant the loot
+     *               criterion and hand the event the entity vanilla would hand it
      */
-    void expect() {
+    void expect(final LootTable table, final @Nullable Player opener) {
+        this.submitted = table;
+        this.opener = opener;
         this.inFlight.incrementAndGet();
     }
 
@@ -139,12 +152,24 @@ public final class LootUnpackState {
     }
 
     /**
-     * Reports whether a worker already failed on this container.
+     * Reports whether a worker already failed on this table.
      *
-     * @return {@code true} when the region should stop trying
+     * <p>A failure is tied to the table instance it happened on: a reload hands out a new instance, and
+     * the container gets a fresh chance instead of staying inline for the rest of its life.
+     *
+     * @param table table the container would roll now
+     * @return {@code true} when the region should not try again
      */
-    boolean failed() {
-        return this.failed;
+    boolean failedFor(final LootTable table) {
+        final @Nullable LootTable failed = this.failedTable;
+        if (failed == null) {
+            return false;
+        }
+        if (failed != table) {
+            this.failedTable = null;
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -156,7 +181,7 @@ public final class LootUnpackState {
     void publish(final @Nullable LootRoll roll, final @Nullable Throwable failure) {
         try {
             if (failure != null || roll == null) {
-                this.failed = true;
+                this.failedTable = this.submitted;
                 LootUnpack.metrics().failed();
                 return;
             }
@@ -196,5 +221,18 @@ public final class LootUnpackState {
             // the counter has it and the region falls back on the next access
             return true;
         }
+    }
+
+    /**
+     * A finished roll and the player who asked for it.
+     *
+     * <p>The player never reaches a worker: this value is built and read on the region thread only, so
+     * the apply can grant the loot criterion and hand the event the entity vanilla hands it, even when
+     * the access that applies the roll is a menu read without a player.
+     *
+     * @param roll   computed roll
+     * @param opener player who opened the container, or {@code null} for a read that opened it
+     */
+    record Finished(LootRoll roll, @Nullable Player opener) {
     }
 }
