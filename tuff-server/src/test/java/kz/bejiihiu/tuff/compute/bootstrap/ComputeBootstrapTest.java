@@ -49,16 +49,20 @@ class ComputeBootstrapTest {
     @Test
     void theStartupBudgetHasExactlyOneSource() {
         final CountingBudget managed = new CountingBudget(3);
-        final int standalone = StandaloneThreadBudget.processors(COMPUTE, RELIEF, THREADS, 64, 0, 0, 0);
 
         assertEquals(3, ComputeBootstrap.startupBudget(managed, COMPUTE, RELIEF, THREADS, 64));
         assertEquals(1, managed.calls(), "the managed port is the only source that was asked");
-        // without a manager the same ledger answers; the number is not a coincidence of one formula
-        assertEquals(
-            standalone,
-            ComputeBootstrap.startupBudget(null, COMPUTE, RELIEF, THREADS, 64)
-        );
-        assertTrue(standalone > 3, "64 cores leave the engine far more than the stub's three");
+
+        // without a manager the same ledger answers over the same pool set. 64 cores give a ceiling of
+        // floor(64 * 0.8) = 51, minus one core of reserve and the two critical guarantees (one region
+        // thread, one network loop) = 48 usable; the fixed service (0) and virtual pump (1) are funded
+        // first, then the compute lane takes its minimum (2) and the whole remainder above it. The number
+        // is pinned so a second formula, or a changed division, fails right here.
+        assertEquals(47, ComputeBootstrap.startupBudget(null, COMPUTE, RELIEF, THREADS, 64));
+
+        // and it really counts the live threads: four region, six chunk and two IO threads cost twelve
+        // cores of the ceiling, and the compute lane answers the smaller remainder
+        assertEquals(36, ComputeBootstrap.liveBudget(null, COMPUTE, RELIEF, THREADS, 64, 4, 6, 2));
     }
 
     @Test

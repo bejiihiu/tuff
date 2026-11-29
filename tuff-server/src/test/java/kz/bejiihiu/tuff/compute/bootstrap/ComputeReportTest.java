@@ -375,13 +375,13 @@ class ComputeReportTest {
                 + "max-concurrent 64, spill after 50 ms or 64 queued NORMAL tasks",
             ComputeReport.describeLaneSettings(ComputeSettings.Lanes.Virtual.defaults())
         );
-        // the retired arguments claim a lane without LOW routing, without spill and with a zero depth
-        // trigger; the report must still describe the one lane that exists
+        // the report describes the lane from its numbers alone: there is one lane and it always routes
+        // LOW and always spills above the thresholds
         assertEquals(
             "  lane settings: virtual lane enabled, LOW on the virtual lane, NORMAL spills when saturated, "
                 + "max-concurrent 8, spill after 50 ms or 64 queued NORMAL tasks",
             ComputeReport.describeLaneSettings(
-                new ComputeSettings.Lanes.Virtual(false, false, false, 8, Duration.ofMillis(50L), 64)
+                new ComputeSettings.Lanes.Virtual(8, Duration.ofMillis(50L), 64)
             )
         );
     }

@@ -30,7 +30,6 @@ class ReliefTriggerConfigTest {
             """);
 
         final RegionReliefSettings.Trigger defaults = RegionReliefSettings.Trigger.defaults();
-        assertTrue(parsed.trigger().enabled(), "the trigger always runs");
         assertEquals(defaults, parsed.trigger());
         assertTrue(parsed.problems().isEmpty(), () -> "defaults must not report problems, got " + parsed.problems());
     }
@@ -52,7 +51,6 @@ class ReliefTriggerConfigTest {
             """);
 
         final RegionReliefSettings.Trigger trigger = parsed.trigger();
-        assertTrue(trigger.enabled());
         assertEquals(Duration.ofMillis(55L), trigger.overrun());
         assertEquals(4, trigger.enterOverruns());
         assertEquals(9, trigger.exitCalm());

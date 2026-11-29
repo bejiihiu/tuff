@@ -422,16 +422,16 @@ class ComputeUtmiAdapterTest {
     }
 
     @Test
-    void theRemovedReliefSwitchCannotDropTheReserve() {
+    void theConfiguredReserveIsAlwaysEffective() {
         final ThreadManagerRuntime started = this.start();
         this.registerService(started);
         final ThreadManagementSettings.AsyncCompute.TickPressure policy =
             new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.25d, 19.0d, 19.5d, 3, 2, 16, 2);
         final TickPressureMonitor monitor = new TickPressureMonitor(policy, started.manager().resources()::usableCores);
-        // the retired off switch is passed as false on purpose: the reserve is a number, not a mode
+        // the reserve is a number, not a mode: eight in flight, five cores kept for relief
         final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
             started, ComputeSettings.defaults(), monitor, new RegionReliefSettings(
-                false, 8, 5, RegionReliefSettings.defaultConsumerPolicy()
+                8, 5, RegionReliefSettings.defaultConsumerPolicy()
             )
         );
         monitor.bind(adapter.pressureSink());
