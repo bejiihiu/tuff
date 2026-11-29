@@ -30,6 +30,7 @@ if (compute == null) {
 | `TuffCompute.require()` | The scheduler, or `IllegalStateException` with a diagnostic message |
 | `TuffCompute.isAvailable()` | Cheap null check; says nothing about the scheduler accepting work |
 | `TuffCompute.executor(consumerId)` | `ComputeExecutor` shortcut for `new ComputeExecutor(require(), id)` |
+| `TuffCompute.relief()` | `Optional<ReliefApi>`; the region relief path, empty when it is unavailable |
 
 `isAvailable()` and a non-empty `scheduler()` do not prove that submissions will be accepted: a scheduler
 can be shutting down. Always handle `ComputeRejectedException` and `ComputeShutdownException`.
@@ -277,6 +278,190 @@ the global thread.
 The overload without `onFailure` logs delivery and computation failures through the plugin logger at
 `SEVERE`.
 
+## Region relief
+
+`ComputeHandoff` is the general path: submit anything, deliver the result wherever it belongs. Region
+relief is the narrower one for a region thread that is behind. The caller captures a snapshot on its
+own thread, a pool worker computes a value from it, and the value comes back on the same thread,
+together with an explicit statement of what happened to it.
+
+Relief is always on and always optional. It has its own consumer (`region-relief`), its own queue
+bound, an in-flight cap per region and a core reserved for it under tick pressure, so relief work
+cannot starve ordinary submissions and ordinary submissions cannot starve relief. There is no flag to
+turn it on and no flag to turn it off: when the pool cannot take the request, the same work runs
+inline.
+
+### A request
+
+```java
+import java.time.Duration;
+import java.util.List;
+import java.util.logging.Level;
+import kz.bejiihiu.tuff.api.compute.ReliefExecution;
+import kz.bejiihiu.tuff.api.compute.ReliefHandle;
+import kz.bejiihiu.tuff.api.compute.ReliefOutcome;
+import kz.bejiihiu.tuff.api.compute.ReliefRequest;
+import kz.bejiihiu.tuff.api.compute.TuffCompute;
+
+/** Runs inside a block place handler, so the caller owns the region of {@code block}. */
+void resendMapColour(final Block block) {
+    final ReliefApi relief = TuffCompute.relief().orElse(null);
+    if (relief == null) {
+        this.rebuildNow(block);                       // no relief path on this server
+        return;
+    }
+    final ReliefHandle handle = relief.submit(
+        ReliefRequest.<List<Cell>, byte[]>builder(this.plugin, block.getLocation())
+            .label("map-colour")
+            .waitBudget(Duration.ofMillis(50))
+            .snapshot(() -> captureCells(block))       // here, on the region thread
+            .compute(cells -> ColourMap.render(cells)) // on a pool worker
+            .complete(outcome -> {                     // back on the region thread
+                switch (outcome) {
+                    case ReliefOutcome.Applied<byte[]> applied -> this.map.set(applied.value());
+                    case ReliefOutcome.Rejected<byte[]> rejected -> this.markDirty(rejected.reason());
+                    case ReliefOutcome.Failed<byte[]> failed -> this.plugin.getLogger()
+                        .log(Level.WARNING, "map colour failed", failed.failure());
+                }
+            })
+            .build()
+    );
+    if (handle.execution() == ReliefExecution.REFUSED) {
+        this.rebuildNow(block);                        // nothing ran, and nothing will
+    }
+}
+```
+
+### What runs where
+
+| Piece | Thread | May touch the world |
+| --- | --- | --- |
+| `snapshot()` | the region thread that submits, exactly once | yes: this is where you copy what you need |
+| `compute(snapshot)` | a compute worker, or the region thread when the result runs inline | no |
+| `complete(outcome)` | the region thread that owns the location | yes, for `Applied` only |
+
+The snapshot is part of the request: a fallback to inline execution reuses it and does not call the
+supplier again. Everything it hands over is treated as immutable, so copy anything that lives.
+
+### The submission verdict
+
+`submit` returns a handle whose `execution()` answers one question: did the body run off the region.
+
+| Verdict | Meaning | What the caller does |
+| --- | --- | --- |
+| `ASYNC` | accepted; the body is queued for a worker | return, the callback follows |
+| `INLINE` | the body already ran on the calling thread, and the callback already ran too | nothing; it is done |
+| `REFUSED` | nothing was queued and nothing ran; no callback follows | the caller still owns the work |
+
+A refusal is a normal outcome, not an error: it happens when the wait budget is zero, or when the
+region stopped before the body started. Any `submit` that throws means the call itself was wrong - the
+plugin is not enabled, the API is shut down, or the caller is not the ticking thread of the region
+that owns the location - and nothing was queued.
+
+### The outcome
+
+Exactly one `ReliefOutcome` is delivered per request that ran, on the region thread:
+
+| Outcome | Meaning |
+| --- | --- |
+| `Applied(execution, value)` | the value was computed and is yours to apply; `execution()` is where the body really ran, which is `INLINE` when a queued request expired and reran on the region thread |
+| `Rejected(execution, reason)` | nothing is applied: `STALE` (the snapshot version moved on), `EXPIRED` (the value arrived after the wait budget), `CANCELLED` (you cancelled it), `DROPPED` (the region or the world went away) |
+| `Failed(execution, failure)` | the body threw, or it returned `null`; the original throwable is delivered as it was thrown |
+
+A failing body is never retried: it would fail again and only cost the region time.
+
+### Wait budget
+
+`waitBudget` bounds how long the caller is willing to wait for a pool result. A value that arrives
+after it is discarded as `EXPIRED` instead of applied. Two rules keep it honest:
+
+- work that ran inline is never expired: the region already paid for it, so dropping the value would
+  throw away time that was already spent;
+- `Duration.ZERO` means "do not hand this to anyone": the request is refused before it reaches the
+  queue, and no snapshot is taken.
+
+Without a budget the caller waits as long as the relief path needs. The engine still bounds that: a
+queued relief request that waits longer than the consumer's queue wait (two seconds by default) runs
+inline instead of arriving late.
+
+### Cancellation
+
+```java
+// the mob died, the request was superseded, the plugin is disabling
+handle.cancel();
+```
+
+Cancellation is cooperative and never interrupts anything. A queued request still runs and its value
+is discarded; what `cancel()` guarantees is that the value is not applied and that the outcome is
+`Rejected(CANCELLED)`. Called on the region thread, it reports the cancellation before it returns;
+called from anywhere else, it reports it later on the region thread, and never on the calling thread.
+After the request reached its terminal state `cancel()` returns `false` and changes nothing.
+
+### Staleness
+
+A result computed from a snapshot that the world has moved past should not be applied. Say which
+version the snapshot belongs to and the API decides:
+
+```java
+.snapshotVersion(() -> this.mapVersion.get())
+```
+
+The version is read on the region thread when the request is submitted and again right before the
+result would be applied; a version that moved in between discards the result as `STALE`. A request
+without a version is never stale, which is right for a snapshot that carries everything the apply
+needs - a colour array, a list of blocks, a `BlockData` copy.
+
+### Threading and lifetime
+
+- The callback runs on the region thread, at most once. It is the only place a result may be applied.
+- Two cases drop the callback instead of running it: the plugin was disabled while the request was in
+  flight, and the region could not accept the delivery at all (it stopped, or the server is shutting
+  down). Plugin code never runs off-region, and never after `onDisable` returned.
+- `TuffCompute.relief()` is empty while the server has no relief path, and after it shut the API down.
+  A `submit` on an API instance that was shut down throws `IllegalStateException`; do not retry it.
+  Requests that were already in flight are not cancelled by the shutdown: they finish, or fail as
+  `DROPPED` when the engine stops under them.
+- `isDone()` reports whether the request reached its terminal state, so a plugin can tell "still
+  running" from "finished, callback already went out".
+
+### When relief is worth it
+
+Relief buys the region thread time, and it costs a handoff. The handoff itself is small - an enqueue, a
+wake-up, and a task back on the region queue - but it is not free, and neither is the snapshot.
+
+**A win:**
+
+- the body is expensive relative to the handoff: tens of microseconds to milliseconds, not a handful
+  of arithmetic operations. Polygon fills, flood fills, path searches, sorting large lists, rendering
+  map pixels, parsing a structure;
+- the snapshot is cheap: an immutable copy of the few numbers and arrays the computation needs;
+- the caller does not need the value right now. It can render the old value for a tick, mark itself
+  dirty, and let the callback publish the new one;
+- the result can be stale or lost without breaking correctness - because it has a version, is derived
+  data, or is recomputed on the next change.
+
+**Not a win:**
+
+- a body that costs less than the handoff. Inline execution is strictly cheaper; relief would only add
+  a queue entry and a task;
+- a snapshot that copies the world. Copying blocks, entities or a chunk section costs the region
+  exactly what the computation would have, and then the result arrives later as well. Offload only
+  what you can copy cheaply; anything else belongs on the region thread or behind a cache;
+- anything the caller then waits for. `join()`, `get()` or a spin on the handle turns a relief request
+  into a synchronous call with extra steps, and a region thread that waits stops its whole region;
+- per-tick ordering. Relief gives no ordering relative to other ticks or other requests: two requests
+  may be applied in any order, and one may be applied a tick later or inline. Ordered work belongs on
+  the region thread;
+- work that must be applied this tick. The relief path may deliver on the next tick, after the queue
+  wait, or inline; a feature that breaks if the value is one tick late should not use it.
+
+The relief counters live under `region-relief` in `/tuff compute consumers`: `requests`, `accepted`,
+`inlineFallbacks`, `completed`, `stale`, `failed`, `dropped` and the estimated region time saved. They
+count what the engine did with the request, not what your callback decided afterwards: a value you
+discard because it was cancelled or late still counts as delivered. The label of a request is yours -
+it names the request in your logs and in the exceptions this API throws - and does not split those
+counters.
+
 ## Executor adapter
 
 Some APIs only accept an `Executor`. `ComputeExecutor` is the bridge:
@@ -432,3 +617,20 @@ on the caller if that is safe.
 `ComputeTaskHandle<T>`: `taskId()`, `consumerId()`, `taskType()`, `priority()`, `submittedAt()`, `future()`,
 `state()`, `cancel()`, `isCancellationRequested()`, `isCancelled()`, `isDone()`, `queueWaitNanos()`,
 `executionNanos()`, `failure()`.
+
+`ReliefApi`:
+
+| Method | Notes |
+| --- | --- |
+| `submit(ReliefRequest<S, R>)` | Region thread only; returns a `ReliefHandle`; throws when the API is shut down, the plugin is disabled, or the caller does not own the region |
+| `isShutdown()` | `true` once the server stopped accepting relief work |
+
+`ReliefRequest.Builder<S, R>`: `label(String)`, `waitBudget(Duration)`, `snapshotVersion(LongSupplier)`,
+`snapshot(Supplier)`, `compute(Computation)`, `complete(Consumer)`, `build()`. The last three are
+required.
+
+`ReliefHandle`: `execution()`, `label()`, `cancel()`, `isCancelled()`, `isDone()`.
+
+`ReliefOutcome<R>`: `Applied<R>(execution, value)`, `Rejected<R>(execution, reason)`,
+`Failed<R>(execution, failure)`, plus `execution()` and the `Reason` enum (`STALE`, `EXPIRED`,
+`CANCELLED`, `DROPPED`).

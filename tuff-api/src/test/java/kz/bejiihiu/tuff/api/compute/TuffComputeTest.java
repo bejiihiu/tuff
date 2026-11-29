@@ -26,6 +26,7 @@ class TuffComputeTest {
     @AfterEach
     void uninstallEngine() {
         TuffCompute.uninstall();
+        TuffCompute.uninstallRelief();
     }
 
     @Test
@@ -204,5 +205,68 @@ class TuffComputeTest {
         }
 
         assertSame(scheduler, TuffCompute.require());
+    }
+
+    @Test
+    void reliefIsEmptyUntilTheBootstrapInstallsIt() {
+        assertTrue(TuffCompute.relief().isEmpty(), "a server without the engine has no relief path either");
+
+        final TestReliefApi relief = new TestReliefApi();
+        TuffCompute.installRelief(relief);
+
+        assertEquals(Optional.of(relief), TuffCompute.relief(), "relief is a separate entry next to the scheduler");
+        assertSame(relief, TuffCompute.uninstallRelief().orElseThrow());
+        assertTrue(TuffCompute.relief().isEmpty());
+    }
+
+    @Test
+    void installingTheSameReliefApiTwiceIsIdempotent() {
+        final TestReliefApi relief = new TestReliefApi();
+
+        TuffCompute.installRelief(relief);
+        TuffCompute.installRelief(relief);
+
+        assertSame(relief, TuffCompute.relief().orElseThrow());
+    }
+
+    @Test
+    void installingADifferentReliefApiIsRejectedAndKeepsTheFirstOne() {
+        final TestReliefApi first = new TestReliefApi();
+        final TestReliefApi second = new TestReliefApi();
+
+        TuffCompute.installRelief(first);
+        assertThrows(IllegalStateException.class, () -> TuffCompute.installRelief(second));
+
+        assertSame(first, TuffCompute.relief().orElseThrow());
+    }
+
+    @Test
+    void reliefUninstallIsIdempotent() {
+        TuffCompute.installRelief(new TestReliefApi());
+
+        assertTrue(TuffCompute.uninstallRelief().isPresent());
+        assertTrue(TuffCompute.uninstallRelief().isEmpty());
+    }
+
+    @Test
+    void installReliefRejectsNull() {
+        assertThrows(NullPointerException.class, () -> TuffCompute.installRelief(null));
+        assertTrue(TuffCompute.relief().isEmpty());
+    }
+
+    /**
+     * A relief API that is only installed and uninstalled; it never runs a request.
+     */
+    private static final class TestReliefApi implements ReliefApi {
+
+        @Override
+        public <S, R> ReliefHandle submit(final ReliefRequest<S, R> request) {
+            throw new AssertionError("the accessor contract never submits");
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
     }
 }

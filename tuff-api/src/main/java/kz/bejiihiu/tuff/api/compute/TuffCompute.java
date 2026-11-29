@@ -29,10 +29,17 @@ import org.jspecify.annotations.Nullable;
  * <p>All methods here are thread safe. The accessor is intentionally independent of the Bukkit
  * services system: the engine exists before plugins are enabled, may be disabled entirely by
  * configuration, and is not owned by any plugin.
+ *
+ * <p>Next to the scheduler, the bootstrap publishes an optional {@link ReliefApi} with
+ * {@link #installRelief(ReliefApi)}. It is a separate entry on purpose: relief work has its own
+ * consumer, its own queue bound and its own per-region in-flight cap, and it is only reachable while
+ * the server can route a result back to a region.
  */
 public final class TuffCompute {
 
     private static final AtomicReference<AsyncComputeScheduler> INSTALLED = new AtomicReference<>();
+
+    private static final AtomicReference<ReliefApi> RELIEF = new AtomicReference<>();
 
     private TuffCompute() {
     }
@@ -152,5 +159,63 @@ public final class TuffCompute {
      */
     public static ComputeExecutor executor(final String consumerId) {
         return new ComputeExecutor(require(), consumerId);
+    }
+
+    /**
+     * Returns the installed region relief API, if the server published one.
+     *
+     * <p>The relief path belongs to the running engine: the bootstrap installs it together with the
+     * scheduler and removes it while the server stops. An empty result means the engine never
+     * started, or the server is past the point where relief work is accepted. This method never
+     * throws, so it is the right choice for code that has a synchronous fallback.
+     *
+     * @return the installed relief API, or an empty optional when relief is unavailable
+     */
+    public static Optional<ReliefApi> relief() {
+        return Optional.ofNullable(RELIEF.get());
+    }
+
+    /**
+     * Publishes the running relief API for plugins.
+     *
+     * <p>Intended for the server bootstrap only, called once during startup after the scheduler is
+     * installed. The method is idempotent for the same instance; publishing a different one while
+     * another is installed is rejected, so two subsystems can never hand plugins two relief paths.
+     *
+     * @param relief the relief API to publish
+     * @throws NullPointerException  if {@code relief} is {@code null}
+     * @throws IllegalStateException if a different relief API is already installed
+     */
+    public static void installRelief(final ReliefApi relief) {
+        Objects.requireNonNull(relief, "relief");
+        for (;;) {
+            final @Nullable ReliefApi current = RELIEF.get();
+            if (current == relief) {
+                return;
+            }
+            if (current != null) {
+                throw new IllegalStateException(
+                    "A different relief API is already installed: " + current
+                        + ". Uninstall it before installing " + relief + "."
+                );
+            }
+            if (RELIEF.compareAndSet(null, relief)) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Removes the installed relief API and returns it.
+     *
+     * <p>Intended for the server bootstrap only, before the compute engine stops. The method is
+     * idempotent: calling it when nothing is installed returns an empty optional. After this call
+     * {@link #relief()} is empty; a caller that kept the instance can still use it unless the
+     * implementation was shut down as well.
+     *
+     * @return the relief API that was installed, or an empty optional if there was none
+     */
+    public static Optional<ReliefApi> uninstallRelief() {
+        return Optional.ofNullable(RELIEF.getAndSet(null));
     }
 }

@@ -13,6 +13,9 @@
  *       world.</li>
  *   <li>{@link kz.bejiihiu.tuff.api.compute.ComputeExecutor} — an {@link java.util.concurrent.Executor}
  *       adapter for APIs that only accept an executor.</li>
+ *   <li>{@link kz.bejiihiu.tuff.api.compute.ReliefApi} — the relief path of one region: compute a
+ *       pure body off the region thread, then apply the value back on it, and learn whether the work
+ *       ran asynchronously, inline, or not at all.</li>
  * </ul>
  *
  * <p>Compute tasks run on scheduler workers that own no region and no entity. Never read or write
