@@ -33,15 +33,16 @@ class TickPressureControllerTest {
     }
 
     @Test
-    void aDisabledPolicyNeverMovesTheReserve() {
+    void theRemovedSwitchCannotKeepThePolicyFromDeciding() {
+        // the constructor still accepts the retired value; the policy has to ignore it
         final TickPressureController controller = new TickPressureController(policy(false));
 
-        for (int second = 0; second < 30; second++) {
-            final TickPressureController.Decision decision = controller.evaluate(lagging(), 2, second * SECOND);
-            assertFalse(decision.changed());
-            assertEquals(TickPressureController.Reason.DISABLED, decision.reason());
-        }
-        assertEquals(0, controller.reserve());
+        final TickPressureController.Decision decision = controller.evaluate(lagging(), 2, 0L);
+
+        assertTrue(decision.changed(), "a lagging region always moves the reserve");
+        assertEquals(1, decision.reserve());
+        assertEquals(TickPressureController.Reason.LAG_ENTER, decision.reason());
+        assertEquals(TickPressureController.State.PRESSURE, decision.state());
     }
 
     @Test

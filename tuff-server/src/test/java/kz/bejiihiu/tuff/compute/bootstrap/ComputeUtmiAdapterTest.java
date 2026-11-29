@@ -72,6 +72,15 @@ class ComputeUtmiAdapterTest {
      */
     private static final int FIXED_CORES = 8;
 
+    /**
+     * Relief settings without a protected reserve, for tests that are about the budget arithmetic.
+     *
+     * <p>The production wiring always passes the configured relief section; a test that says nothing
+     * about relief pins the reserve to zero explicitly instead of inheriting the default one core.
+     */
+    private static final RegionReliefSettings NO_RESERVE =
+        new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy());
+
     private ThreadManagerRuntime runtime;
     private AsyncComputeScheduler engine;
 
@@ -93,39 +102,40 @@ class ComputeUtmiAdapterTest {
     }
 
     @Test
-    void anObserveOnlyLayerLeavesTheEngineOnItsOwnThreads() {
-        final ThreadManagerRuntime started = this.start(false);
+    void theRemovedComputeSwitchCannotLeaveThePoolObserved() {
+        final ThreadManagerRuntime started = this.startPassingTheRemovedSwitches();
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
 
-        assertFalse(adapter.isManaged());
+        assertTrue(adapter.isManaged(), "the pool is managed whatever the retired key said");
         final PoolSpec compute = started.manager().pools().spec(PoolId.COMPUTE).orElseThrow();
-        assertEquals(CoverageLevel.L1, compute.coverage(), "without the flag the pool stays observed");
+        assertEquals(CoverageLevel.L4, compute.coverage(), "the engine always takes its threads from here");
 
         final String prefix = settings.workers().threadNamePrefix();
         final Thread thread = adapter.platform(prefix, true).newThread(() -> { });
-        assertEquals(prefix + "-1", thread.getName(), "observation mode keeps the legacy name");
+        assertEquals(prefix + "-1", thread.getName(), "the operational name is the legacy one");
         assertTrue(thread.isDaemon());
-        assertTrue(started.manager().poolOf(thread).isEmpty(), "the legacy factory does not register threads");
+        assertEquals(Optional.of(PoolId.COMPUTE), started.manager().poolOf(thread),
+            "the provider creates the worker, so the layer accounts it");
         startAndJoin(thread);
     }
 
     @Test
     void aManagedLayerCreatesTheWorkersAndKeepsTheLegacyNames() {
-        final ThreadManagerRuntime started = this.start(true);
+        final ThreadManagerRuntime started = this.start();
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
         assertTrue(adapter.isManaged());
 
         final PoolSpec compute = started.manager().pools().spec(PoolId.COMPUTE).orElseThrow();
         assertEquals(CoverageLevel.L4, compute.coverage());
         assertEquals(settings.workers().minThreads(), compute.minThreads());
-        if (started.manager().resources().usableCores() > settings.workers().minThreads()) {
-            assertFalse(
-                started.manager().degraded(),
-                () -> "a managed compute pool must not degrade the layer: " + started.manager().degradedReasons()
-            );
-        }
+        // EDF cannot resize Folia's region pool, so an L2 region pool is honestly reported as a
+        // scheduler limitation; what must never appear is a conflict about this pool's configuration
+        assertTrue(started.manager().degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION),
+            () -> "EDF with an L2 region pool is the honest state: " + started.manager().degradedReasons());
+        assertFalse(started.manager().degradedReasons().contains(DegradedReason.CONFIG_CONFLICT),
+            () -> "the compute pool is configured, not conflicting: " + started.manager().degradedReasons());
 
         final String prefix = settings.workers().threadNamePrefix();
         final Thread legacy = ComputeThreadFactoryPort.legacy().platform(prefix, true).newThread(() -> { });
@@ -141,9 +151,9 @@ class ComputeUtmiAdapterTest {
 
     @Test
     void aManagedThreadKeepsItsExactNameAndIsAccounted() {
-        final ThreadManagerRuntime started = this.start(true);
+        final ThreadManagerRuntime started = this.start();
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
 
         final String name = settings.workers().threadNamePrefix() + "-janitor";
         final CountDownLatch inside = new CountDownLatch(1);
@@ -162,9 +172,9 @@ class ComputeUtmiAdapterTest {
 
     @Test
     void theVirtualLaneIsAccountedThroughTheLayer() {
-        final ThreadManagerRuntime started = this.start(true);
+        final ThreadManagerRuntime started = this.start();
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
 
         final PoolSpec virtual = started.manager().pools().spec(PoolId.COMPUTE_VIRTUAL).orElseThrow();
         assertEquals(PoolKind.VIRTUAL, virtual.kind());
@@ -206,9 +216,9 @@ class ComputeUtmiAdapterTest {
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 3, 4, 6, 8, 12, 16, 32, 64})
     void theBudgetIsTheControllersNumberWithoutASecondSubtraction(final int cores) {
-        final ThreadManagerRuntime started = this.start(true, cores);
+        final ThreadManagerRuntime started = this.start(cores);
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
 
         final int usable = started.manager().resources().usableCores();
         final int capacity = started.manager().resources().budget(PoolId.COMPUTE).orElseThrow().cores();
@@ -233,9 +243,9 @@ class ComputeUtmiAdapterTest {
 
     @Test
     void aRefusedProviderFallsBackToTheLegacyFactory() {
-        final ThreadManagerRuntime started = this.start(true);
+        final ThreadManagerRuntime started = this.start();
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
         assertTrue(adapter.isManaged());
 
         // a stopped provider refuses both the factory and the wrapper; the engine must survive that
@@ -250,9 +260,9 @@ class ComputeUtmiAdapterTest {
 
     @Test
     void theProbeReportsTheEnginesOwnNumbers() {
-        final ThreadManagerRuntime started = this.start(true);
+        final ThreadManagerRuntime started = this.start();
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
         this.engine = ComputeSchedulers.create(settings, ComputeClock.system(), adapter, adapter);
         this.engine.start();
         adapter.bind(this.engine);
@@ -283,52 +293,53 @@ class ComputeUtmiAdapterTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"8, 3, 2, 1", "16, 9, 7, 2"})
-    void tickPressureNeverDropsBelowMinThreadsAndReportsTheAppliedBudget(
-        final int cores,
-        final int poolBudget,
-        final int appliedAtCeiling,
-        final int reserveCeiling
-    ) {
-        final ThreadManagerRuntime started = this.start(true, cores);
+    @ValueSource(ints = {8, 16})
+    void tickPressureNeverDropsBelowMinThreadsAndReportsTheAppliedBudget(final int cores) {
+        final ThreadManagerRuntime started = this.start(cores);
         this.registerService(started);
         final TickPressureMonitor monitor = new TickPressureMonitor(
-            pressurePolicy(true), started.manager().resources()::usableCores
+            pressurePolicy(), started.manager().resources()::usableCores
         );
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, ComputeSettings.defaults(), monitor);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            started, ComputeSettings.defaults(), monitor, NO_RESERVE
+        );
         monitor.bind(adapter.pressureSink());
 
-        assertEquals(poolBudget, started.manager().resources().budget(PoolId.COMPUTE).orElseThrow().cores(),
-            "the pool budget is what the division actually gave compute");
+        final int minThreads = ComputeSettings.defaults().workers().minThreads();
+        final int poolBudget = started.manager().resources().budget(PoolId.COMPUTE).orElseThrow().cores();
 
         monitor.onSample(pass(calm()), 0L);
-        assertEquals(poolBudget, monitor.snapshot().appliedBudget(),
-            "without pressure the applied budget is the whole pool budget");
+        assertEquals(Math.max(minThreads, poolBudget), monitor.snapshot().appliedBudget(),
+            "without pressure the applied budget is the whole pool budget, floored at min-threads");
 
         for (int second = 1; second <= 20; second++) {
             monitor.onSample(pass(lagging()), TimeUnit.SECONDS.toNanos(second));
         }
 
-        assertEquals(reserveCeiling, monitor.snapshot().reserve(),
-            "the configured ceiling is lowered by the min-threads floor");
-        assertEquals(appliedAtCeiling, monitor.snapshot().appliedBudget());
-        assertEquals(appliedAtCeiling, adapter.processors(),
+        // the ceiling is whatever the pool can give without dropping below its own floor; the region
+        // and chunk pools claim part of the ledger now, so this is computed, never assumed
+        final int ceiling = Math.min(2, Math.max(0, poolBudget - minThreads));
+        assertEquals(ceiling, monitor.snapshot().reserve(),
+            "the reserve is capped by the floor the pool must keep");
+        assertEquals(Math.max(minThreads, poolBudget - ceiling), monitor.snapshot().appliedBudget());
+        assertEquals(monitor.snapshot().appliedBudget(), adapter.processors(),
             "one arithmetic: the report and the engine get the same number");
-        assertTrue(adapter.processors() >= ComputeSettings.defaults().workers().minThreads(),
-            "the pool never falls below its own min-threads");
-        assertTrue(monitor.snapshot().poolBudget() >= adapter.processors());
+        assertTrue(adapter.processors() >= minThreads, "the pool never falls below its own min-threads");
+        assertEquals(Math.max(minThreads, monitor.snapshot().poolBudget() - monitor.snapshot().reserve()),
+            monitor.snapshot().appliedBudget(),
+            "applied = max(min-threads, pool budget - reserve)");
     }
 
     @Test
     void theReliefReserveSurvivesTickPressure() {
-        final ThreadManagerRuntime started = this.start(true, 16);
+        final ThreadManagerRuntime started = this.start(16);
         this.registerService(started);
         // a policy that would happily take every core the pool has: max reserve 16, two cores per step
         final TickPressureMonitor monitor = new TickPressureMonitor(
             pressurePolicyWithReserve(16), started.manager().resources()::usableCores
         );
         final RegionReliefSettings relief = new RegionReliefSettings(
-            true, 8, 1, RegionReliefSettings.defaultConsumerPolicy()
+            8, 1, RegionReliefSettings.defaultConsumerPolicy()
         );
         final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
             started, ComputeSettings.defaults(), monitor, relief
@@ -358,10 +369,10 @@ class ComputeUtmiAdapterTest {
 
     @Test
     void pressureThroughTheRealControllerKeepsTheReserveAtTheWorkerLevel() throws InterruptedException {
-        final ThreadManagerRuntime started = this.start(true, 16);
+        final ThreadManagerRuntime started = this.start(16);
         this.registerService(started);
         final RegionReliefSettings relief = new RegionReliefSettings(
-            true, 8, 1, RegionReliefSettings.defaultConsumerPolicy()
+            8, 1, RegionReliefSettings.defaultConsumerPolicy()
         );
         final ComputeSettings settings = this.pressureTestSettings();
         final TickPressureMonitor monitor = new TickPressureMonitor(
@@ -402,12 +413,13 @@ class ComputeUtmiAdapterTest {
     }
 
     @Test
-    void aDisabledReliefPathLeavesThePressureCeilingAlone() {
-        final ThreadManagerRuntime started = this.start(true, 16);
+    void theRemovedReliefSwitchCannotDropTheReserve() {
+        final ThreadManagerRuntime started = this.start();
         this.registerService(started);
         final ThreadManagementSettings.AsyncCompute.TickPressure policy =
             new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.25d, 19.0d, 19.5d, 3, 2, 16, 2);
         final TickPressureMonitor monitor = new TickPressureMonitor(policy, started.manager().resources()::usableCores);
+        // the retired off switch is passed as false on purpose: the reserve is a number, not a mode
         final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
             started, ComputeSettings.defaults(), monitor, new RegionReliefSettings(
                 false, 8, 5, RegionReliefSettings.defaultConsumerPolicy()
@@ -420,37 +432,38 @@ class ComputeUtmiAdapterTest {
             monitor.onSample(pass(lagging()), TimeUnit.SECONDS.toNanos(second));
         }
 
-        assertEquals(poolBudget - ComputeSettings.defaults().workers().minThreads(), monitor.snapshot().reserve(),
-            "a relief path that is off must not withhold a core from the regions");
-        assertEquals(0, adapter.reliefReserveCores());
+        final int minThreads = ComputeSettings.defaults().workers().minThreads();
+        assertEquals(5, adapter.reliefReserveCores(), "the configured reserve is always the effective one");
+        assertEquals(minThreads + 5 + 1, adapter.processors(),
+            "pressure keeps the five reserved cores and the headroom unit");
+        assertEquals(Math.max(0, poolBudget - (minThreads + 6)), monitor.snapshot().reserve(),
+            "the ceiling is the pool budget minus the floor the reserve creates");
     }
 
     @Test
-    void aDisabledVirtualLaneDoesNotClaimAnyOfTheComputeBudget() {
-        final ThreadManagerRuntime started = this.start(true, 16);
+    void theRemovedLaneSwitchCannotGiveTheLaneAway() {
+        final ThreadManagerRuntime started = this.start(16);
         final ComputeSettings settings = withVirtualLane(ComputeSettings.defaults(), false);
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
 
         assertTrue(adapter.isManaged());
-        assertEquals(started.manager().resources().usableCores(),
-            started.manager().resources().budget(PoolId.COMPUTE).orElseThrow().cores(),
-            "a lane that is off owns nothing, so compute keeps the whole remainder");
         final PoolSpec virtual = started.manager().pools().spec(PoolId.COMPUTE_VIRTUAL).orElseThrow();
-        assertEquals(CoverageLevel.L1, virtual.coverage());
-        assertEquals(0, virtual.budget().resolveCores(started.manager().resources().usableCores()),
-            "the disabled lane declares no cores, so it never joins the shared demand");
-        assertEquals(0, virtual.minThreads());
+        assertEquals(CoverageLevel.L2, virtual.coverage(), "the lane's threads are accounted whatever was passed");
+        assertEquals(1, virtual.budget().resolveCores(started.manager().resources().usableCores()),
+            "the lane always declares its one pump thread");
+        assertEquals(settings.lanes().virtual().maxConcurrent(), virtual.maxThreads(),
+            "the retired switch cannot shrink the lane's permits");
     }
 
     @Test
     void aShedReachesTheEngineOnTheAdmissionDecisionThatCausedIt() throws InterruptedException {
-        final ThreadManagerRuntime started = this.start(true, 16, true);
+        final ThreadManagerRuntime started = this.start(16);
         started.manager().pools().register(new PoolSpec(
             PoolId.NETWORK, PoolKind.NETWORK, "netty", "event loops", 1, -1, CoverageLevel.L3,
             ResourceBudget.fixed(1, 0)
         ));
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
         final RecordingEngine engine = new RecordingEngine(settings);
         adapter.bind(engine);
 
@@ -505,9 +518,9 @@ class ComputeUtmiAdapterTest {
 
     @Test
     void theVirtualPumpIsAccountedOnceUnderTheVirtualPool() {
-        final ThreadManagerRuntime started = this.start(true, 8);
+        final ThreadManagerRuntime started = this.start(8);
         final ComputeSettings settings = ComputeSettings.defaults();
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(started, settings, null, NO_RESERVE);
         this.engine = ComputeSchedulers.create(settings, ComputeClock.system(), adapter, adapter);
         this.engine.start();
         adapter.bind(this.engine);
@@ -526,18 +539,30 @@ class ComputeUtmiAdapterTest {
             "the header must agree with the published thread list");
     }
 
-    private ThreadManagerRuntime start(final boolean managed) {
-        return this.start(managed, FIXED_CORES);
+    private ThreadManagerRuntime start() {
+        return this.start(FIXED_CORES);
     }
 
-    private ThreadManagerRuntime start(final boolean managed, final int cores) {
-        return this.start(managed, cores, false);
+    /**
+     * Starts a layer whose configuration still carries the retired compute switches.
+     *
+     * <p>Every switched component is passed {@code false}; the point of the test that uses this is
+     * that the layer ignores them.
+     *
+     * @return the running runtime
+     */
+    private ThreadManagerRuntime startPassingTheRemovedSwitches() {
+        this.runtime = new DefaultThreadManagerFactory(
+            new SystemMonotonicClock(), topology(FIXED_CORES), new JfrThreadSink()
+        ).create(settingsWithRemovedSwitches());
+        this.runtime.start();
+        return this.runtime;
     }
 
-    private ThreadManagerRuntime start(final boolean managed, final int cores, final boolean loadShedding) {
+    private ThreadManagerRuntime start(final int cores) {
         this.runtime = new DefaultThreadManagerFactory(
             new SystemMonotonicClock(), topology(cores), new JfrThreadSink()
-        ).create(settings(managed, loadShedding));
+        ).create(ThreadManagementSettings.defaults());
         this.runtime.start();
         return this.runtime;
     }
@@ -587,9 +612,9 @@ class ComputeUtmiAdapterTest {
         );
     }
 
-    private static ThreadManagementSettings.AsyncCompute.TickPressure pressurePolicy(final boolean enabled) {
+    private static ThreadManagementSettings.AsyncCompute.TickPressure pressurePolicy() {
         return new ThreadManagementSettings.AsyncCompute.TickPressure(
-            enabled, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1
+            0.25d, 19.0d, 19.5d, 3, 5, 2, 1
         );
     }
 
@@ -601,7 +626,7 @@ class ComputeUtmiAdapterTest {
      */
     private static ThreadManagementSettings.AsyncCompute.TickPressure pressurePolicyWithReserve(final int maxReserveCores) {
         return new ThreadManagementSettings.AsyncCompute.TickPressure(
-            true, 0.25d, 19.0d, 19.5d, 3, 2, maxReserveCores, 2
+            0.25d, 19.0d, 19.5d, 3, 2, maxReserveCores, 2
         );
     }
 
@@ -706,23 +731,19 @@ class ComputeUtmiAdapterTest {
         return last;
     }
 
-    private static ThreadManagementSettings settings(final boolean computeManaged) {
-        return settings(computeManaged, false);
-    }
-
-    private static ThreadManagementSettings settings(final boolean computeManaged, final boolean loadShedding) {
+    private static ThreadManagementSettings settingsWithRemovedSwitches() {
         return new ThreadManagementSettings(
-            true,
-            new ThreadManagementSettings.Resources(true, 1, -1, loadShedding),
+            false,
+            new ThreadManagementSettings.Resources(false, 1, -1, false),
             ThreadManagementSettings.Lifecycle.defaults(),
             ThreadManagementSettings.RegionExecution.defaults(),
-            ThreadManagementSettings.AsyncCompute.defaults(),
+            new ThreadManagementSettings.AsyncCompute(false, -1, ThreadManagementSettings.AsyncCompute.TickPressure.defaults()),
             new ThreadManagementSettings.Pools(
                 ThreadManagementSettings.PoolSettings.defaults(),
                 ThreadManagementSettings.PoolSettings.defaults(),
-                new ThreadManagementSettings.PoolSettings(computeManaged, true)
+                new ThreadManagementSettings.PoolSettings(false, true)
             ),
-            ThreadManagementSettings.Metrics.defaults()
+            new ThreadManagementSettings.Metrics(false, false, false)
         );
     }
 

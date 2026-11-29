@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.bootstrap.ComputeUtmiAdapter;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.PoolId;
@@ -19,6 +20,8 @@ import kz.bejiihiu.tuff.threads.ThreadSnapshot;
 import kz.bejiihiu.tuff.threads.bridge.RegionThreads;
 import kz.bejiihiu.tuff.threads.config.ThreadsConfig;
 import kz.bejiihiu.tuff.threads.kairos.KairosServices;
+import kz.bejiihiu.tuff.threads.pressure.TickPressureController;
+import kz.bejiihiu.tuff.threads.pressure.TickPressureSnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,7 +41,7 @@ class ThreadsBootstrapTest {
     Path directory;
 
     @Test
-    void anEnabledConfigurationRegistersTheObserveOnlyPools() throws IOException {
+    void everyCanonicalPoolIsRegisteredOnAStart() throws IOException {
         final Path file = this.write("""
             thread-management:
               enabled: true
@@ -53,8 +56,8 @@ class ThreadsBootstrapTest {
         final ResourceSnapshot snapshot = status.snapshot();
         assertNotNull(snapshot, "a running layer must produce a snapshot");
         final PoolSnapshot region = snapshot.pool(PoolId.REGION_EXECUTION).orElseThrow();
-        assertEquals(CoverageLevel.L1, region.coverage(), "the default is observation only");
-        assertEquals(0, region.spec().minThreads());
+        assertEquals(CoverageLevel.L2, region.coverage(), "region bodies are always accounted");
+        assertEquals(1, region.spec().minThreads(), "an L2 pool needs a positive floor");
         final PoolSnapshot service = snapshot.pool(PoolId.SERVICE).orElseThrow();
         assertEquals(CoverageLevel.L2, service.coverage(), "the refresher needs an L2 pool to exist in");
         assertTrue(service.aliveThreads() >= 1, "the refresher is accounted to the service pool");
@@ -66,7 +69,7 @@ class ThreadsBootstrapTest {
     }
 
     @Test
-    void aDisabledConfigurationCreatesNothingAtAll() throws IOException {
+    void theRemovedSwitchCannotKeepTheLayerFromStarting() throws IOException {
         final Path file = this.write("""
             thread-management:
               enabled: false
@@ -76,9 +79,10 @@ class ThreadsBootstrapTest {
         bootstrap.startWith(new ThreadsConfig(file));
 
         final ThreadsStatus status = bootstrap.currentStatus();
-        assertEquals(ThreadsStatus.State.DISABLED, status.state());
-        assertNull(status.snapshot());
-        assertFalse(bootstrap.regionPoolRegistered(), "a disabled layer must not register a pool");
+        assertEquals(ThreadsStatus.State.RUNNING, status.state(),
+            "there is no configuration that keeps the runtime from being created");
+        assertNotNull(status.snapshot(), "a running layer publishes a snapshot");
+        assertTrue(bootstrap.regionPoolRegistered(), "the pools are registered whatever the retired key said");
 
         bootstrap.shutdown();
         assertEquals(ThreadsStatus.State.NOT_INITIALISED, bootstrap.currentStatus().state());
@@ -111,19 +115,19 @@ class ThreadsBootstrapTest {
 
         bootstrap.startWith(config);
         assertEquals(ThreadsStatus.State.RUNNING, bootstrap.currentStatus().state());
-        assertNotNull(bootstrap.adapterFor(ComputeSettings.defaults()), "the first start serves the engine");
+        assertNotNull(bootstrap.adapterFor(ComputeSettings.defaults(), RegionReliefSettings.defaults()), "the first start serves the engine");
 
         bootstrap.shutdown();
         assertEquals(ThreadsStatus.State.NOT_INITIALISED, bootstrap.currentStatus().state());
         assertFalse(bootstrap.regionPoolRegistered(), "a stopped layer must not keep its pools");
-        assertNull(bootstrap.adapterFor(ComputeSettings.defaults()), "a stopped layer has no adapter");
+        assertNull(bootstrap.adapterFor(ComputeSettings.defaults(), RegionReliefSettings.defaults()), "a stopped layer has no adapter");
 
         bootstrap.startWith(config);
 
         assertEquals(ThreadsStatus.State.RUNNING, bootstrap.currentStatus().state(),
             "a start after stop must build a new runtime instead of quietly doing nothing");
         assertTrue(bootstrap.regionPoolRegistered(), "the second start registers the pools again");
-        assertNotNull(bootstrap.adapterFor(ComputeSettings.defaults()), "the second start serves the engine again");
+        assertNotNull(bootstrap.adapterFor(ComputeSettings.defaults(), RegionReliefSettings.defaults()), "the second start serves the engine again");
         bootstrap.shutdown();
         assertEquals(ThreadsStatus.State.NOT_INITIALISED, bootstrap.currentStatus().state());
     }
@@ -140,23 +144,21 @@ class ThreadsBootstrapTest {
     }
 
     @Test
-    void aManagedRegionPoolIsRegisteredAtL2BeforeTheSchedulerExists() throws IOException {
+    void theRegionBodyIsWrappedFromTheFirstThread() throws IOException {
         final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
         bootstrap.startWith(new ThreadsConfig(this.write("""
             thread-management:
               enabled: true
-              region-execution:
-                managed: true
             """)));
 
         final PoolSnapshot region = bootstrap.currentStatus().snapshot()
             .pool(PoolId.REGION_EXECUTION).orElseThrow();
-        assertEquals(CoverageLevel.L2, region.coverage(), "managed means L2, not L3");
+        assertEquals(CoverageLevel.L2, region.coverage(), "a managed region pool is L2, not L3");
         assertEquals(1, region.spec().minThreads(), "an L2 pool needs a positive floor");
 
         final Runnable body = () -> { };
         assertNotSame(body, RegionThreads.wrapBody(body),
-            "a managed region pool must wrap the bodies Folia's factory hands over");
+            "the region body is accounted from the first thread Folia's factory creates");
 
         bootstrap.shutdown();
         assertSame(body, RegionThreads.wrapBody(body),
@@ -164,61 +166,57 @@ class ThreadsBootstrapTest {
     }
 
     @Test
-    void anObserveOnlyRegionPoolKeepsFoliaThreadsUntouched() throws IOException {
+    void theComputeAdapterAlwaysManagesTheComputePool() throws IOException {
         final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
         bootstrap.startWith(new ThreadsConfig(this.write("""
             thread-management:
               enabled: true
             """)));
 
-        final PoolSnapshot region = bootstrap.currentStatus().snapshot()
-            .pool(PoolId.REGION_EXECUTION).orElseThrow();
-        assertEquals(CoverageLevel.L1, region.coverage());
-        assertEquals(0, region.spec().minThreads());
-
-        final Runnable body = () -> { };
-        assertSame(body, RegionThreads.wrapBody(body), "the default configuration must change nothing");
-
-        bootstrap.shutdown();
-    }
-
-    @Test
-    void theComputeAdapterFollowsTheManagedFlag() throws IOException {
-        final ThreadsBootstrap managed = new ThreadsBootstrap();
-        managed.startWith(new ThreadsConfig(this.write("""
-            thread-management:
-              enabled: true
-              execution-pools:
-                compute:
-                  managed: true
-            """)));
-
-        final ComputeUtmiAdapter adapter = managed.adapterFor(ComputeSettings.defaults());
+        final ComputeUtmiAdapter adapter = bootstrap.adapterFor(
+            ComputeSettings.defaults(), RegionReliefSettings.defaults()
+        );
         assertNotNull(adapter, "a running layer must serve the engine");
-        assertTrue(adapter.isManaged());
+        assertTrue(adapter.isManaged(), "the pool is managed with no switch involved");
         assertEquals("utmi", adapter.source());
         // the command reads the cached sample, so a registration made after the last pass becomes
         // visible on the next one (at most a second later)
-        assertEquals(CoverageLevel.L4, awaitCoverage(managed, PoolId.COMPUTE, CoverageLevel.L4));
-        final PoolSnapshot compute = managed.currentStatus().snapshot().pool(PoolId.COMPUTE).orElseThrow();
+        assertEquals(CoverageLevel.L4, awaitCoverage(bootstrap, PoolId.COMPUTE, CoverageLevel.L4));
+        final PoolSnapshot compute = bootstrap.currentStatus().snapshot().pool(PoolId.COMPUTE).orElseThrow();
         assertEquals(ComputeSettings.defaults().workers().minThreads(), compute.spec().minThreads());
-        managed.shutdown();
+        bootstrap.shutdown();
     }
 
+    /**
+     * The production wiring hands the adapter the configured relief section, not the defaults.
+     *
+     * <p>{@code ComputeBootstrap.startEngine} reads {@code config.reliefSettings()} and passes it here
+     * before the engine exists, so this is the exact call the server makes. The assertion that matters
+     * is the difference from {@link RegionReliefSettings#defaults()}: a reserve of three has to turn
+     * into a floor of {@code min-threads + 3 + 1}, which the default one never would.
+     */
     @Test
-    void anObserveOnlyLayerStillServesTheAdapterButNotThePorts() throws IOException {
-        final ThreadsBootstrap observe = new ThreadsBootstrap();
-        observe.startWith(new ThreadsConfig(this.write("""
+    void theConfiguredReliefReserveReachesTheAdapterThroughTheProductionPath() throws IOException {
+        final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
+        bootstrap.startWith(new ThreadsConfig(this.write("""
             thread-management:
               enabled: true
             """)));
+        final RegionReliefSettings relief = new RegionReliefSettings(
+            4, 3, RegionReliefSettings.defaultConsumerPolicy()
+        );
 
-        final ComputeUtmiAdapter adapter = observe.adapterFor(ComputeSettings.defaults());
-        assertNotNull(adapter, "the pool is observed, which needs the probe");
-        assertFalse(adapter.isManaged());
-        final PoolSnapshot compute = observe.currentStatus().snapshot().pool(PoolId.COMPUTE).orElseThrow();
-        assertEquals(CoverageLevel.L1, compute.coverage(), "no flag means the engine keeps its own threads");
-        observe.shutdown();
+        final ComputeUtmiAdapter adapter = bootstrap.adapterFor(ComputeSettings.defaults(), relief);
+
+        assertNotNull(adapter, "a running layer must serve the engine");
+        assertTrue(adapter.isManaged());
+        assertEquals(3, adapter.reliefReserveCores(), "the configured reserve, not RegionReliefSettings.defaults()");
+        final int minThreads = ComputeSettings.defaults().workers().minThreads();
+        assertEquals(minThreads + 4, adapter.pressureSink().minBudget(),
+            "the floor is min-threads plus the reserved cores plus the headroom unit");
+        assertTrue(adapter.processors() >= minThreads + 4,
+            "no pressure decision may take the reserved cores away: " + adapter.processors());
+        bootstrap.shutdown();
     }
 
     /**
@@ -262,15 +260,23 @@ class ThreadsBootstrapTest {
     }
 
     @Test
-    void aDisabledLayerHasNoComputeAdapter() throws IOException {
-        final ThreadsBootstrap disabled = new ThreadsBootstrap();
-        disabled.startWith(new ThreadsConfig(this.write("""
+    void thePressureMonitorFollowsEverySamplerPass() throws IOException {
+        final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
+        bootstrap.startWith(new ThreadsConfig(this.write("""
             thread-management:
-              enabled: false
+              enabled: true
             """)));
 
-        assertNull(disabled.adapterFor(ComputeSettings.defaults()));
-        disabled.shutdown();
+        // the first pass runs inside startWith, on the calling thread, so the decision is already
+        // published when the hook returns; without a region probe here it is the honest
+        // "could not read the regions" answer, not a missing monitor
+        final TickPressureSnapshot pressure = bootstrap.currentStatus().pressure();
+        assertNotNull(pressure, "the tick pressure monitor exists and evaluated the first pass");
+        assertTrue(pressure.enabled(), "the policy has no off switch");
+        assertEquals(TickPressureController.Reason.SIGNAL_UNAVAILABLE, pressure.reason(),
+            "no region metrics exist in this process, which is not the same as a disabled policy");
+        assertEquals(0, pressure.reserve(), "nothing is yielded without a reason to");
+        bootstrap.shutdown();
     }
 
     @Test
@@ -317,11 +323,14 @@ class ThreadsBootstrapTest {
                 PoolId.BACKGROUND,
                 PoolId.SERVICE
             ), ids, "every observed pool has a spec, so the command can print it");
-            for (final PoolId id : Set.of(
-                PoolId.CHUNK_WORKER, PoolId.CHUNK_IO, PoolId.NETWORK, PoolId.CHAT, PoolId.BACKGROUND
-            )) {
+            for (final PoolId id : Set.of(PoolId.CHUNK_WORKER, PoolId.CHUNK_IO, PoolId.NETWORK)) {
                 final PoolSnapshot pool = snapshot.pool(id).orElseThrow();
-                assertEquals(CoverageLevel.L1, pool.coverage(), id + " is observed only");
+                assertEquals(CoverageLevel.L2, pool.coverage(), id + " is registered for accounting, not observed");
+                assertEquals(1, pool.spec().minThreads(), id + " declares a managed floor");
+            }
+            for (final PoolId id : Set.of(PoolId.CHAT, PoolId.BACKGROUND)) {
+                final PoolSnapshot pool = snapshot.pool(id).orElseThrow();
+                assertEquals(CoverageLevel.L1, pool.coverage(), id + " is owned by Paper and only observed");
                 assertEquals(0, pool.spec().minThreads(), id + " claims no managed floor");
             }
         } finally {
@@ -399,22 +408,21 @@ class ThreadsBootstrapTest {
     }
 
     @Test
-    void aDisabledLayerHasNoKairosSeams() throws IOException {
+    void aStoppedLayerHandsNoKairosSeamsOut() throws IOException {
         final Path file = this.write("""
             thread-management:
               enabled: false
             """);
         final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
         bootstrap.startWith(new ThreadsConfig(file));
+        bootstrap.shutdown();
 
         final KairosServices services = bootstrap.kairosServices();
-        assertNull(services.budget(), "without a runtime the fund falls back to the core count");
+        assertNull(services.budget(), "a stopped layer has no budget port to give");
         assertNull(
             services.supervisors().create("Tuff Kairos Supervisor", () -> { }, (thread, failure) -> { }),
             "without a runtime the scheduler builds its own daemon"
         );
-
-        bootstrap.shutdown();
     }
 
     private Path write(final String contents) throws IOException {

@@ -58,9 +58,6 @@ public final class TickPressureController {
      */
     public Decision evaluate(final TickSignal signal, final int reserveCeiling, final long nowNanos) {
         Objects.requireNonNull(signal, "signal");
-        if (!this.settings.enabled()) {
-            return new Decision(false, this.state, this.reserve, Reason.DISABLED);
-        }
         if (!signal.measured()) {
             this.lastReason = Reason.SIGNAL_UNAVAILABLE;
             return new Decision(false, this.state, this.reserve, Reason.SIGNAL_UNAVAILABLE);
@@ -178,11 +175,6 @@ public final class TickPressureController {
          * No decision has been made yet.
          */
         STARTUP,
-
-        /**
-         * {@code tick-pressure.enabled: false}; nothing is decided.
-         */
-        DISABLED,
 
         /**
          * The sample could not read the regions; the previous reserve is kept.

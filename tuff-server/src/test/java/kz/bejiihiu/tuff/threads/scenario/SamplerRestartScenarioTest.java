@@ -46,7 +46,7 @@ class SamplerRestartScenarioTest {
             PoolId.COMPUTE, () -> ScenarioFixtures.Reading.of(3L, 2L)
         );
         final MetricsConfig config = new MetricsConfig(
-            true, true, true, Duration.ofSeconds(1L), Duration.ofSeconds(30L)
+            true, true, Duration.ofSeconds(1L), Duration.ofSeconds(30L)
         );
         final ResourceSampler sampler = ScenarioFixtures.sampler(
             harness, config, List.of(probe), new ScenarioFixtures.FakeCounters()
@@ -66,7 +66,6 @@ class SamplerRestartScenarioTest {
         assertEquals(warmed.capturedAt().plusSeconds(1L), measured.capturedAt());
 
         sampler.close();
-        assertFalse(sampler.enabled());
         final int callsAtStop = probe.calls();
         harness.clock.advanceSeconds(1);
         final ResourceSnapshot frozen = sampler.sampleNow();
@@ -85,7 +84,7 @@ class SamplerRestartScenarioTest {
         assertEquals(callsAtStop + 1, probe.calls(), "the restarted sampler takes its own first pass");
         assertEquals(frozen.capturedAt().plusSeconds(1L), fresh.capturedAt());
         assertEquals(3L, fresh.pool(PoolId.COMPUTE).orElseThrow().queuedTasks());
-        assertTrue(restarted.enabled());
+        assertNotSame(frozen, fresh, "a fresh sampler measures instead of inheriting the frozen cache");
 
         first.release();
         second.release();

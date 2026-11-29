@@ -186,18 +186,12 @@ final class ThreadsSampler {
         try {
             final UnifiedThreadManager manager = this.runtime.manager();
             final ResourceSnapshot snapshot = manager.snapshot();
-            final int unknown;
-            if (manager.metrics().enabled()) {
-                // forced, not the throttled accessor: the refresher is the only scan owner now, and
-                // the unknown list should move on the same one second clock as the pools
-                final List<ThreadSnapshot> unregistered = manager instanceof ThreadManagerImpl impl
-                    ? impl.scanUnregistered()
-                    : manager.metrics().unregisteredThreads();
-                unknown = countUnknown(unregistered, snapshot);
-            } else {
-                // the structural snapshot is not a measurement; saying zero unknown would be a lie
-                unknown = -1;
-            }
+            // forced, not the throttled accessor: the refresher is the only scan owner now, and the
+            // unknown list moves on the same one second clock as the pools
+            final List<ThreadSnapshot> unregistered = manager instanceof ThreadManagerImpl impl
+                ? impl.scanUnregistered()
+                : manager.metrics().unregisteredThreads();
+            final int unknown = countUnknown(unregistered, snapshot);
             final Sample published = new Sample(snapshot, unknown, System.nanoTime());
             this.sample.set(published);
             final @Nullable TickSampleListener current = this.listener;
@@ -267,7 +261,7 @@ final class ThreadsSampler {
      * One published pass: what was measured, how many threads nobody accounted for and when.
      *
      * @param snapshot       the measured resource snapshot
-     * @param unknownThreads threads no pool accounted for, or -1 when metrics are disabled
+     * @param unknownThreads threads no pool accounted for
      * @param takenAtNanos   monotonic timestamp of the pass
      */
     record Sample(ResourceSnapshot snapshot, int unknownThreads, long takenAtNanos) {

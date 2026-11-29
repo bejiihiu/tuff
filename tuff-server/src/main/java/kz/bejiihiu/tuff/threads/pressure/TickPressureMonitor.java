@@ -99,7 +99,7 @@ public final class TickPressureMonitor implements TickSampleListener {
      * @param nowNanos monotonic timestamp
      */
     void evaluate(final TickSignal signal, final long nowNanos) {
-        if (!this.running || !this.settings.enabled()) {
+        if (!this.running) {
             return;
         }
         final int usable = Math.max(1, this.usableCores.getAsInt());
@@ -219,7 +219,6 @@ public final class TickPressureMonitor implements TickSampleListener {
             case CALM_STEP_DOWN -> "Tuff compute pressure: regions are calm, returning a core";
             case CALM_EXIT -> "Tuff compute pressure: regions are calm, the pool has its whole budget back";
             case CEILING_REACHED -> "Tuff compute pressure: no headroom left to yield";
-            case DISABLED -> "Tuff compute pressure: disabled";
             case SIGNAL_UNAVAILABLE -> "Tuff compute pressure: the regions could not be read";
             case STARTUP -> "Tuff compute pressure: first decision";
         };

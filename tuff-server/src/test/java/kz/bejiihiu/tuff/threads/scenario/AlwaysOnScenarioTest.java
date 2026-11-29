@@ -12,8 +12,6 @@ import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.ResourceSnapshot;
 import kz.bejiihiu.tuff.threads.SheddingReport;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
-import kz.bejiihiu.tuff.threads.bootstrap.ThreadsReport;
-import kz.bejiihiu.tuff.threads.bootstrap.ThreadsStatus;
 import kz.bejiihiu.tuff.threads.internal.impl.metrics.MetricsConfig;
 import kz.bejiihiu.tuff.threads.internal.impl.metrics.ResourceSampler;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureMonitor;
@@ -22,24 +20,26 @@ import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Scenario 5: every off switch does nothing and says so.
+ * Scenario 5: the switches that used to turn a feature off cannot turn it off any more.
  *
- * <p>The three flags are independent and all default to off: tick pressure, load shedding and metrics.
- * "Off" has to mean zero applied changes and zero probe work, and the status lines have to state which
- * switch is off instead of showing a healthy looking zero.
+ * <p>The three retired keys - tick pressure, load shedding and metrics - are still accepted by the
+ * hand-written settings of these scenarios as {@code false}, because that is exactly how a reader
+ * still passing the old value behaves. The invariant is the opposite of the old one: pressure decides,
+ * shedding withholds and the sampler measures even when the removed argument says otherwise.
  */
 @Timeout(120)
-class DisabledFlagsScenarioTest {
+class AlwaysOnScenarioTest {
 
     @Test
-    void aDisabledPressurePolicyNeverReadsTheSignalAndNeverTouchesTheBudget() {
+    void theRemovedPressureSwitchStillYieldsCores() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, false, ScenarioFixtures.pressure(false), true
+            true, 1, true, ScenarioFixtures.pressure(false), true
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.network(1, 1)
@@ -48,33 +48,28 @@ class DisabledFlagsScenarioTest {
         final TickPressureMonitor monitor = new TickPressureMonitor(
             ScenarioFixtures.pressure(false), harness.controller::usableCores
         );
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(harness.runtime, compute, monitor);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            harness.runtime, compute, monitor, ScenarioFixtures.noReserve()
+        );
         harness.refresh();
         monitor.bind(adapter.pressureSink());
         final ScenarioFixtures.RecordingEngine engine = new ScenarioFixtures.RecordingEngine(compute);
         adapter.bind(engine);
 
-        final int budget = adapter.processors();
-        for (int second = 0; second < 20; second++) {
+        for (int second = 0; second <= 1; second++) {
             monitor.onSample(ScenarioFixtures.pass(ScenarioFixtures.lagging()), harness.clock.nanoTime());
             harness.clock.advanceSeconds(1);
         }
 
-        assertNull(monitor.snapshot(), "a disabled policy publishes no decision");
-        assertEquals(List.of(), engine.budgets(), "no reserve change may reach the engine");
-        assertEquals(budget, adapter.processors(), "the budget is unchanged");
-        assertEquals(0, monitor.reserve());
-
-        final List<String> lines = ThreadsReport.overview(
-            ThreadsStatus.running(settings).withSnapshot(ScenarioFixtures.pass(ScenarioFixtures.lagging()), 0, 0L)
-        );
-        assertTrue(lines.stream().anyMatch(line -> line.contains("pressure: disabled")), lines.toString());
-        assertTrue(lines.stream().anyMatch(line -> line.contains(
-            "thread-management.async-compute.tick-pressure.enabled: false")), lines.toString());
+        assertNotNull(monitor.snapshot(), "the monitor always publishes its decision");
+        assertEquals(1, monitor.reserve(), "a lagging region yields a core whatever the removed switch said");
+        assertFalse(engine.budgets().isEmpty(), "the reserve must reach the engine");
+        assertEquals(adapter.processors(), engine.budgets().getLast(),
+            "the applied budget and the printed one are the same number");
     }
 
     @Test
-    void aDisabledSheddingPolicyNeverWithholdsACoreEvenWhenACriticalQueueWaits() {
+    void theRemovedSheddingSwitchStillWithholdsACore() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
             true, 1, false, ScenarioFixtures.pressure(false), true
         );
@@ -103,15 +98,14 @@ class DisabledFlagsScenarioTest {
         }
 
         final SheddingReport report = harness.controller.sheddingReport();
-        assertFalse(report.enabled());
-        assertFalse(report.active());
-        assertEquals(0, report.shedCores());
-        assertEquals(List.of(), report.pools());
-        assertEquals(4, harness.controller.budget(PoolId.COMPUTE).orElseThrow().cores(), "nothing was withheld");
-        assertFalse(harness.controller.degradedReasons(PoolId.COMPUTE).contains(DegradedReason.LOAD_SHEDDING));
-        assertTrue(report.summary().contains("load shedding off"), report.summary());
-        // the critical queue is still a real pressure reason; the off switch only disables the reaction
+        assertTrue(report.active(), "the policy withholds a core under a parked critical request");
+        assertNotEquals(SheddingReport.State.DORMANT, report.state(), "the critical lane can lease here");
+        assertEquals(4 - report.shedCores(), harness.controller.budget(PoolId.COMPUTE).orElseThrow().cores(),
+            "the shed capacity is the declared cap minus what was withheld");
+        assertEquals(List.of(PoolId.COMPUTE), report.pools());
+        assertTrue(harness.controller.degradedReasons(PoolId.COMPUTE).contains(DegradedReason.LOAD_SHEDDING));
         assertTrue(harness.controller.degradedReasons(PoolId.NETWORK).contains(DegradedReason.CRITICAL_POOL_PRESSURE));
+        assertFalse(report.summary().contains("off"), report.summary());
 
         harness.controller.close();
         ScenarioFixtures.awaitFinished(waiter);
@@ -122,9 +116,9 @@ class DisabledFlagsScenarioTest {
     }
 
     @Test
-    void disabledMetricsNeverAskAProbeAndTheSnapshotSaysItIsNotAMeasurement() {
+    void theRemovedMetricsSwitchCannotStopTheSamplerFromMeasuring() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            false, 1, false, ScenarioFixtures.pressure(false), false
+            true, 1, false, ScenarioFixtures.pressure(false), false
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.compute(1, -1, 2), ScenarioFixtures.service()
@@ -134,27 +128,17 @@ class DisabledFlagsScenarioTest {
         );
         final ResourceSampler sampler = ScenarioFixtures.sampler(
             harness,
-            new MetricsConfig(false, false, false, Duration.ofSeconds(1L), Duration.ofSeconds(30L)),
+            new MetricsConfig(true, true, Duration.ofSeconds(1L), Duration.ofSeconds(30L)),
             List.of(probe),
             new ScenarioFixtures.FakeCounters()
         );
 
-        assertFalse(sampler.enabled());
         final ResourceSnapshot snapshot = sampler.sampleNow();
-        assertEquals(0, probe.calls(), "a disabled sampler must not run a probe");
-        assertTrue(snapshot.degradedReasons().contains(DegradedReason.METRICS_UNAVAILABLE));
-        assertTrue(snapshot.pools().stream().allMatch(pool -> pool.queuedTasks() == -1L),
-            "-1 is the honest answer when nothing was read");
-        assertTrue(snapshot.pools().stream().allMatch(pool -> pool.cpuLoad() == -1.0d));
-        assertEquals(List.of(), snapshot.threads());
-
-        final List<String> lines = ThreadsReport.overview(
-            ThreadsStatus.running(settings).withSnapshot(snapshot, -1, 0L)
-        );
-        assertTrue(lines.stream().anyMatch(line -> line.contains("metrics: disabled")), lines.toString());
-        assertTrue(lines.stream().anyMatch(line -> line.contains("degraded: unknown (metrics are disabled)")),
-            lines.toString());
-        assertTrue(lines.stream().anyMatch(line -> line.contains("pressure: disabled")), lines.toString());
-        assertTrue(lines.stream().anyMatch(line -> line.contains("load shedding off")), lines.toString());
+        assertEquals(1, probe.calls(), "the sampler always runs its probes");
+        assertEquals(3L, snapshot.pool(PoolId.COMPUTE).orElseThrow().queuedTasks(),
+            "a measured value, not the structural -1 of a disabled collector");
+        assertEquals(2L, snapshot.pool(PoolId.COMPUTE).orElseThrow().queueCapacity());
+        assertFalse(snapshot.pools().stream().allMatch(pool -> pool.queuedTasks() == -1L),
+            "-1 is only the answer where the layer genuinely has no source");
     }
 }

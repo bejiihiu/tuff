@@ -176,37 +176,40 @@ class ReliefTriggerTest {
     }
 
     @Test
-    void aDisabledTriggerCallsNothingAndCountsNothing() {
-        final Fixture fixture = new Fixture(disabled());
+    void theTriggerAlwaysWatchesTheFeed() {
+        // the policy is built through the retired constructor shape on purpose: the switch is ignored
+        final Fixture fixture = new Fixture(retiredOff());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
+
+        for (int body = 0; body < 3; body++) {
+            fixture.feed.overrun(1L);
+        }
+
+        assertTrue(fixture.trigger.enabled(), "there is no off state to reach");
+        assertEquals(1, recorder.opened.size(), "a run of overruns opens a window whatever was passed");
+        final ReliefTriggerSnapshot snapshot = fixture.trigger.snapshot();
+        assertTrue(snapshot.enabled());
+        assertEquals(1, snapshot.regions());
+        assertEquals(1L, snapshot.windowsEntered());
+        assertEquals(3L, snapshot.overrunBodies());
+    }
+
+    @Test
+    void aClosedTriggerIgnoresTheFeedAndCountsNothing() {
+        final Fixture fixture = new Fixture(enabled());
+        final Recorder recorder = fixture.register(new Recorder("recorder"));
+        fixture.trigger.close();
 
         for (int body = 0; body < 10; body++) {
             fixture.feed.overrun(1L);
         }
 
         assertTrue(recorder.opened.isEmpty());
+        assertFalse(fixture.trigger.enabled(), "only shutdown closes the trigger");
         final ReliefTriggerSnapshot snapshot = fixture.trigger.snapshot();
-        assertFalse(snapshot.enabled());
         assertEquals(0, snapshot.regions());
         assertEquals(0L, snapshot.windowsEntered());
         assertEquals(0L, snapshot.overrunBodies());
-        assertEquals(0L, snapshot.calmBodies());
-    }
-
-    @Test
-    void aTriggerArmedWithoutReliefStaysOff() {
-        final MutableClock clock = new MutableClock(1_000_000_000L);
-        final ReliefTrigger trigger = new ReliefTrigger(enabled(), false, clock);
-        final Recorder recorder = new Recorder("recorder");
-        assertTrue(trigger.register(recorder));
-
-        final Feed feed = new Feed(trigger, clock);
-        feed.overrun(1L);
-        feed.overrun(1L);
-        feed.overrun(1L);
-
-        assertTrue(recorder.opened.isEmpty(), "with relief off, a window would only move work to the end of a tick");
-        assertFalse(trigger.enabled());
     }
 
     @Test
@@ -357,7 +360,6 @@ class ReliefTriggerTest {
 
     private static RegionReliefSettings.Trigger enabled() {
         return new RegionReliefSettings.Trigger(
-            true,
             Duration.ofMillis(40L),
             3,
             6,
@@ -368,17 +370,22 @@ class ReliefTriggerTest {
         );
     }
 
-    private static RegionReliefSettings.Trigger disabled() {
-        final RegionReliefSettings.Trigger defaults = RegionReliefSettings.Trigger.defaults();
+    /**
+     * The same policy through the constructor shape that still carries the retired switch.
+     *
+     * @return the policy, with the removed switch passed as {@code false}
+     */
+    private static RegionReliefSettings.Trigger retiredOff() {
+        final RegionReliefSettings.Trigger base = enabled();
         return new RegionReliefSettings.Trigger(
             false,
-            defaults.overrun(),
-            defaults.enterOverruns(),
-            defaults.exitCalm(),
-            defaults.cooldown(),
-            defaults.maxWindows(),
-            defaults.rateWindow(),
-            defaults.staleAfter()
+            base.overrun(),
+            base.enterOverruns(),
+            base.exitCalm(),
+            base.cooldown(),
+            base.maxWindows(),
+            base.rateWindow(),
+            base.staleAfter()
         );
     }
 
@@ -392,7 +399,7 @@ class ReliefTriggerTest {
         private final Feed feed;
 
         private Fixture(final RegionReliefSettings.Trigger settings) {
-            this.trigger = new ReliefTrigger(settings, true, this.clock);
+            this.trigger = new ReliefTrigger(settings, this.clock);
             this.feed = new Feed(this.trigger, this.clock);
         }
 

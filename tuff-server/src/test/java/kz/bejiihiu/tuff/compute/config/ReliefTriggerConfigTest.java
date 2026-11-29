@@ -30,7 +30,7 @@ class ReliefTriggerConfigTest {
             """);
 
         final RegionReliefSettings.Trigger defaults = RegionReliefSettings.Trigger.defaults();
-        assertFalse(parsed.trigger().enabled(), "the trigger must be off by default");
+        assertTrue(parsed.trigger().enabled(), "the trigger always runs");
         assertEquals(defaults, parsed.trigger());
         assertTrue(parsed.problems().isEmpty(), () -> "defaults must not report problems, got " + parsed.problems());
     }
@@ -124,7 +124,6 @@ class ReliefTriggerConfigTest {
     @Test
     void flatteningCarriesEveryTriggerKey() {
         final RegionReliefSettings.Trigger trigger = new RegionReliefSettings.Trigger(
-            true,
             Duration.ofMillis(45L),
             2,
             4,
@@ -136,7 +135,7 @@ class ReliefTriggerConfigTest {
 
         final Map<String, String> flat = ComputeConfigParser.flattenTrigger(trigger);
 
-        assertEquals("true", flat.get(TRIGGER + ".enabled"));
+        assertFalse(flat.containsKey(TRIGGER + ".enabled"), "the retired switch is not part of the schema");
         assertEquals("45", flat.get(TRIGGER + ".overrun-millis"));
         assertEquals("2", flat.get(TRIGGER + ".enter-overruns"));
         assertEquals("4", flat.get(TRIGGER + ".exit-calm-ticks"));
@@ -144,15 +143,14 @@ class ReliefTriggerConfigTest {
         assertEquals("1", flat.get(TRIGGER + ".max-windows"));
         assertEquals("60", flat.get(TRIGGER + ".rate-window-seconds"));
         assertEquals("3", flat.get(TRIGGER + ".stale-after-seconds"));
-        assertEquals(8, flat.size());
+        assertEquals(7, flat.size());
     }
 
     @Test
     void aTriggerChangeNeedsARestartLikeTheRestOfRelief() {
         final RegionReliefSettings.Trigger defaults = RegionReliefSettings.Trigger.defaults();
         final RegionReliefSettings.Trigger changed = new RegionReliefSettings.Trigger(
-            true,
-            defaults.overrun(),
+            Duration.ofMillis(55L),
             defaults.enterOverruns(),
             defaults.exitCalm(),
             defaults.cooldown(),
@@ -166,13 +164,13 @@ class ReliefTriggerConfigTest {
             ComputeConfigParser.flattenTrigger(changed)
         );
 
-        assertEquals(List.of(TRIGGER + ".enabled"), diff.changedPaths());
-        assertEquals(List.of(TRIGGER + ".enabled"), diff.restartRequiredPaths());
+        assertEquals(List.of(TRIGGER + ".overrun-millis"), diff.changedPaths());
+        assertEquals(List.of(TRIGGER + ".overrun-millis"), diff.restartRequiredPaths());
         assertTrue(diff.livePaths().isEmpty());
     }
 
     @Test
-    void theShippedTemplateCarriesTheTriggerOffWithTheDocumentedNumbers() throws Exception {
+    void theShippedTemplateCarriesTheTriggerDefaultsWithTheDocumentedNumbers() throws Exception {
         final List<ConfigProblem> problems = new ArrayList<>();
         final YamlConfiguration configuration = new YamlConfiguration();
         configuration.loadFromString(ComputeConfigParserTest.template());

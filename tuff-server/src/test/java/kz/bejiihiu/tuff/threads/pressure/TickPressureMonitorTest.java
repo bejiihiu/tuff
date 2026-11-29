@@ -41,18 +41,19 @@ class TickPressureMonitorTest {
     private static final long SECOND = TimeUnit.SECONDS.toNanos(1L);
 
     @Test
-    void aDisabledPolicyCallsNeitherTheCeilingNorTheSink() {
+    void theRemovedSwitchCannotStopTheMonitorFromApplyingAReserve() {
+        // the policy object still accepts the retired value; the monitor has to ignore it
         final RecordingSink sink = new RecordingSink(2);
         final TickPressureMonitor monitor = new TickPressureMonitor(policy(false), () -> 8);
         monitor.bind(sink);
 
-        for (int second = 0; second < 20; second++) {
-            monitor.evaluate(lagging(), second * SECOND);
-        }
+        monitor.evaluate(lagging(), 0L);
 
-        assertEquals(0, sink.maxReserveCalls);
-        assertTrue(sink.reserves.isEmpty());
-        assertNull(monitor.snapshot(), "a disabled policy publishes nothing");
+        assertTrue(sink.maxReserveCalls > 0, "the ceiling is always asked for");
+        assertEquals(List.of(1), sink.reserves, "the reserve reaches the pool whatever the retired switch said");
+        assertNotNull(monitor.snapshot());
+        assertEquals(1, monitor.snapshot().reserve());
+        assertEquals(TickPressureController.Reason.LAG_ENTER, monitor.snapshot().reason());
     }
 
     @Test

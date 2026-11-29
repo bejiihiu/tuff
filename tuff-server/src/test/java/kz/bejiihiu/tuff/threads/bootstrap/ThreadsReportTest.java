@@ -58,7 +58,7 @@ class ThreadsReportTest {
     void aRunningLayerListsEveryPoolWithCoverageAndCounts() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(12)));
 
-        assertTrue(text.contains("running, all pools observed only"), text);
+        assertTrue(text.contains("running, some pools managed"), text);
         assertTrue(text.contains("8 usable after the reserve, 1 reserved"), text);
         assertTrue(text.contains("region-execution"), text);
         assertTrue(text.contains("L1"), text);
@@ -139,11 +139,11 @@ class ThreadsReportTest {
     }
 
     @Test
-    void tickPressureIsDisabledInTheShippedConfiguration() {
+    void tickPressureIsAlwaysArmedInTheShippedConfiguration() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(0)));
 
-        assertTrue(text.contains("pressure: disabled"), text);
-        assertTrue(text.contains("async-compute.tick-pressure.enabled: false"), text);
+        assertTrue(text.contains("pressure: enabled, waiting for a region reading"), text);
+        assertFalse(text.contains("pressure: disabled"), "there is no switch that turns the policy off");
     }
 
     @Test
@@ -226,14 +226,13 @@ class ThreadsReportTest {
     }
 
     @Test
-    void theReserveLineSaysWhenSheddingIsOff() {
+    void theReserveLinePrintsTheReportWithoutAnOffState() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(0)));
 
-        assertTrue(
-            text.contains("reserve: 0 core(s) held for the critical lanes; load shedding off "
-                + "(thread-management.resources.load-shedding: false)"),
-            text
-        );
+        // the hand-built snapshot carries the "nothing held" report; there is no "off" branch left to
+        // reach, because the policy is evaluated on every admission
+        assertTrue(text.contains("reserve: no critical reserve, load shedding dormant"), text);
+        assertFalse(text.contains("load shedding off"), text);
     }
 
     @Test

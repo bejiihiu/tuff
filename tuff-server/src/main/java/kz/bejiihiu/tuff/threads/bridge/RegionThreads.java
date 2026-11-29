@@ -66,10 +66,10 @@ public final class RegionThreads {
     /**
      * Binds the bridge to a running thread layer.
      *
-     * <p>Only two things make the bridge active: {@code thread-management.region-execution.managed}
-     * is on, and the region pool is registered at {@link kz.bejiihiu.tuff.threads.CoverageLevel#L2}
-     * or deeper. Anything else - a disabled layer, a failed start, an observe-only configuration, a
-     * pool registered at L1 - clears the binding and leaves Folia exactly as it was.
+     * <p>Region execution is always accounted, so the only thing that keeps the bridge from wrapping is
+     * a genuine state problem: no registered region pool, or one registered below
+     * {@link kz.bejiihiu.tuff.threads.CoverageLevel#L2}. That is a failed start, not a configuration;
+     * the binding stays empty and Folia is left exactly as it was.
      *
      * <p>Never throws: the caller runs inside server startup and a broken bridge must not decide
      * whether the server boots.
@@ -82,13 +82,10 @@ public final class RegionThreads {
             return;
         }
         try {
-            if (!manager.settings().regionExecution().managed()) {
-                return;
-            }
             final Optional<PoolSpec> spec = manager.pools().spec(PoolId.REGION_EXECUTION);
             if (spec.isEmpty() || !spec.get().coverage().managesThreads()) {
                 warnOnce(
-                    "region-execution.managed is on, but the pool is registered as "
+                    "the region pool is registered as "
                         + spec.map(pool -> pool.coverage().toString()).orElse("absent")
                         + "; Folia's region threads stay unaccounted (register the pool at L2 before the scheduler starts)",
                     null

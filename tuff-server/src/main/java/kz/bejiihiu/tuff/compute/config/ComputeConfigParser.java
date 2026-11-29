@@ -58,7 +58,13 @@ final class ComputeConfigParser {
     private static final String DEFAULT_CONSUMER = "default";
     private static final String ALLOW_DYNAMIC_REGISTRATION = "allow-dynamic-registration";
 
-    private static final Set<String> ROOT_KEYS = Set.of(SECTION, THREAD_MANAGEMENT);
+    /**
+     * Top level sections this parser accepts.
+     *
+     * <p>{@code bstats} is not a compute setting: it is the network consent section the bStats
+     * bootstrap reads, and a file that carries it is not a file with a typo.
+     */
+    private static final Set<String> ROOT_KEYS = Set.of(SECTION, THREAD_MANAGEMENT, "bstats");
     private static final Set<String> SETTINGS_KEYS = Set.of(
         "workers", "queue", "scheduling", "consumers", "metrics", "adaptive", "lanes", "relief",
         "shutdown-grace-seconds"

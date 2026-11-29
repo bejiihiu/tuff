@@ -20,7 +20,8 @@ import java.util.Objects;
  *     exact argument the adapter hands to {@code applyProcessorBudget}.</li>
  * </ul>
  *
- * @param enabled       whether the feature was on when the pass ran
+ * @param enabled       whether the monitor was running when the pass was taken; the policy itself is
+ *                      unconditional, so this only goes {@code false} for a stopped monitor
  * @param state         whether cores are yielded right now
  * @param reserve       cores the compute pool is yielding
  * @param maxReserve    most cores it could yield on this machine

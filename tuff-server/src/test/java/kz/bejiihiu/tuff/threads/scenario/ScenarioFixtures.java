@@ -23,6 +23,7 @@ import kz.bejiihiu.tuff.compute.ComputeTask;
 import kz.bejiihiu.tuff.compute.ComputeTaskHandle;
 import kz.bejiihiu.tuff.compute.ComputeTaskType;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.DegradedReason;
@@ -598,6 +599,18 @@ final class ScenarioFixtures {
 
     static ThreadManagementSettings.AsyncCompute.TickPressure pressure(final boolean enabled) {
         return new ThreadManagementSettings.AsyncCompute.TickPressure(enabled, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
+    }
+
+    /**
+     * Relief settings with no protected reserve.
+     *
+     * <p>Scenarios that are about pressure or shedding arithmetic pin the reserve to zero, so the
+     * numbers they assert do not silently depend on the default one core the adapter protects.
+     *
+     * @return the relief settings
+     */
+    static RegionReliefSettings noReserve() {
+        return new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy());
     }
 
     static PoolSpec compute(final int minThreads, final int maxThreads, final int cores) {

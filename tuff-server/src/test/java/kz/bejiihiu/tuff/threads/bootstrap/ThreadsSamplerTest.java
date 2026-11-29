@@ -185,15 +185,15 @@ class ThreadsSamplerTest {
     }
 
     @Test
-    void aDisabledLayerNeverStartsTheRefresher() throws IOException {
+    void theRemovedSwitchCannotKeepTheRefresherDown() throws IOException {
         final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
         bootstrap.startWith(new ThreadsConfig(this.write("""
             thread-management:
               enabled: false
             """)));
         try {
-            assertNull(samplerThread(), "the kill switch must not create the refresher");
-            assertNull(bootstrap.currentStatus().snapshot(), "and there is no sample to show");
+            assertNotNull(samplerThread(), "the refresher always runs, so the report always has a sample");
+            assertNotNull(bootstrap.currentStatus().snapshot(), "and there is a sample to show");
         } finally {
             bootstrap.shutdown();
         }

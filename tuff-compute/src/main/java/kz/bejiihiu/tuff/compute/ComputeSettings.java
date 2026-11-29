@@ -382,22 +382,6 @@ public record ComputeSettings(
         }
 
         /**
-         * Reports the removed work-stealing switch of an older configuration.
-         *
-         * <p>The behaviour it used to name lives in the dispatch selection: the queue compares the
-         * head of every registered consumer in one pass, so there is no separate stealing pass to
-         * switch.
-         *
-         * @return always {@code true}
-         * @deprecated the queue selects the best admitted entry across every consumer; there is no
-         *     stealing pass.
-         */
-        @Deprecated(forRemoval = true)
-        public boolean workStealing() {
-            return true;
-        }
-
-        /**
          * Reports whether waiting tasks gain effective priority.
          *
          * @return always {@code true}

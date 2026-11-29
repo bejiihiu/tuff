@@ -131,7 +131,7 @@ class ComputeConfigParserTest {
         assertTrue(parsed.problems().isEmpty(), () -> "unexpected problems " + parsed.problems());
         final ComputeSettings settings = parsed.settings();
 
-        assertFalse(settings.enabled());
+        assertTrue(settings.enabled(), "the retired switch cannot report an engine that is off");
         assertEquals(new ComputeSettings.Workers(6, 3, 8, Duration.ofSeconds(45), "Custom Worker"), settings.workers());
         assertEquals(new ComputeSettings.QueueSettings(1024, OverflowPolicy.DROP_OLDEST), settings.queue());
         assertEquals(
@@ -250,7 +250,9 @@ class ComputeConfigParserTest {
             """);
 
         assertEquals(TuffComputeConfig.defaultSettings(), parsed.settings());
-        assertProblem(parsed.problems(), "async-compute.enabled", "true or false");
+        // async-compute.enabled is retired: the value is skipped silently, not even validated
+        assertTrue(parsed.problems().stream().noneMatch(problem -> problem.key().equals("async-compute.enabled")),
+            () -> "a retired key must not be reported: " + parsed.problems());
         assertProblem(parsed.problems(), "async-compute.workers", "rejected");
         assertProblem(parsed.problems(), "async-compute.workers.keep-alive-seconds", "positive");
         assertProblem(parsed.problems(), "async-compute.queue", "rejected");
@@ -341,9 +343,15 @@ class ComputeConfigParserTest {
             """);
 
         assertEquals(ComputeSettings.Lanes.defaults().virtual(), parsed.settings().lanes().virtual());
-        assertProblem(parsed.problems(), "async-compute.lanes.virtual.enabled", "true or false");
-        assertProblem(parsed.problems(), "async-compute.lanes.virtual.low-priority", "true or false");
-        assertProblem(parsed.problems(), "async-compute.lanes.virtual.normal-spill", "true or false");
+        // the three retired lane switches are not validated any more, they are skipped silently
+        for (final String retired : List.of(
+            "async-compute.lanes.virtual.enabled",
+            "async-compute.lanes.virtual.low-priority",
+            "async-compute.lanes.virtual.normal-spill"
+        )) {
+            assertTrue(parsed.problems().stream().noneMatch(problem -> problem.key().equals(retired)),
+                () -> retired + " must not be reported: " + parsed.problems());
+        }
         assertProblem(parsed.problems(), "async-compute.lanes.virtual.max-concurrent", "at least 1");
         assertProblem(parsed.problems(), "async-compute.lanes.virtual.spill-wait-millis", "must not be negative");
         assertProblem(parsed.problems(), "async-compute.lanes.virtual.spill-queue-depth", "must not be negative");
@@ -442,7 +450,8 @@ class ComputeConfigParserTest {
         final ConsumerPolicy inherited = parsed.settings().consumers().defaultPolicy();
         final ConsumerPolicy override = parsed.settings().consumers().overrides().get("chunk-generation");
 
-        assertFalse(override.enabled());
+        // consumer `enabled` is retired: a policy cannot be switched off, only left to inherit
+        assertTrue(override.enabled());
         assertEquals(ConsumerPolicy.ConcurrencyLimit.absolute(2), override.concurrencyLimit());
         assertEquals(2.0d, override.fairShareWeight(), 0.0d);
         assertEquals(16, override.maxQueuedTasks());
@@ -554,15 +563,15 @@ class ComputeConfigParserTest {
     }
 
     @Test
-    void theReliefSectionParsesItsOwnKeysAndKeepsTheDefaultsOff() {
+    void theReliefSectionParsesItsOwnKeysAndKeepsTheDefaults() {
         final ParsedRelief missing = parseRelief("""
             async-compute:
               enabled: true
             """);
         assertTrue(missing.problems().isEmpty(), () -> "unexpected problems " + missing.problems());
         assertEquals(RegionReliefSettings.defaults(), missing.settings());
-        assertEquals(0, missing.settings().effectiveReservedCores(),
-            "the trigger is off by default, so no core is held back from tick pressure");
+        assertEquals(1, missing.settings().effectiveReservedCores(),
+            "the default reserve is a number that always acts on the pool floor");
 
         final ParsedRelief parsed = parseRelief("""
             async-compute:
@@ -592,11 +601,12 @@ class ComputeConfigParserTest {
     }
 
     @Test
-    void aDisabledReliefPathHoldsNoCoreBackFromPressure() {
+    void theRemovedReliefSwitchCannotTakeTheReserveAway() {
         final RegionReliefSettings settings = new RegionReliefSettings(
             false, 8, 3, RegionReliefSettings.defaultConsumerPolicy()
         );
-        assertEquals(0, settings.effectiveReservedCores(), "a path that is off must not take a core from the pool");
+        assertEquals(3, settings.effectiveReservedCores(),
+            "the reserve is a number, so the retired switch cannot drop it to zero");
     }
 
     @Test
@@ -616,7 +626,9 @@ class ComputeConfigParserTest {
         assertEquals(RegionReliefSettings.defaults().enabled(), settings.enabled());
         assertEquals(RegionReliefSettings.defaults().maxInFlightPerRegion(), settings.maxInFlightPerRegion());
         assertEquals(RegionReliefSettings.defaults().reservedCores(), settings.reservedCores());
-        assertProblem(parsed.problems(), "async-compute.relief.enabled", "true or false");
+        // relief.enabled is retired: the value is not even validated any more, it is skipped silently
+        assertTrue(parsed.problems().stream().noneMatch(problem -> problem.key().equals("async-compute.relief.enabled")),
+            () -> "a retired key must not be reported: " + parsed.problems());
         assertProblem(parsed.problems(), "async-compute.relief.max-in-flight-per-region", "at least 1");
         assertProblem(parsed.problems(), "async-compute.relief.reserved-cores", "must not be negative");
         assertProblem(parsed.problems(), "async-compute.relief.consumer.max-concurrent", "must be -1");
@@ -626,11 +638,12 @@ class ComputeConfigParserTest {
     @Test
     void everyReliefKeyAppearsInTheFlattenedViewAndIsRestartOnly() {
         final RegionReliefSettings settings = new RegionReliefSettings(
-            true, 5, 1, RegionReliefSettings.defaultConsumerPolicy()
+            5, 1, RegionReliefSettings.defaultConsumerPolicy()
         );
         final Map<String, String> flat = ComputeConfigParser.flattenRelief(settings);
 
-        assertEquals("true", flat.get("async-compute.relief.enabled"));
+        assertFalse(flat.containsKey("async-compute.relief.enabled"),
+            "the retired switch is not part of the schema any more");
         assertEquals("5", flat.get("async-compute.relief.max-in-flight-per-region"));
         assertEquals("1", flat.get("async-compute.relief.reserved-cores"));
         assertTrue(flat.containsKey("async-compute.relief.consumer.max-concurrent"), flat.toString());

@@ -125,13 +125,16 @@ class ComputeReportTest {
     }
 
     @Test
-    void theConsumerBreakdownShowsTheReliefPathEvenWhenItIsOff() throws Exception {
+    void theConsumerBreakdownShowsTheReliefPathOnAHealthyEngine() throws Exception {
         final AsyncComputeScheduler scheduler = startScheduler();
         try {
             final String report = String.join("\n", ComputeReport.consumers(ComputeStatus.running(scheduler)));
 
             assertTrue(report.contains("region-relief"), report);
-            assertTrue(report.contains("region relief: off, every request runs inline"), report);
+            // there is no off state to print: the path exists for the life of the engine and its
+            // failure mode is a request that runs inline, not a mode
+            assertTrue(report.contains("region relief: enabled"), report);
+            assertFalse(report.contains("region relief: off"), report);
             assertTrue(report.contains("0 requests, 0 accepted, 0 completed, 0 stale, 0 inline fallbacks"), report);
         } finally {
             stopScheduler(scheduler);
@@ -367,22 +370,20 @@ class ComputeReportTest {
     }
 
     @Test
-    void laneSettingsShowThresholdsAndTheDisabledDepthTrigger() {
+    void laneSettingsShowThresholdsAndTheRemovedSwitchesCannotTurnTheLaneOff() {
         assertEquals(
             "  lane settings: virtual lane enabled, LOW on the virtual lane, NORMAL spills when saturated, "
                 + "max-concurrent 64, spill after 50 ms or 64 queued NORMAL tasks",
             ComputeReport.describeLaneSettings(ComputeSettings.Lanes.Virtual.defaults())
         );
+        // the retired arguments claim a lane without LOW routing, without spill and with a zero depth
+        // trigger; the report must still describe the one lane that exists
         assertEquals(
-            "  lane settings: virtual lane enabled, LOW on the platform workers, NORMAL never spills, "
-                + "max-concurrent 8, spill after 0 ms (queue depth trigger off)",
+            "  lane settings: virtual lane enabled, LOW on the virtual lane, NORMAL spills when saturated, "
+                + "max-concurrent 8, spill after 50 ms or 64 queued NORMAL tasks",
             ComputeReport.describeLaneSettings(
-                new ComputeSettings.Lanes.Virtual(true, false, false, 8, Duration.ZERO, 0)
+                new ComputeSettings.Lanes.Virtual(false, false, false, 8, Duration.ofMillis(50L), 64)
             )
-        );
-        assertEquals(
-            "  lane settings: virtual lane disabled, LOW tasks run on the platform workers",
-            ComputeReport.describeLaneSettings(ComputeSettings.Lanes.Virtual.withoutVirtual())
         );
     }
 

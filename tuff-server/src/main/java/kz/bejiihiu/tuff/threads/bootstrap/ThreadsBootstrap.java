@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.bootstrap.ComputeUtmiAdapter;
 import kz.bejiihiu.tuff.compute.config.ConfigProblem;
 import kz.bejiihiu.tuff.threads.PoolId;
@@ -55,8 +56,9 @@ import org.jspecify.annotations.Nullable;
  *     window.</li>
  * </ol>
  *
- * <p>With {@code thread-management.enabled: false} no runtime is created at all: no pool is registered,
- * no probe runs and no thread exists. That is the honest kill switch, not a paused manager.
+ * <p>The layer always runs: there is no configuration that keeps the runtime from being created, and
+ * no pool is left observed because a switch said so. The only way to get no runtime is a start that
+ * failed, which the server survives.
  *
  * <p>Every hook is wrapped so a bad configuration or a failed runtime is logged instead of thrown. The
  * server must start and stop normally whatever this subsystem does.
@@ -183,16 +185,10 @@ public final class ThreadsBootstrap {
                     }
                 }
                 final ThreadManagementSettings settings = result.settings();
-                if (!settings.enabled()) {
-                    this.status = ThreadsStatus.disabled(settings);
-                    LOGGER.info("Tuff thread management is disabled in {} (thread-management.enabled: false); "
-                        + "no pool is registered and no thread is created", config.file());
-                    return;
-                }
                 created = new DefaultThreadManagerFactory().create(settings);
                 created.start();
                 // before Folia builds its region scheduler, so the factory sees the L2 spec and the
-                // bridge can hand the tick bodies to the provider; a no-op when managed is off
+                // bridge can hand the tick bodies to the provider
                 RegionThreads.install(created.manager());
                 // the probe is attached after start, because start is what registers the pools; attaching
                 // earlier would be rejected by the probe registry with "pool is not registered"
@@ -296,18 +292,26 @@ public final class ThreadsBootstrap {
      *
      * <p>The compute bootstrap asks this before it creates the engine: the adapter registers the
      * compute pools at their configured coverage and is what the engine then uses as its thread and
-     * budget port. A thread layer that is disabled, failed or already stopped answers {@code null},
-     * which is the signal for "keep the engine's own threads and budget".
+     * budget port. A thread layer that failed to start or already stopped answers {@code null}, which
+     * is the signal for "keep the engine's own threads and budget".
+     *
+     * <p>The relief settings are passed in because the adapter owns the reserve tick pressure may not
+     * take away: building it with the defaults would hold back a different number of cores than the
+     * file asks for, and the documented floor {@code min-threads + reserved-cores} would be wrong.
      *
      * <p>Building the adapter is wrapped, because a broken registration must not take the engine down:
      * the answer is then {@code null} and the engine runs exactly as it did before.
      *
      * @param settings compute configuration the engine is about to run with
+     * @param relief   region relief configuration that owns the protected reserve
      * @return the adapter, or {@code null} when the thread layer cannot serve the engine
-     * @throws NullPointerException if {@code settings} is {@code null}
+     * @throws NullPointerException if an argument is {@code null}
      */
-    public static @Nullable ComputeUtmiAdapter computeAdapter(final ComputeSettings settings) {
-        return SERVER.adapterFor(settings);
+    public static @Nullable ComputeUtmiAdapter computeAdapter(
+        final ComputeSettings settings,
+        final RegionReliefSettings relief
+    ) {
+        return SERVER.adapterFor(settings, relief);
     }
 
     /**
@@ -384,11 +388,16 @@ public final class ThreadsBootstrap {
      * Builds (or returns) the compute adapter of the running runtime.
      *
      * @param settings compute configuration the engine is about to run with
+     * @param relief   region relief configuration that owns the protected reserve
      * @return the adapter, or {@code null} when there is no running runtime or it refused the pools
-     * @throws NullPointerException if {@code settings} is {@code null}
+     * @throws NullPointerException if an argument is {@code null}
      */
-    @Nullable ComputeUtmiAdapter adapterFor(final ComputeSettings settings) {
+    @Nullable ComputeUtmiAdapter adapterFor(
+        final ComputeSettings settings,
+        final RegionReliefSettings relief
+    ) {
         Objects.requireNonNull(settings, "settings");
+        Objects.requireNonNull(relief, "relief");
         synchronized (this.lock) {
             final @Nullable ComputeUtmiAdapter existing = this.computeAdapter;
             if (existing != null) {
@@ -399,11 +408,11 @@ public final class ThreadsBootstrap {
                 return null;
             }
             try {
-                final ComputeUtmiAdapter created = ComputeUtmiAdapter.attach(current, settings, this.pressure);
+                final ComputeUtmiAdapter created = ComputeUtmiAdapter.attach(current, settings, this.pressure, relief);
                 this.computeAdapter = created;
-                final TickPressureMonitor monitor = this.pressure;
+                final @Nullable TickPressureMonitor monitor = this.pressure;
                 if (monitor != null && created.isManaged()) {
-                    // only a managed pool can apply a reserve; an observed one keeps logging and reporting
+                    // only a managed pool can apply a reserve; an unmanaged adapter has nothing to size
                     monitor.bind(created.pressureSink());
                 }
                 return created;
@@ -440,25 +449,22 @@ public final class ThreadsBootstrap {
     }
 
     /**
-     * Builds the tick pressure monitor when the policy is on.
+     * Builds the tick pressure monitor.
      *
      * <p>One line at startup states the whole policy, so an operator does not have to reverse the
-     * thresholds from the file to understand what the pool will do. The monitor is {@code null} when
-     * the feature is off, which is also what makes {@code /tuff threads} print "disabled".
+     * thresholds from the file to understand what the pool will do. The monitor runs for the life of
+     * the runtime: there is no switch that keeps it from evaluating the sampler's passes.
      *
      * @param settings effective thread settings
      * @param runtime  running thread manager
-     * @return the monitor, or {@code null} when the policy is off
+     * @return the monitor, never {@code null}
      */
-    private static @Nullable TickPressureMonitor pressureMonitor(
+    private static TickPressureMonitor pressureMonitor(
         final ThreadManagementSettings settings,
         final ThreadManagerRuntime runtime
     ) {
         final ThreadManagementSettings.AsyncCompute.TickPressure policy = settings.tickPressure();
-        if (!policy.enabled()) {
-            return null;
-        }
-        LOGGER.info("Tuff compute pressure enabled: a region below {} TPS (or {}% of regions lagging) yields up to "
+        LOGGER.info("Tuff compute pressure: a region below {} TPS (or {}% of regions lagging) yields up to "
                 + "{} core(s) in steps of {}, released after {} calm sample(s) at {} TPS, cooldown {} s",
             policy.enterMinTps(), Math.round(policy.enterLagFraction() * 100.0d), policy.maxReserveCores(),
             policy.stepCores(), policy.exitWindows(), policy.exitMinTps(), policy.cooldownSeconds());
@@ -541,22 +547,14 @@ public final class ThreadsBootstrap {
 
     private static void logStarted(final UnifiedThreadManager manager) {
         final ThreadManagementSettings settings = manager.settings();
-        LOGGER.info("Tuff thread management enabled: {} pool(s) registered, {}",
-            manager.pools().ids().size(),
-            settings.anyManagementEnabled() ? "some pools are managed" : "all pools are observed only");
-        if (settings.regionExecution().managed()) {
-            LOGGER.info("Tuff thread management: region execution is at L2; Folia still creates and schedules its "
-                + "tick threads, the manager only accounts their bodies");
-        } else if (settings.anyManagementEnabled()) {
-            LOGGER.info("Tuff thread management: managed capacity is configured; the manager only creates threads for "
-                + "pools whose owner hands them over, so nothing changes for Folia's region scheduler");
-        } else {
-            LOGGER.info("Tuff thread management: region execution is observed at L1 (scheduler {}, threads {}); "
+        LOGGER.info("Tuff thread management running: {} pool(s) registered",
+            manager.pools().ids().size());
+        LOGGER.info("Tuff thread management: region execution is at L2 (scheduler {}, threads {}); Folia still "
+                + "creates and schedules its tick threads, the manager accounts their bodies. "
                 + "thread-management.* changes take effect after a restart",
-                settings.regionExecution().scheduler(),
-                settings.regionExecution().threads() > 0
-                    ? Integer.toString(settings.regionExecution().threads())
-                    : "auto");
-        }
+            settings.regionExecution().scheduler(),
+            settings.regionExecution().threads() > 0
+                ? Integer.toString(settings.regionExecution().threads())
+                : "auto");
     }
 }

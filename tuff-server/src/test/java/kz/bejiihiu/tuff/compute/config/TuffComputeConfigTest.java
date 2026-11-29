@@ -413,8 +413,10 @@ class TuffComputeConfigTest {
         final String pristine = template.saveToString();
         final List<String> keys = threadLeaves(template);
         assertFalse(keys.isEmpty(), "the template documents the thread-management section");
-        assertTrue(keys.contains("thread-management.execution-pools.compute.managed"),
-            () -> "the compute adapter key is missing from the template: " + keys);
+        assertTrue(keys.contains("thread-management.region-execution.threads"),
+            () -> "the region thread limit is missing from the template: " + keys);
+        assertFalse(keys.contains("thread-management.execution-pools.compute.managed"),
+            "the retired compute switch is gone from the template and from the schema");
 
         for (final String key : keys) {
             final YamlConfiguration changed = YamlConfiguration.loadConfiguration(this.file().toFile());

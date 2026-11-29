@@ -2,6 +2,7 @@ package kz.bejiihiu.tuff.compute.bootstrap;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputePriority;
@@ -9,12 +10,15 @@ import kz.bejiihiu.tuff.compute.ComputeRejectedException;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ComputeTaskType;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
+import kz.bejiihiu.tuff.compute.RegionRelief;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -78,6 +82,26 @@ class LimitedConsumerSchedulerTest {
             assertEquals(0, limited.dynamicConsumerCount());
         } finally {
             stop(limited);
+        }
+    }
+
+    @Test
+    void theWrapperTheServerInstallsHandsTheReliefServiceThrough() throws Exception {
+        final AsyncComputeScheduler started = start(settings(Map.of()));
+        final LimitedConsumerScheduler installed = wrap(started);
+        try {
+            // the engine is always on, so its relief service exists for its whole life
+            final Optional<RegionRelief> direct = started.regionRelief();
+            assertTrue(direct.isPresent(), "a running engine always has a region relief service");
+            assertTrue(started.consumer(RegionReliefSettings.CONSUMER_ID).isPresent(),
+                "the relief consumer is registered with the engine, not by a subsystem");
+
+            // the wrapper is what TuffCompute publishes and what ComputeBootstrap reads
+            assertEquals(direct, installed.regionRelief(),
+                "the wrapper must delegate regionRelief() instead of answering its default empty");
+            assertSame(direct.orElseThrow(), installed.regionRelief().orElseThrow());
+        } finally {
+            stop(installed);
         }
     }
 

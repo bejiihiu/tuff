@@ -60,31 +60,14 @@ class RegionThreadsTest {
     }
 
     @Test
-    void anObserveOnlyLayerLeavesRegionBodiesAlone() {
+    void theRegionPoolIsAlwaysWrappedAndAccounted() throws InterruptedException {
         final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory()
             .create(ThreadManagementSettings.defaults());
         try {
             runtime.start();
             final UnifiedThreadManager manager = runtime.manager();
-            assertEquals(CoverageLevel.L1, region(manager).coverage(), "the default configuration observes only");
-            RegionThreads.install(manager);
-
-            final Runnable body = () -> { };
-            assertSame(body, RegionThreads.wrapBody(body), "an L1 pool must not be wrapped");
-            assertFalse(RegionThreads.installed());
-        } finally {
-            runtime.shutdown(Duration.ZERO);
-        }
-    }
-
-    @Test
-    void aManagedRegionPoolWrapsAndAccountsTheBody() throws InterruptedException {
-        final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory().create(managedRegion());
-        try {
-            runtime.start();
-            final UnifiedThreadManager manager = runtime.manager();
             final PoolSpec spec = region(manager);
-            assertEquals(CoverageLevel.L2, spec.coverage());
+            assertEquals(CoverageLevel.L2, spec.coverage(), "the default configuration accounts region bodies");
             assertEquals(1, spec.minThreads(), "L2 needs a positive floor");
 
             RegionThreads.install(manager);
@@ -117,7 +100,7 @@ class RegionThreadsTest {
 
     @Test
     void theWrapperDoesNotSwallowFailuresFromTheBody() {
-        final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory().create(managedRegion());
+        final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory().create(ThreadManagementSettings.defaults());
         try {
             runtime.start();
             RegionThreads.install(runtime.manager());
@@ -138,7 +121,7 @@ class RegionThreadsTest {
 
     @Test
     void aProviderThatRefusesFallsBackToTheOriginalBody() {
-        final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory().create(managedRegion());
+        final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory().create(ThreadManagementSettings.defaults());
         runtime.start();
         RegionThreads.install(runtime.manager());
         runtime.shutdown(Duration.ZERO);
@@ -167,22 +150,6 @@ class RegionThreadsTest {
     private static PoolSpec region(final UnifiedThreadManager manager) {
         return manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow(
             () -> new IllegalStateException("the region pool must be registered")
-        );
-    }
-
-    private static ThreadManagementSettings managedRegion() {
-        final ThreadManagementSettings base = ThreadManagementSettings.defaults();
-        final ThreadManagementSettings.RegionExecution region = new ThreadManagementSettings.RegionExecution(
-            true, true, ThreadManagementSettings.RegionScheduler.EDF, -1, 4, false
-        );
-        return new ThreadManagementSettings(
-            base.enabled(),
-            base.resources(),
-            base.lifecycle(),
-            region,
-            base.asyncCompute(),
-            base.executionPools(),
-            base.metrics()
         );
     }
 
