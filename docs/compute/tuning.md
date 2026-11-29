@@ -17,8 +17,9 @@ against the provisional startup budget (the same ledger with no deductions yet) 
 live region, chunk and IO deduction is only applied to automatic sizing.
 
 - Leave `threads: -1` unless you have measured a problem. The budget is already net of the live region
-  tick threads, chunk workers, chunk IO threads and the reserve; the network pool is not deducted, because
-  an idle event loop holds no core.
+  tick threads, chunk workers, chunk IO threads and the configured reserve. The network pool is not
+  subtracted as a thread deduction, because an idle event loop holds no core, but its declared guarantee
+  of one core sits inside the critical reserve that the shared remainder can never take.
 - `max-threads` is the hard ceiling for growth and for adaptive concurrency. With `threads: -1` the count
   starts at `budget - 1`, so a ceiling above the budget never binds; leaving it at `-1` makes the budget
   the ceiling. Set it below the budget when tick time must be protected from compute bursts.
@@ -61,11 +62,62 @@ deployment stops at the downstream system. For CPU work virtual threads add no p
 about **2.0x slower** than the platform pool at equal concurrency (57 k against 113 k ops/s).
 See [Benchmarks § Execution lanes](benchmarks.md#execution-lanes).
 
+## Relief and tick pressure
+
+Two mechanisms sit between the compute pool and the region threads. Neither is a mode and neither has a
+key that turns it off; they are on for the life of the server, and the keys only shape how they react.
+
+**Tick pressure** is the controller that gives cores back while regions lag. It runs once per sampler
+pass and moves the pool's processor budget; the pool is resized through the same single writer the startup
+budget uses, so the workers, the gate and the consumer capacity follow together.
+
+- Entering needs a lagging share of regions at or above `async-compute.tick-pressure.enter-lag-fraction`
+  (below 18 TPS), or the slowest region below `enter-min-tps`. Leaving needs no lagging region and the
+  slowest one at or above `exit-min-tps`; the band between the two moves nothing.
+- A change is a ramp: at most `step-cores` per decision, no more often than `cooldown-seconds`, and at
+  most `max-reserve-cores` in total. Cores come back only after `exit-windows` consecutive calm samples.
+- The pool never drops below `min-threads` plus the relief reserve. With automatic sizing the budget floor
+  is `min-threads + reserved-cores + 1` processors, because a budget of `N` resolves to `N-1` workers; the
+  extra unit is what makes the reserve show up as a worker. A pool already at that floor cannot yield, and
+  the controller reports the reason instead of pretending.
+- A fixed `workers.threads` ignores the processor budget entirely, so tick pressure cannot shrink it. The
+  reserve is then an informational number, not capacity the pool keeps.
+- The reserve is applied only while the thread layer manages the pool. A pool the layer only observes logs
+  that the reserve is not applied; if the layer did not start at all, the engine keeps its own threads and
+  budget and nothing resizes it.
+
+**Region relief** is the offload path for a region that is behind. It is not a switch and has no off
+state: the path is part of the engine, and any subsystem (or a plugin through the relief API) may submit
+one pure computation to the `region-relief` consumer, whose result is applied back on the owning region
+thread.
+
+- The default policy is a quarter of the execution capacity, at most 64 queued requests, `REJECT`
+  overflow and a two second queue wait: relief work is only useful while it is fresh.
+- The inline path is a **failure** path, not a configured mode. A request runs on the region thread
+  instead when the engine is not running, the region is already at `max-in-flight-per-region`, or the
+  submission is refused because the pool is saturated or the queue is full; an accepted request that
+  expires in the queue is rerun inline as well and counted in both `expired` and `inline fallbacks`.
+  A stale result and a dead region are discarded, not rerun inline, and a submission from a thread that
+  does not own the region is rejected with an exception.
+- `async-compute.relief.reserved-cores` (default `1`) is what tick pressure may not take, so the relief
+  consumer has somewhere to run even while regions lag. With automatic sizing, raising it raises the
+  pool's budget floor by the same amount.
+- The automatic trigger opens a window after consecutive overruns, but **no work unit ships with the
+  server**: with nothing registered a window only moves counters. On a stock server the relief counters
+  stay at zero until a subsystem or a plugin submits; once they move, a high `inlineFallbacks` share means
+  the consumer policy or the queue wait is too tight, not that relief is off.
+
+Sizing consequence: on a two- or four-core box the budget often sits at the floor, so tick pressure has
+nothing to yield and relief has only the floor to run on. Protect the tick thread with `min-threads` and
+the lane, not with a reserve the machine does not have.
+
 ## Presets
 
 Only the keys a preset changes are shown; where a shipped default is repeated it is there for
-readability and can be omitted. Consumer ids such as `my-plugin` are placeholders: the engine ships no
-built-in consumers, so replace them with the ids your plugins actually use. A `max-threads` ceiling above the budget never binds while `threads: -1`; keep it at the budget as a
+readability and can be omitted. Consumer ids such as `my-plugin` are placeholders: replace them with the
+ids your plugins use. The server registers three built-in consumers on its own - `container-sync`,
+`pathfinding` and `loot-unpack` - so a `consumers.<id>` section for one of those tunes it rather than
+creating it. A `max-threads` ceiling above the budget never binds while `threads: -1`; keep it at the budget as a
 guard. Only a fixed `threads` can go above the live budget, and it does so by skipping the live budget
 entirely. Any `lanes.*` change needs a restart; consumer policies are the only keys a reload applies to
 an already registered consumer, together with `queue.overflow-policy` where it feeds them.

@@ -86,8 +86,9 @@ lives a tick or two longer than a goal that would have been told "no path".
 ## Configuration
 
 None. The consumer id is `pathfinding`, the priority is `NORMAL`, the task type is `PATHFINDING`, at most
-thirty percent of the pool runs path searches concurrently and the queue is bounded at 256 requests with
-`REJECT` overflow and a one second queue wait - a refused request is an inline search, never a lost move.
+thirty percent of the execution capacity runs path searches concurrently and the queue is bounded at 256
+requests with `REJECT` overflow and no queue-wait expiry - a refused request is an inline search, never a
+lost move.
 
 `NORMAL` is deliberate. The `LOW` priority does not reach the platform lane at all: it is always taken by the
 virtual lane, which is meant for blocking work and is the wrong place for a search that burns CPU for a few

@@ -286,6 +286,10 @@ The relief counters are part of `SchedulerMetrics#regionRelief()` and printed by
     top offenders: region 5 (11 overrun, 2 windows, open), region 7 (4 overrun, 1 window)
 ```
 
+The word `enabled` on the first line is the report's label for "the path exists on this engine", not a
+state an operator can change: there is no key that turns relief off, and the line reads the same on an
+idle server and on a busy one. What varies is the counters below it.
+
 | Metric | Meaning |
 | --- | --- |
 | `requests` | Submissions that reached the relief service |

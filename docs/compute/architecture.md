@@ -84,11 +84,13 @@ shared between them.
 
 ### Pool-wide concurrency gate
 
-The gate permits up to `concurrencyLimit` platform workers to be inside a task at once. The limit starts at
-the initial worker count and is the number the adaptive controller moves. Lowering it does not revoke a
-permit that is already held: running tasks finish, new claims wait. `idleWorkers()` counts live platform
-workers minus permit holders, so a worker blocked by the gate reports as idle. Virtual lane tasks do not
-hold a gate permit and are not counted in `totalWorkers()` or `activeWorkers()`.
+The gate permits up to `concurrencyLimit` platform workers to be inside a task at once. The adaptive
+controller moves the pool size and this number together: every resize goes through one method that calls
+`resize(target)` and then `setConcurrencyLimit(applied)`, so the two normally hold the same value and only
+diverge while surplus workers retire after a shrink. Lowering the limit does not revoke a permit that is
+already held: running tasks finish, new claims wait. `idleWorkers()` counts live platform workers minus the
+workers inside a task body, so a worker parked at the gate or polling the queue reports as idle. Virtual lane
+tasks do not hold a gate permit and are not counted in `totalWorkers()` or `activeWorkers()`.
 
 ### Consumer quotas and execution capacity
 

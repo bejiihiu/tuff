@@ -48,9 +48,9 @@ The engine, its public API, the configuration loader and the JFR instrumentation
 engine is not a switch: the server creates, starts and installs it before plugins are enabled, and plugins
 only read it.
 
-| Not included | What it means for you |
+| Topic | What it means for you |
 | --- | --- |
-| Built-in consumers | `container-sync` is registered by the server itself on the first tick of the first open menu and takes at most half the pool (see [Container slot sync](container-sync.md)); `pathfinding` is registered on the first path a mob asks for and takes at most thirty percent (see [Pathfinding](pathfinding.md)); `loot-unpack` rolls on the first open of a loot container. The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
+| Built-in consumers | `container-sync` is registered by the server itself on the first tick of the first open menu and takes at most half the execution capacity (see [Container slot sync](container-sync.md)); `pathfinding` is registered on the first path a mob asks for and takes at most thirty percent (see [Pathfinding](pathfinding.md)); `loot-unpack` rolls on the first open of a loot container. The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
 | Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
 
 `/tuff` reports the engine state and controls its JFR recording.

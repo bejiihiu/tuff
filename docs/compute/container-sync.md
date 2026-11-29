@@ -54,8 +54,8 @@ reports.
 ## Configuration
 
 None. The consumer id is `container-sync`, the priority is `NORMAL`, the task type is `CUSTOM`, at most half
-of the pool runs container tasks concurrently, and the queue is bounded at 1024 captures with `REJECT`
-overflow - a refused capture is an inline tick, never a lost update.
+of the execution capacity runs container tasks concurrently, and the queue is bounded at 1024 captures with
+`REJECT` overflow - a refused capture is an inline tick, never a lost update.
 
 `config/tuff.yml` can carry a `consumers.container-sync` section like any other consumer: it is a limit,
 not a switch.

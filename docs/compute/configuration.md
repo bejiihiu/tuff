@@ -206,12 +206,18 @@ the engine's startup snapshot, so it needs a restart.
 
 ### Shipped consumer sections
 
-The template ships three **example policies**: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
-`ai-computation` (`0.20`). They are not integrations. Nothing in the server submits under those ids; the
-sections only predefine limits for a plugin that chooses the same id. The engine
-registers every configured override at start, so such a consumer inherits the section automatically, and a
-section nobody uses costs nothing but can be deleted. Treat the three ids as placeholders
-to copy, rename or remove.
+The template carries three policies: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
+`ai-computation` (`0.20`). Only `pathfinding` is a built-in consumer: it is registered on the first path a
+mob asks for, and this section is its policy - the shipped values leave its queue unbounded
+(`max-queued-tasks: -1`) with no expiry, while the engine's own default policy, used when the section is
+absent, bounds it at 256 queued requests. See [Pathfinding](pathfinding.md).
+
+`chunk-generation` and `ai-computation` are **placeholders**, not integrations: nothing in the server
+submits under those ids (the chunk system keeps its own ordered-stream executors, see
+[Chunk system](chunk-system.md)), so the sections only predefine limits for a plugin that chooses the same
+id. The engine registers every configured override at start, so such a consumer inherits the section
+automatically, and a section nobody uses costs nothing but can be deleted. Treat those two ids as
+placeholders to copy, rename or remove.
 
 One consumer is registered by the engine itself: **`region-relief`**, the path an overloaded region uses to
 shed pure computation. It is always at `NORMAL` priority, only for `GENERAL` and `CUSTOM` tasks, and its

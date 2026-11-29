@@ -109,9 +109,9 @@ immutable snapshot. If the engine is not running, neither is available.
 | `queuedTasks` / `queueCapacity` | Current depth / bound | Depth pinned at capacity is the clearest overload signal |
 | `totalWorkers` | Live workers | Should follow load when sizing is automatic |
 | `activeWorkers` | Workers inside a task | Compare with `concurrencyLimit`, not with `totalWorkers` |
-| `idleWorkers` | Live workers without a permit | Zero while the queue is non-empty means the pool is saturated |
+| `idleWorkers` | Live workers minus workers inside a task body | Zero while the queue is non-empty means the pool is saturated. A worker parked at the gate or polling the queue counts as idle |
 | `peakWorkers` | Highest live count since start | Shows whether the ceiling was ever reached |
-| `concurrencyLimit` | Pool-wide permit count | Below `totalWorkers` means adaptive is throttling |
+| `concurrencyLimit` | Pool-wide permit count | Moves with the pool: the adaptive controller resizes the pool and the gate with the same number, so it sits at `totalWorkers` and is lower only while surplus workers retire after a shrink |
 | `throughputPerSecond` | Finished tasks per second over `throughput-window-seconds` | Flat throughput while the queue grows is saturation, not demand |
 | `cpuUtilization` | Process CPU load, `NaN` when unavailable | Includes tick threads, GC and JIT; never read it as pool utilisation |
 | `averageQueueWait` / `longestQueueWait` | Wait before execution | `longest` catching the window in which a task was starved |
@@ -132,7 +132,7 @@ counter set and the same wait/execution statistics. A consumer whose `activeTask
 | Healthy under load | Queue near zero or draining, `activeWorkers <= concurrencyLimit`, `averageQueueWait` well below `averageExecutionTime`, no rejects | Nothing |
 | Too small | Queue grows over minutes, `averageQueueWait` rises, `activeWorkers` equals `concurrencyLimit`, `idleWorkers` zero, throughput flat | Raise `max-threads`/`threads`, raise consumer limits, or reduce offered work. Check `peakWorkers` against `max-threads` |
 | Overloaded | `queuedTasks` at capacity, `rejectedTasks` and/or `expiredTasks` climbing, wait far above execution, throughput not rising | Shed work (drop `LOW`, lower per-consumer bounds), shrink `max-queue-wait`, or add CPU. Raising capacity only buys memory pressure |
-| Throttled | `concurrencyLimit < totalWorkers`, low `cpuUtilization`, queue present, wait healthy | Adaptive shrank and has not grown back: check `tuff.compute.AdaptiveDecision` reasons, `target-utilization`, CPU headroom |
+| Adaptive shrank the pool | `totalWorkers` and `concurrencyLimit` both below the configured ceiling and equal to each other, queue present, wait healthy, CPU headroom | The controller saw enough queue wait or utilisation and moved the size down; it grows back on the next loaded window. Check `tuff.compute.AdaptiveDecision` reasons, `target-utilization`, and whether `max-concurrency` caps the growth. There is no separate throttled state: a permit count below the worker count only exists while surplus workers retire |
 | Wasting workers | `totalWorkers` high, `activeWorkers` near zero, queue empty for long periods | `min-threads` too high, keep-alive too long, or a fixed `threads` value larger than needed |
 | One task hogging | `activeWorkers == limit`, queue present, `longestExecutionTime` orders of magnitude above the average | Split the task; there is no preemption and no watchdog |
 | Queue bound hit per consumer | One consumer at `maxQueuedTasks`, others fine | The consumer's own limit is the bottleneck; raise it or fix its production rate |
@@ -148,8 +148,8 @@ lanes: platform 4/5 (3 busy, 1 idle) | virtual 12/64 (9 queued, 3 spilled)
 The settings line names where `LOW` runs, when `NORMAL` may spill, the lane limit and both spill triggers.
 
 - `platform live/limit` is `totalWorkers()` over `concurrencyLimit()`, with busy and idle workers in
-  parentheses. `idle` here means platform workers without a gate permit; a worker blocked by the gate counts
-  as idle.
+  parentheses. `busy` is the number of workers inside a task body; `idle` is live minus busy, so a worker
+  waiting at the gate or polling the queue is counted as idle.
 - `virtual running/limit` is tasks executing now over `max-concurrent`. `running == limit` means the lane is
   full and eligible work is waiting in the queue.
 - `virtual queued` is what the lane may claim right now: `LOW` entries plus
@@ -334,9 +334,11 @@ These are deliberate, with the technical reason:
 - **`queue.overflow-policy` is a default, not an override.** It applies to the `default` consumer and to
   consumers registered on the fly; `consumers.<id>.overflow-policy` and an explicit `registerConsumer`
   policy take precedence for their ids.
-- **One built-in consumer.** `container-sync` is registered by the server on the first tick of the first
-  open menu; it exists because vanilla compares every slot of every open menu every tick. No other server
-  subsystem submits to the pool in this build. The three consumer
+- **Three built-in consumers, each registered on first use.** `container-sync` is registered by the
+  server on the first tick of the first open menu; it exists because vanilla compares every slot of every
+  open menu every tick. `pathfinding` is registered on the first path a mob asks for (see
+  [Pathfinding](pathfinding.md)), and `loot-unpack` on the first open of a loot container (see
+  [Loot unpack](loot-unpack.md)). Nothing else on the server submits to the pool. The consumer
   sections in the template are limits for ids a plugin may use; a plugin must submit under its own id. The
   chunk system in
   particular stays on its own ordered-stream executors — see [Chunk system](chunk-system.md) for why its
