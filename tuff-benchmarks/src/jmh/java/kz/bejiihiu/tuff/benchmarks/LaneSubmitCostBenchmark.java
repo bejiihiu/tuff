@@ -29,12 +29,13 @@ import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 
 /**
- * Cost of one accepted submission while the target lane is completely full.
+ * Cost of one accepted submission while the virtual lane is completely full.
  *
- * <p>The lane is held by blocking tasks, then every op enqueues one more task: nothing executes, so
- * the score is validation, handle and entry allocation, the queue insert and the submission signal
- * itself. On the virtual lane that signal is a monitor notify on the pump; on the platform pool it
- * is the single idle-worker wake-up the submission path issues, not a wake of the whole pool.
+ * <p>The lane is held by exactly {@code maxConcurrent} gated LOW tasks, then every op enqueues one
+ * more task: nothing executes, so the score is validation, handle and entry allocation, the queue
+ * insert and the submission signal itself, a monitor notify on the pump. The limit parameter shows
+ * whether a wider lane changes the cost of a submission that cannot use it; there is no
+ * platform-lane variant any more, because LOW always runs on the virtual lane.
  *
  * <p>The queue is emptied by cancelling the batch in an iteration teardown, which is not measured.
  * One op is one accepted submission.
@@ -51,14 +52,10 @@ public class LaneSubmitCostBenchmark {
     /** Tasks submitted per invocation. */
     static final int BATCH = 20_000;
 
-    /** Pool size, also the per-consumer quota ceiling. */
+    /** Pool size; the quota resolves against workers plus the lane permits. */
     static final int WORKERS = VirtualLaneBenchmark.WORKERS;
 
-    /** Lane the task is placed on. */
-    @Param({"VIRTUAL", "PLATFORM"})
-    private Lane lane;
-
-    /** Virtual lane hard limit; ignored by the platform variant. */
+    /** Virtual lane hard limit, equal to the number of held permits. */
     @Param({"8", "32"})
     private int maxConcurrent;
 
@@ -68,30 +65,28 @@ public class LaneSubmitCostBenchmark {
     private int blockers;
 
     /**
-     * Starts the scheduler and fills the target lane with gated tasks.
+     * Starts the scheduler and fills the lane with gated tasks.
      *
      * @throws InterruptedException if waiting for a blocker to start is interrupted
      */
     @Setup(Level.Trial)
     public void setUp() throws InterruptedException {
         this.gate = new CountDownLatch(1);
-        // hold every lane permit, or every worker for the platform variant: the quota now resolves
-        // against workers plus lane permits, so one consumer can fill the whole lane. Holding only
-        // min(maxConcurrent, WORKERS) would leave the extra permits free and the "full lane" row
+        // hold every permit: the quota resolves against workers plus lane permits, so one consumer
+        // can fill the whole lane. Holding fewer would leave permits free and the "full lane" row
         // would actually measure a draining one.
-        this.blockers = this.lane == Lane.VIRTUAL ? this.maxConcurrent : WORKERS;
-        this.scheduler = ComputeSchedulers.create(this.lane == Lane.VIRTUAL
-            ? LaneFixtures.virtual(WORKERS, BATCH + 4096, this.maxConcurrent, false, Duration.ZERO, 0)
-            : LaneFixtures.platform(WORKERS, BATCH + 4096));
+        this.blockers = this.maxConcurrent;
+        this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
+            WORKERS, BATCH + 4096, this.maxConcurrent, Duration.ZERO, 0
+        ));
         this.scheduler.start();
         final ComputeTask<Boolean> block = () -> {
             this.gate.await();
             return Boolean.TRUE;
         };
-        final ComputePriority priority = this.lane == Lane.VIRTUAL ? ComputePriority.LOW : ComputePriority.NORMAL;
         for (int index = 0; index < this.blockers; index++) {
             final ComputeTaskHandle<Boolean> handle = this.scheduler.enqueue(new ComputeRequest<>(
-                Fixtures.CONSUMER, ComputeTaskType.GENERAL, priority, block
+                Fixtures.CONSUMER, ComputeTaskType.GENERAL, ComputePriority.LOW, block
             ));
             Fixtures.awaitState(handle, ComputeTaskHandle.State.RUNNING);
         }
@@ -145,17 +140,5 @@ public class LaneSubmitCostBenchmark {
             accepted++;
         }
         blackhole.consume(accepted);
-    }
-
-    /**
-     * Lane under test.
-     */
-    public enum Lane {
-
-        /** LOW work on virtual threads. */
-        VIRTUAL,
-
-        /** LOW work on the platform pool. */
-        PLATFORM
     }
 }

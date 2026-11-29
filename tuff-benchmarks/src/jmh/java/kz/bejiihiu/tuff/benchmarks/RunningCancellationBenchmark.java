@@ -69,10 +69,7 @@ public class RunningCancellationBenchmark {
             65536,
             OverflowPolicy.REJECT,
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofNanos(1000L),
-            false
+            Duration.ofNanos(1000L)
         ));
         this.scheduler.start();
         this.sampler = new QueueWaitSampler();

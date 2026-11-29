@@ -47,7 +47,7 @@ public class SubmitOverheadBenchmark {
     private CompletableFuture<?>[] batch;
 
     /**
-     * Starts one worker with metrics off.
+     * Starts one worker.
      */
     @Setup
     public void setUp() {

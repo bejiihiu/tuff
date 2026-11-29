@@ -46,7 +46,7 @@ public class IdleLatencyBenchmark {
     private ComputeTask<Long> shortTask;
 
     /**
-     * Starts one worker with the configured idle wait and metrics off.
+     * Starts one worker with the configured idle wait.
      */
     @Setup
     public void setUp() {
@@ -55,10 +55,7 @@ public class IdleLatencyBenchmark {
             65536,
             kz.bejiihiu.tuff.compute.OverflowPolicy.REJECT,
             kz.bejiihiu.tuff.compute.ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofNanos(this.idleWaitMicros * 1000L),
-            false
+            Duration.ofNanos(this.idleWaitMicros * 1000L)
         ));
         this.scheduler.start();
         this.noop = Fixtures.NOOP;

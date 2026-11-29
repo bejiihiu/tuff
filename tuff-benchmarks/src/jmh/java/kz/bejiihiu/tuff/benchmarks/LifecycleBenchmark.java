@@ -14,7 +14,6 @@ import org.openjdk.jmh.annotations.Level;
 import org.openjdk.jmh.annotations.Measurement;
 import org.openjdk.jmh.annotations.Mode;
 import org.openjdk.jmh.annotations.OutputTimeUnit;
-import org.openjdk.jmh.annotations.Param;
 import org.openjdk.jmh.annotations.Scope;
 import org.openjdk.jmh.annotations.Setup;
 import org.openjdk.jmh.annotations.State;
@@ -29,7 +28,8 @@ import org.openjdk.jmh.infra.Blackhole;
  *
  * <p>This also checks the promise that nothing of the scheduler survives termination. After every
  * iteration the benchmark counts threads whose name belongs to the scheduler (workers, janitor,
- * adaptive timer, shutdown thread and the metrics sampler) and prints the worst count it saw.
+ * adaptive timer, shutdown thread and the always-on metrics sampler) and prints the worst count it
+ * saw. Metrics are no longer a switch, so every cycle includes the sampler.
  *
  * <p>One op is one complete start/stop cycle.
  */
@@ -41,10 +41,6 @@ import org.openjdk.jmh.infra.Blackhole;
 @Fork(1)
 @Threads(1)
 public class LifecycleBenchmark {
-
-    /** Whether the metrics collector and its sampler thread are part of the cycle. */
-    @Param({"false", "true"})
-    private boolean metrics;
 
     private int leakedThreads;
 
@@ -70,10 +66,7 @@ public class LifecycleBenchmark {
             1024,
             OverflowPolicy.REJECT,
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofMillis(1L),
-            this.metrics
+            Duration.ofMillis(1L)
         ));
         scheduler.start();
         scheduler.shutdown(Duration.ZERO);
@@ -97,6 +90,6 @@ public class LifecycleBenchmark {
      */
     @TearDown(Level.Trial)
     public void report() {
-        System.out.printf(Locale.ROOT, "LIFECYCLE metrics=%s leaked-threads=%d%n", this.metrics, this.leakedThreads);
+        System.out.printf(Locale.ROOT, "LIFECYCLE leaked-threads=%d%n", this.leakedThreads);
     }
 }

@@ -28,9 +28,8 @@ import org.openjdk.jmh.infra.Blackhole;
 /**
  * Throughput of LOW work on the virtual lane, blocking and CPU bound.
  *
- * <p>The platform pool is fixed at {@value #WORKERS} workers, so the pool wide quota allows at most
- * that many concurrent tasks for one consumer. The lane limit is the parameter: at 8 it is the
- * binding limit, at 32 it meets the quota, above 32 it cannot raise concurrency any further. The
+ * <p>The platform pool is fixed at {@value #WORKERS} workers, and the quota resolves against the
+ * workers plus the lane limit, so the lane limit is always the binding concurrency ceiling here. The
  * observed peak is printed by {@link VirtualLaneCeilingBenchmark}; this class measures the completion
  * rate with the same one join per batch shape as the rest of the suite.
  *
@@ -45,7 +44,7 @@ import org.openjdk.jmh.infra.Blackhole;
 @Threads(4)
 public class VirtualLaneBenchmark {
 
-    /** Platform workers, also the per-consumer quota ceiling for a fixed pool. */
+    /** Platform workers; the lane limit is the binding concurrency ceiling. */
     static final int WORKERS = 8;
 
     /** Tasks per producer per invocation. */
@@ -59,12 +58,12 @@ public class VirtualLaneBenchmark {
     private ThreadLocal<CompletableFuture<?>[]> batches;
 
     /**
-     * Starts a fixed 32 worker pool with LOW routed to the virtual lane and metrics off.
+     * Starts a fixed eight worker pool with LOW routed to the virtual lane.
      */
     @Setup(Level.Trial)
     public void setUp() {
         this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
-            WORKERS, 65536, this.maxConcurrent, false, Duration.ZERO, 0
+            WORKERS, 65536, this.maxConcurrent, Duration.ZERO, 0
         ));
         this.scheduler.start();
         this.batches = ThreadLocal.withInitial(() -> new CompletableFuture<?>[BATCH]);

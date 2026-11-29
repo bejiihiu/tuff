@@ -29,10 +29,11 @@ import org.openjdk.jmh.infra.Blackhole;
 /**
  * One wave of exactly {@code maxConcurrent} LOW blocking tasks.
  *
- * <p>If the lane kept its promise, the wave takes one task duration (2 ms) plus overhead. If the
- * pool wide quota is the real ceiling, a limit above the pool size takes several waves. The observed
- * peak from inside the task bodies is printed per iteration, together with the JVM platform thread
- * count, which is how "no thread explosion" is checked: virtual tasks must not add platform threads.
+ * <p>The wave is exactly {@code maxConcurrent} tasks, so the lane limit is the only ceiling in play:
+ * a lane that honours it finishes the wave in one task duration plus overhead, while a wave above the
+ * real permit count would take several. The observed peak from inside the task bodies is printed per
+ * iteration, together with the JVM platform thread count, which is how "no thread explosion" is
+ * checked: virtual tasks must not add platform threads.
  */
 @State(Scope.Benchmark)
 @BenchmarkMode(Mode.SingleShotTime)
@@ -54,12 +55,12 @@ public class VirtualLaneCeilingBenchmark {
     private LaneFixtures.ConcurrencyProbe probe;
 
     /**
-     * Starts a 32 worker pool with the virtual lane and metrics off.
+     * Starts an eight worker pool with the virtual lane.
      */
     @Setup(Level.Trial)
     public void setUp() {
         this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
-            VirtualLaneBenchmark.WORKERS, 65536, this.maxConcurrent, false, Duration.ZERO, 0
+            VirtualLaneBenchmark.WORKERS, 65536, this.maxConcurrent, Duration.ZERO, 0
         ));
         this.scheduler.start();
         this.probe = new LaneFixtures.ConcurrencyProbe();

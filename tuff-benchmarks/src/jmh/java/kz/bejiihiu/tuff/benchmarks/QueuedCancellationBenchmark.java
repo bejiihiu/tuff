@@ -54,7 +54,7 @@ public class QueuedCancellationBenchmark {
     private ComputeTaskHandle<?>[] queued;
 
     /**
-     * Starts a one worker pool with metrics off.
+     * Starts a one worker pool.
      */
     @Setup(Level.Trial)
     public void setUp() {
@@ -63,10 +63,7 @@ public class QueuedCancellationBenchmark {
             65536,
             OverflowPolicy.REJECT,
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofNanos(1000L),
-            false
+            Duration.ofNanos(1000L)
         ));
         this.scheduler.start();
     }

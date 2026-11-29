@@ -34,7 +34,7 @@ import org.openjdk.jmh.infra.Blackhole;
  *
  * <p>One worker is held by a spinning task, so every submission stays in the queue: no execution, no
  * future completion and no scheduler wake-up is measured, only validation, the handle and entry
- * allocation, the queue insert and the metrics hook (off in this setup).
+ * allocation, the queue insert and the always-on metrics hook.
  *
  * <p>The queue is drained by cancelling the batch in the teardown, which is not part of the score.
  * One op is one accepted submission.
@@ -66,10 +66,7 @@ public class SubmitPathBenchmark {
             BATCH + 4096,
             OverflowPolicy.REJECT,
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         ));
         this.scheduler.start();
         this.gate = new CountDownLatch(1);

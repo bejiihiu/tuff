@@ -46,12 +46,12 @@ public class VirtualLaneLatencyBenchmark {
     private ComputeTask<Boolean> task;
 
     /**
-     * Starts a 32 worker pool with the virtual lane and no metrics.
+     * Starts an eight worker pool with the virtual lane.
      */
     @Setup(Level.Trial)
     public void setUp() {
         this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
-            VirtualLaneBenchmark.WORKERS, 65536, this.maxConcurrent, false, Duration.ZERO, 0
+            VirtualLaneBenchmark.WORKERS, 65536, this.maxConcurrent, Duration.ZERO, 0
         ));
         this.scheduler.start();
         this.task = LaneFixtures.ioTask(LaneFixtures.IO_BLOCK_NANOS);
