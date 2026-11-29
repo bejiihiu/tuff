@@ -45,7 +45,7 @@ jmh {
     failOnError = true
 }
 
-// the harness has no test source set (a plain junit class would never run here, see PROD-PLAN §7),
+// the harness has no test source set (a plain junit class would never run here, see docs/bench/README.md),
 // so its checks are a main that `check` runs. a generated config with a deleted key or an arm that
 // cannot be rebuilt from what a run recorded now fails the build, not a run six hours later.
 val benchSelfCheck = tasks.register<JavaExec>("benchSelfCheck") {

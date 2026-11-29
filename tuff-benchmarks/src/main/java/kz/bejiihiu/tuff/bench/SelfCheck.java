@@ -22,9 +22,9 @@ import java.util.Set;
  * what a run recorded about itself, so a run that was not the experiment it names is refused instead of
  * being pooled. Both checks fail the build through the {@code benchSelfCheck} task.
  *
- * <p>It is a plain Java check on purpose: this module has no test source set (PROD-PLAN §7 explains
- * why a plain JUnit class would never run here), so the checks live in the harness itself and are
- * reachable both from the command line and from Gradle.
+ * <p>It is a plain Java check on purpose: this module has no test source set (docs/bench/README.md
+ * explains why a plain JUnit class would never run here), so the checks live in the harness itself and
+ * are reachable both from the command line and from Gradle.
  */
 final class SelfCheck {
 
