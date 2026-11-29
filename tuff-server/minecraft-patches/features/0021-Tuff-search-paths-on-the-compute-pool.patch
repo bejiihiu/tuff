@@ -1,0 +1,1161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: tuff <tuff@local>
+Date: Sun, 29 Nov 2026 20:46:45 +0500
+Subject: [PATCH] Tuff: search paths on the compute pool
+
+
+diff --git a/net/minecraft/server/level/ServerLevel.java b/net/minecraft/server/level/ServerLevel.java
+index 0c3993cabba01bc84333d250b221f55aaf36832a..73bd93e3616a1e82362dbf2d71d77eebbbdbafce 100644
+--- a/net/minecraft/server/level/ServerLevel.java
++++ b/net/minecraft/server/level/ServerLevel.java
+@@ -1992,6 +1992,7 @@ public class ServerLevel extends Level implements WorldGenLevel, ServerEntityGet
+ 
+         this.getChunkSource().blockChanged(pos);
+         regionizedWorldData.pathTypesByPosCache.invalidate(pos); // Folia - region threading
++        kz.bejiihiu.tuff.async.paths.PathfindingSync.invalidate(this, pos); // Tuff - a cached section changed
+         if (this.paperConfig().misc.updatePathfindingOnBlockUpdate) { // Paper - option to disable pathfinding updates
+         VoxelShape oldShape = old.getCollisionShape(this, pos);
+         VoxelShape newShape = current.getCollisionShape(this, pos);
+diff --git a/net/minecraft/world/entity/Mob.java b/net/minecraft/world/entity/Mob.java
+index dd5078c5d11e602588606eb3715e3a7d6a4f5487..9c0cf9b3ed2e02f6a690ae739db8fb1585560f21 100644
+--- a/net/minecraft/world/entity/Mob.java
++++ b/net/minecraft/world/entity/Mob.java
+@@ -843,6 +843,9 @@ public abstract class Mob extends LivingEntity implements Targeting, EquipmentUs
+             return;
+         }
+         // Paper end - Allow nerfed mobs to jump and float
++        // Tuff start - the search runs on the compute pool, its result lands here on the region
++        this.navigation.tuffApplyOffloadedPath();
++        // Tuff end
+         ProfilerFiller profiler = Profiler.get();
+         profiler.push("sensing");
+         this.sensing.tick();
+diff --git a/net/minecraft/world/entity/ai/navigation/PathNavigation.java b/net/minecraft/world/entity/ai/navigation/PathNavigation.java
+index 34b71f5276a00dbbc375728246ae544953a54146..f999422a2204686cee35194881fd30a628ce26bb 100644
+--- a/net/minecraft/world/entity/ai/navigation/PathNavigation.java
++++ b/net/minecraft/world/entity/ai/navigation/PathNavigation.java
+@@ -55,6 +55,7 @@ public abstract class PathNavigation {
+     public final PathFinder pathFinder;
+     private boolean isStuck;
+     private float requiredPathLength = 16.0F;
++    private kz.bejiihiu.tuff.async.paths.@Nullable PathPending tuffPending; // Tuff - search that is running off the region
+ 
+     public PathNavigation(final Mob mob, final Level level) {
+         this.mob = mob;
+@@ -99,6 +100,9 @@ public abstract class PathNavigation {
+     }
+ 
+     public void recomputePath() {
++        // Tuff start - a search in flight describes the world before the update that got us here
++        kz.bejiihiu.tuff.async.paths.PathfindingSync.cancel(this);
++        // Tuff end
+         if (this.tick - this.timeLastRecompute <= 20L || !this.canUpdatePath()) { // Folia - region threading
+             this.hasDelayedRecomputation = true;
+         } else if (this.targetPos != null) {
+@@ -188,12 +192,19 @@ public abstract class PathNavigation {
+             }
+         }
+         // Paper end - EntityPathfindEvent
+-        ProfilerFiller profiler = Profiler.get();
+-        profiler.push("pathfind");
+         BlockPos fromPos = above ? this.mob.blockPosition().above() : this.mob.blockPosition();
+         int radius = (int)(maxPathLength + radiusOffset);
++        // Tuff start - search off the region when it is safe, and return null like "no path yet"
++        if (kz.bejiihiu.tuff.async.paths.PathfindingSync.offload(new kz.bejiihiu.tuff.async.paths.PathRequest(
++            this, this.mob, this.level, targets, fromPos, radius, reachRange, maxPathLength,
++            this.maxVisitedNodesMultiplier, this.tick, this.pathFinder.captureDebug(), this.path))) {
++            return null;
++        }
++        // Tuff end
++        ProfilerFiller profiler = Profiler.get();
++        profiler.push("pathfind");
+         PathNavigationRegion region = new PathNavigationRegion(this.level, fromPos.offset(-radius, -radius, -radius), fromPos.offset(radius, radius, radius));
+-        Path path = this.pathFinder.findPath(region, this.mob, targets, maxPathLength, reachRange, this.maxVisitedNodesMultiplier);
++        Path path = this.pathFinder.findPath(region, new net.minecraft.world.level.pathfinder.LivePathfindingProfile(this.mob), targets, maxPathLength, reachRange, this.maxVisitedNodesMultiplier); // Tuff - search takes a profile
+         profiler.pop();
+         if (path != null && path.getTarget() != null) {
+             this.targetPos = path.getTarget();
+@@ -228,6 +239,12 @@ public abstract class PathNavigation {
+         }
+         // Paper end - Perf: Optimise pathfinding
+         Path newPath = this.createPath(target, reachRange);
++        // Tuff start - a search that is still running is an accepted move, not a failure
++        if (newPath == null && kz.bejiihiu.tuff.async.paths.PathfindingSync.isAwaiting(this)) {
++            this.speedModifier = speedModifier;
++            return true;
++        }
++        // Tuff end
+         // Paper start - Perf: Optimise pathfinding
+         if (newPath != null && this.moveTo(newPath, speedModifier)) {
+             this.lastFailure = 0;
+@@ -243,10 +260,19 @@ public abstract class PathNavigation {
+ 
+     public boolean moveTo(final @Nullable Path newPath, final double speedModifier) {
+         if (newPath == null) {
++            // Tuff start - a search that is still running leaves the old path in place
++            if (kz.bejiihiu.tuff.async.paths.PathfindingSync.isAwaiting(this)) {
++                this.speedModifier = speedModifier;
++                return true;
++            }
++            // Tuff end
+             this.path = null;
+             return false;
+         }
+ 
++        // Tuff start - a path handed in replaces whatever the pool is computing
++        kz.bejiihiu.tuff.async.paths.PathfindingSync.cancel(this);
++        // Tuff end
+         if (!newPath.sameAs(this.path)) {
+             this.path = newPath;
+         }
+@@ -402,6 +428,9 @@ public abstract class PathNavigation {
+     }
+ 
+     public void stop() {
++        // Tuff start - nothing that is still being searched may land after a stop
++        kz.bejiihiu.tuff.async.paths.PathfindingSync.cancel(this);
++        // Tuff end
+         this.path = null;
+     }
+ 
+@@ -487,4 +516,67 @@ public abstract class PathNavigation {
+     public void setCanOpenDoors(final boolean canOpenDoors) {
+         this.nodeEvaluator.setCanOpenDoors(canOpenDoors);
+     }
++
++    // Tuff start - paths that were searched off the region
++    /**
++     * Returns the search this navigation is waiting for.
++     *
++     * @return the pending search, or {@code null} when there is none
++     */
++    public kz.bejiihiu.tuff.async.paths.@Nullable PathPending tuffPending() {
++        return this.tuffPending;
++    }
++
++    /**
++     * Replaces the search this navigation is waiting for.
++     *
++     * @param pending the search, or {@code null} to clear it
++     */
++    public void tuffPending(final kz.bejiihiu.tuff.async.paths.@Nullable PathPending pending) {
++        this.tuffPending = pending;
++    }
++
++    /**
++     * Returns the tick counter this navigation is on.
++     *
++     * @return the navigation tick
++     */
++    public int tuffTick() {
++        return this.tick;
++    }
++
++    /**
++     * Installs a path that arrived from the pool, or clears the one being followed.
++     *
++     * <p>It is the same work the synchronous path does on success - set the path, remember the target
++     * and the range, reset the stuck timer, trim what the live world no longer allows - with the one
++     * difference that the speed modifier stays where the caller put it, because the move that asked
++     * for this path already set it.
++     *
++     * @param path      path to follow, or {@code null} to forget the current one
++     * @param targetPos target the path was found for, or {@code null} to keep the current one
++     * @param reachRange range the path was found for
++     */
++    public void tuffInstallPath(
++        final @Nullable Path path, final @Nullable BlockPos targetPos, final int reachRange
++    ) {
++        this.path = path;
++        if (path == null) {
++            return;
++        }
++        if (targetPos != null) {
++            this.targetPos = targetPos;
++            this.reachRange = reachRange;
++        }
++        this.resetStuckTimeout();
++        this.trimPath();
++    }
++
++    /**
++     * Takes a finished search from the pool and installs it if it still holds.
++     */
++    public void tuffApplyOffloadedPath() {
++        kz.bejiihiu.tuff.async.paths.PathfindingSync.apply(this);
++    }
++    // Tuff end
+ }
+diff --git a/net/minecraft/world/level/pathfinder/AmphibiousNodeEvaluator.java b/net/minecraft/world/level/pathfinder/AmphibiousNodeEvaluator.java
+index 21d969b49e22c00f456befc7bea25a927de6f2fb..68592f896ed02c00ab3d6e523f7a5e8225194a75 100644
+--- a/net/minecraft/world/level/pathfinder/AmphibiousNodeEvaluator.java
++++ b/net/minecraft/world/level/pathfinder/AmphibiousNodeEvaluator.java
+@@ -3,8 +3,7 @@ package net.minecraft.world.level.pathfinder;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.Direction;
+ import net.minecraft.util.Mth;
+-import net.minecraft.world.entity.Mob;
+-import net.minecraft.world.level.PathNavigationRegion;
++import net.minecraft.world.level.CollisionGetter;
+ import org.jspecify.annotations.Nullable;
+ 
+ public class AmphibiousNodeEvaluator extends WalkNodeEvaluator {
+@@ -17,7 +16,7 @@ public class AmphibiousNodeEvaluator extends WalkNodeEvaluator {
+     }
+ 
+     @Override
+-    public void prepare(final PathNavigationRegion level, final Mob entity) {
++    public void prepare(final CollisionGetter level, final PathfindingProfile entity) {
+         super.prepare(level, entity);
+         entity.setPathfindingMalus(PathType.WATER, 0.0F);
+         this.oldWalkableCost = entity.getPathfindingMalus(PathType.WALKABLE);
+@@ -26,20 +25,24 @@ public class AmphibiousNodeEvaluator extends WalkNodeEvaluator {
+         entity.setPathfindingMalus(PathType.WATER_BORDER, 4.0F);
+     }
+ 
++    public boolean prefersShallowSwimming() {
++        return this.prefersShallowSwimming;
++    }
++
+     @Override
+     public void done() {
+-        this.mob.setPathfindingMalus(PathType.WALKABLE, this.oldWalkableCost);
+-        this.mob.setPathfindingMalus(PathType.WATER_BORDER, this.oldWaterBorderCost);
++        this.profile.setPathfindingMalus(PathType.WALKABLE, this.oldWalkableCost);
++        this.profile.setPathfindingMalus(PathType.WATER_BORDER, this.oldWaterBorderCost);
+         super.done();
+     }
+ 
+     @Override
+     public Node getStart() {
+-        return !this.mob.isInWater()
++        return !this.profile.isInWater()
+             ? super.getStart()
+             : this.getStartNode(
+                 new BlockPos(
+-                    Mth.floor(this.mob.getBoundingBox().minX), Mth.floor(this.mob.getBoundingBox().minY + 0.5), Mth.floor(this.mob.getBoundingBox().minZ)
++                    Mth.floor(this.profile.getBoundingBox().minX), Mth.floor(this.profile.getBoundingBox().minY + 0.5), Mth.floor(this.profile.getBoundingBox().minZ)
+                 )
+             );
+     }
+@@ -55,8 +58,8 @@ public class AmphibiousNodeEvaluator extends WalkNodeEvaluator {
+         PathType blockPathTypeAbove = this.getCachedPathType(pos.x, pos.y + 1, pos.z);
+         PathType blockPathTypeCurrent = this.getCachedPathType(pos.x, pos.y, pos.z);
+         int jumpSize;
+-        if (this.mob.getPathfindingMalus(blockPathTypeAbove) >= 0.0F && blockPathTypeCurrent != PathType.STICKY_HONEY) {
+-            jumpSize = Mth.floor(Math.max(1.0F, this.mob.maxUpStep()));
++        if (this.profile.getPathfindingMalus(blockPathTypeAbove) >= 0.0F && blockPathTypeCurrent != PathType.STICKY_HONEY) {
++            jumpSize = Mth.floor(Math.max(1.0F, this.profile.maxUpStep()));
+         } else {
+             jumpSize = 0;
+         }
+@@ -74,7 +77,7 @@ public class AmphibiousNodeEvaluator extends WalkNodeEvaluator {
+ 
+         for (int i = 0; i < numValidNeighbors; i++) {
+             Node neighbor = neighbors[i];
+-            if (neighbor.type == PathType.WATER && this.prefersShallowSwimming && neighbor.y < this.mob.level().getSeaLevel() - 10) {
++            if (neighbor.type == PathType.WATER && this.prefersShallowSwimming && neighbor.y < this.profile.getSeaLevel() - 10) {
+                 neighbor.costMalus++;
+             }
+         }
+diff --git a/net/minecraft/world/level/pathfinder/FlyNodeEvaluator.java b/net/minecraft/world/level/pathfinder/FlyNodeEvaluator.java
+index 95985269148e290fed45dd55f5472db9ca8a000b..a6786aaac67c2d486950039f76924bcca2a7fadb 100644
+--- a/net/minecraft/world/level/pathfinder/FlyNodeEvaluator.java
++++ b/net/minecraft/world/level/pathfinder/FlyNodeEvaluator.java
+@@ -5,8 +5,7 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+ import java.util.List;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.util.Mth;
+-import net.minecraft.world.entity.Mob;
+-import net.minecraft.world.level.PathNavigationRegion;
++import net.minecraft.world.level.CollisionGetter;
+ import net.minecraft.world.level.block.Blocks;
+ import net.minecraft.world.level.block.state.BlockState;
+ import net.minecraft.world.phys.AABB;
+@@ -19,15 +18,16 @@ public class FlyNodeEvaluator extends WalkNodeEvaluator {
+     private static final int MAX_START_NODE_CANDIDATES = 10;
+ 
+     @Override
+-    public void prepare(final PathNavigationRegion level, final Mob entity) {
++    public void prepare(final CollisionGetter level, final PathfindingProfile entity) {
+         super.prepare(level, entity);
+         this.pathTypeByPosCache.clear();
+-        entity.onPathfindingStart();
++        // the walk evaluator already called entity.onPathfindingStart() through super.prepare; calling it
++        // twice made the hook see one search as two, which the snapshot capture cannot reproduce
+     }
+ 
+     @Override
+     public void done() {
+-        this.mob.onPathfindingDone();
++        this.profile.onPathfindingDone();
+         this.pathTypeByPosCache.clear();
+         super.done();
+     }
+@@ -35,23 +35,23 @@ public class FlyNodeEvaluator extends WalkNodeEvaluator {
+     @Override
+     public Node getStart() {
+         int startY;
+-        if (this.canFloat() && this.mob.isInWater()) {
+-            startY = this.mob.getBlockY();
+-            BlockPos.MutableBlockPos reusableBlockPos = new BlockPos.MutableBlockPos(this.mob.getX(), startY, this.mob.getZ());
++        if (this.canFloat() && this.profile.isInWater()) {
++            startY = this.profile.getBlockY();
++            BlockPos.MutableBlockPos reusableBlockPos = new BlockPos.MutableBlockPos(this.profile.getX(), startY, this.profile.getZ());
+ 
+             for (BlockState state = this.currentContext.getBlockState(reusableBlockPos);
+                 state.is(Blocks.WATER);
+                 state = this.currentContext.getBlockState(reusableBlockPos)
+             ) {
+-                reusableBlockPos.set(this.mob.getX(), ++startY, this.mob.getZ());
++                reusableBlockPos.set(this.profile.getX(), ++startY, this.profile.getZ());
+             }
+         } else {
+-            startY = Mth.floor(this.mob.getY() + 0.5);
++            startY = Mth.floor(this.profile.getY() + 0.5);
+         }
+ 
+-        BlockPos startPos = BlockPos.containing(this.mob.getX(), startY, this.mob.getZ());
++        BlockPos startPos = BlockPos.containing(this.profile.getX(), startY, this.profile.getZ());
+         if (!this.canStartAt(startPos)) {
+-            for (BlockPos testedPosition : this.iteratePathfindingStartNodeCandidatePositions(this.mob)) {
++            for (BlockPos testedPosition : this.iteratePathfindingStartNodeCandidatePositions(this.profile)) {
+                 if (this.canStartAt(testedPosition)) {
+                     return super.getStartNode(testedPosition);
+                 }
+@@ -64,7 +64,7 @@ public class FlyNodeEvaluator extends WalkNodeEvaluator {
+     @Override
+     protected boolean canStartAt(final BlockPos pos) {
+         PathType blockPathType = this.getCachedPathType(pos.getX(), pos.getY(), pos.getZ());
+-        return this.mob.getPathfindingMalus(blockPathType) >= 0.0F;
++        return this.profile.getPathfindingMalus(blockPathType) >= 0.0F;
+     }
+ 
+     @Override
+@@ -267,7 +267,7 @@ public class FlyNodeEvaluator extends WalkNodeEvaluator {
+     protected @Nullable Node findAcceptedNode(final int x, final int y, final int z) {
+         Node best = null;
+         PathType pathType = this.getCachedPathType(x, y, z);
+-        float pathCost = this.mob.getPathfindingMalus(pathType);
++        float pathCost = this.profile.getPathfindingMalus(pathType);
+         if (pathCost >= 0.0F) {
+             best = this.getNode(x, y, z);
+             best.type = pathType;
+@@ -282,7 +282,7 @@ public class FlyNodeEvaluator extends WalkNodeEvaluator {
+ 
+     @Override
+     protected PathType getCachedPathType(final int x, final int y, final int z) {
+-        return this.pathTypeByPosCache.computeIfAbsent(BlockPos.asLong(x, y, z), key -> this.getPathTypeOfMob(this.currentContext, x, y, z, this.mob));
++        return this.pathTypeByPosCache.computeIfAbsent(BlockPos.asLong(x, y, z), key -> this.getPathTypeOfMob(this.currentContext, x, y, z, this.profile));
+     }
+ 
+     @Override
+@@ -313,7 +313,7 @@ public class FlyNodeEvaluator extends WalkNodeEvaluator {
+         return blockPathType;
+     }
+ 
+-    private Iterable<BlockPos> iteratePathfindingStartNodeCandidatePositions(final Mob mob) {
++    private Iterable<BlockPos> iteratePathfindingStartNodeCandidatePositions(final PathfindingProfile mob) {
+         AABB boundingBox = mob.getBoundingBox();
+         boolean isSmallMob = boundingBox.getSize() < 1.0;
+         if (!isSmallMob) {
+diff --git a/net/minecraft/world/level/pathfinder/LivePathfindingProfile.java b/net/minecraft/world/level/pathfinder/LivePathfindingProfile.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..90167dcb5314f9e6c45be6b80da6cffb29872d2f
+--- /dev/null
++++ b/net/minecraft/world/level/pathfinder/LivePathfindingProfile.java
+@@ -0,0 +1,153 @@
++package net.minecraft.world.level.pathfinder;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.util.RandomSource;
++import net.minecraft.world.entity.Mob;
++import net.minecraft.world.item.Item;
++import net.minecraft.world.level.CollisionGetter;
++import net.minecraft.world.level.material.FluidState;
++import net.minecraft.world.phys.AABB;
++
++/**
++ * The mob itself, answering every question of {@link PathfindingProfile} from the live entity.
++ *
++ * <p>This is what the synchronous search always used: every method here delegates to the mob or to
++ * its level, so a search fed this profile behaves exactly as it did before profiles existed. It is
++ * also the reason a search cannot be handed to another thread while it holds one.
++ */
++public final class LivePathfindingProfile implements PathfindingProfile {
++    private final Mob mob;
++
++    public LivePathfindingProfile(final Mob mob) {
++        this.mob = mob;
++    }
++
++    public Mob mob() {
++        return this.mob;
++    }
++
++    @Override
++    public float getBbWidth() {
++        return this.mob.getBbWidth();
++    }
++
++    @Override
++    public float getBbHeight() {
++        return this.mob.getBbHeight();
++    }
++
++    @Override
++    public AABB getBoundingBox() {
++        return this.mob.getBoundingBox();
++    }
++
++    @Override
++    public double getX() {
++        return this.mob.getX();
++    }
++
++    @Override
++    public double getY() {
++        return this.mob.getY();
++    }
++
++    @Override
++    public double getZ() {
++        return this.mob.getZ();
++    }
++
++    @Override
++    public int getBlockY() {
++        return this.mob.getBlockY();
++    }
++
++    @Override
++    public BlockPos blockPosition() {
++        return this.mob.blockPosition();
++    }
++
++    @Override
++    public boolean onGround() {
++        return this.mob.onGround();
++    }
++
++    @Override
++    public float maxUpStep() {
++        return this.mob.maxUpStep();
++    }
++
++    @Override
++    public int getMaxFallDistance() {
++        return this.mob.getMaxFallDistance();
++    }
++
++    @Override
++    public boolean canStandOnFluid(final FluidState fluid) {
++        return this.mob.canStandOnFluid(fluid);
++    }
++
++    @Override
++    public boolean isInWater() {
++        return this.mob.isInWater();
++    }
++
++    @Override
++    public boolean isInFloatableFluid() {
++        return this.mob.isInFloatableFluid();
++    }
++
++    @Override
++    public boolean isDescending() {
++        return this.mob.isDescending();
++    }
++
++    @Override
++    public boolean isHoldingItem(final Item item) {
++        return this.mob.getMainHandItem().is(item);
++    }
++
++    @Override
++    public float getPathfindingMalus(final PathType pathType) {
++        return this.mob.getPathfindingMalus(pathType);
++    }
++
++    @Override
++    public void setPathfindingMalus(final PathType pathType, final float malus) {
++        this.mob.setPathfindingMalus(pathType, malus);
++    }
++
++    @Override
++    public RandomSource getRandom() {
++        return this.mob.getRandom();
++    }
++
++    @Override
++    public void onPathfindingStart() {
++        this.mob.onPathfindingStart();
++    }
++
++    @Override
++    public void onPathfindingDone() {
++        this.mob.onPathfindingDone();
++    }
++
++    @Override
++    public int getMinY() {
++        return this.mob.level().getMinY();
++    }
++
++    @Override
++    public int getHeight() {
++        return this.mob.level().getHeight();
++    }
++
++    @Override
++    public int getSeaLevel() {
++        return this.mob.level() instanceof net.minecraft.server.level.ServerLevel serverLevel ? serverLevel.getSeaLevel() : 0;
++    }
++
++    @Override
++    public boolean noCollision(final CollisionGetter level, final AABB box) {
++        return !level.noCollision(this.mob, box);
++    }
++}
+diff --git a/net/minecraft/world/level/pathfinder/NodeEvaluator.java b/net/minecraft/world/level/pathfinder/NodeEvaluator.java
+index f4a30761483c4032b5942f84df7706b10976cb5d..3c88af4e0515ed4ad6e1e6b5d861a64a263fdf3c 100644
+--- a/net/minecraft/world/level/pathfinder/NodeEvaluator.java
++++ b/net/minecraft/world/level/pathfinder/NodeEvaluator.java
+@@ -6,13 +6,15 @@ import net.minecraft.core.BlockPos;
+ import net.minecraft.tags.BlockTags;
+ import net.minecraft.util.Mth;
+ import net.minecraft.world.entity.Mob;
+-import net.minecraft.world.level.PathNavigationRegion;
++import net.minecraft.world.level.CollisionGetter;
+ import net.minecraft.world.level.block.Blocks;
+ import net.minecraft.world.level.block.CampfireBlock;
+ import net.minecraft.world.level.block.state.BlockState;
++import org.jspecify.annotations.Nullable;
+ 
+ public abstract class NodeEvaluator {
+     protected PathfindingContext currentContext;
++    protected PathfindingProfile profile;
+     protected Mob mob;
+     protected final Int2ObjectMap<Node> nodes = new Int2ObjectOpenHashMap<>();
+     protected int entityWidth;
+@@ -23,17 +25,65 @@ public abstract class NodeEvaluator {
+     protected boolean canFloat;
+     protected boolean canWalkOverFences;
+ 
+-    public void prepare(final PathNavigationRegion level, final Mob entity) {
+-        this.currentContext = new PathfindingContext(level, entity);
+-        this.mob = entity;
++    public void prepare(final CollisionGetter level, final PathfindingProfile entity) {
++        // Tuff start - the evaluator works off a profile, which the caller already captured
++        this.currentContext = new PathfindingContext(level, entity, this.pathfindingCache(level, entity));
++        this.profile = entity;
++        this.mob = entity instanceof LivePathfindingProfile live ? live.mob() : null;
++        // Tuff end
+         this.nodes.clear();
+         this.entityWidth = Mth.floor(entity.getBbWidth() + 1.0F);
+         this.entityHeight = Mth.floor(entity.getBbHeight() + 1.0F);
+         this.entityDepth = Mth.floor(entity.getBbWidth() + 1.0F);
+     }
+ 
++    /**
++     * Returns the path type cache the search should use.
++     *
++     * <p>A live profile on a server level reuses the region cache, exactly as before. Anything else -
++     * a snapshot, a test, a profile on a client level - gets no cache at all, because the region cache
++     * belongs to a thread the search may not be running on.
++     */
++    private @Nullable PathTypeCache pathfindingCache(final CollisionGetter level, final PathfindingProfile entity) {
++        return entity instanceof LivePathfindingProfile live && live.mob().level() instanceof net.minecraft.server.level.ServerLevel serverLevel
++            ? serverLevel.getPathTypeCache()
++            : null;
++    }
++
++    /**
++     * Builds a fresh evaluator with this one's configuration, for a search that runs elsewhere.
++     *
++     * <p>The evaluators keep the whole state of one search in fields, so a search on another thread
++     * needs its own instance. Only the built-in evaluators can be rebuilt: a subclass, which means
++     * every plugin evaluator and the mob specific ones, returns {@code null} and its searches stay on
++     * the region.
++     *
++     * @return a configured copy, or {@code null} when this evaluator cannot be rebuilt
++     */
++    public @Nullable NodeEvaluator tuffWorkerCopy() {
++        final NodeEvaluator copy;
++        if (this.getClass() == WalkNodeEvaluator.class) {
++            copy = new WalkNodeEvaluator();
++        } else if (this.getClass() == AmphibiousNodeEvaluator.class) {
++            copy = new AmphibiousNodeEvaluator(((AmphibiousNodeEvaluator)this).prefersShallowSwimming());
++        } else if (this.getClass() == FlyNodeEvaluator.class) {
++            copy = new FlyNodeEvaluator();
++        } else if (this.getClass() == SwimNodeEvaluator.class) {
++            copy = new SwimNodeEvaluator(((SwimNodeEvaluator)this).allowBreaching());
++        } else {
++            return null;
++        }
++
++        copy.setCanPassDoors(this.canPassDoors);
++        copy.setCanOpenDoors(this.canOpenDoors);
++        copy.setCanFloat(this.canFloat);
++        copy.setCanWalkOverFences(this.canWalkOverFences);
++        return copy;
++    }
++
+     public void done() {
+         this.currentContext = null;
++        this.profile = null;
+         this.mob = null;
+     }
+ 
+@@ -55,7 +105,7 @@ public abstract class NodeEvaluator {
+ 
+     public abstract int getNeighbors(Node[] neighbors, Node pos);
+ 
+-    public abstract PathType getPathTypeOfMob(PathfindingContext context, int x, int y, int z, Mob mob);
++    public abstract PathType getPathTypeOfMob(PathfindingContext context, int x, int y, int z, PathfindingProfile mob);
+ 
+     public abstract PathType getPathType(PathfindingContext context, int x, int y, int z);
+ 
+diff --git a/net/minecraft/world/level/pathfinder/PathFinder.java b/net/minecraft/world/level/pathfinder/PathFinder.java
+index b903ae067130b460fca782fa8f37e9405670eeee..513c4436e4a51a9ca45072d13d71b5562b719577 100644
+--- a/net/minecraft/world/level/pathfinder/PathFinder.java
++++ b/net/minecraft/world/level/pathfinder/PathFinder.java
+@@ -15,17 +15,18 @@ import net.minecraft.core.BlockPos;
+ import net.minecraft.util.profiling.Profiler;
+ import net.minecraft.util.profiling.ProfilerFiller;
+ import net.minecraft.util.profiling.metrics.MetricCategory;
+-import net.minecraft.world.entity.Mob;
+-import net.minecraft.world.level.PathNavigationRegion;
++import net.minecraft.world.level.CollisionGetter;
+ import org.jspecify.annotations.Nullable;
+ 
+ public class PathFinder {
+     private static final float FUDGING = 1.5F;
++    private static final int CANCELLATION_CHECK_INTERVAL = 256;
+     private final Node[] neighbors = new Node[32];
+     private int maxVisitedNodes;
+     public final NodeEvaluator nodeEvaluator;
+     private final BinaryHeap openSet = new BinaryHeap();
+     private BooleanSupplier captureDebug = () -> false;
++    private BooleanSupplier cancelled = () -> false;
+ 
+     public PathFinder(final NodeEvaluator nodeEvaluator, final int maxVisitedNodes) {
+         this.nodeEvaluator = nodeEvaluator;
+@@ -36,13 +37,37 @@ public class PathFinder {
+         this.captureDebug = captureDebug;
+     }
+ 
++    /**
++     * Returns whether this finder was asked to capture debug data.
++     *
++     * <p>Read on the thread that owns the search, because the answer can depend on server state that
++     * a worker must not touch.
++     */
++    public boolean captureDebug() {
++        return this.captureDebug.getAsBoolean();
++    }
++
++    /**
++     * Installs a cooperative cancellation check.
++     *
++     * <p>The A* loop asks it between batches of nodes. Cancelling a search only means its result is
++     * discarded, so a search that has already produced nodes simply returns them.
++     */
++    public void setCancelledCheck(final BooleanSupplier cancelled) {
++        this.cancelled = cancelled;
++    }
++
++    public int maxVisitedNodes() {
++        return this.maxVisitedNodes;
++    }
++
+     public void setMaxVisitedNodes(final int maxVisitedNodes) {
+         this.maxVisitedNodes = maxVisitedNodes;
+     }
+ 
+     public @Nullable Path findPath(
+-        final PathNavigationRegion level,
+-        final Mob entity,
++        final CollisionGetter level,
++        final PathfindingProfile entity,
+         final Set<BlockPos> targets,
+         final float maxPathLength,
+         final int reachRange,
+@@ -61,13 +86,13 @@ public class PathFinder {
+             tos.add(new java.util.AbstractMap.SimpleEntry<>(this.nodeEvaluator.getTarget(pos.getX(), pos.getY(), pos.getZ()), pos));
+         }
+         // Paper end - Perf: remove streams and optimize collection
+-        Path path = this.findPath(from, tos, maxPathLength, reachRange, maxVisitedNodesMultiplier);
++        Path path = this.findPath(from, tos, maxPathLength, reachRange, maxVisitedNodesMultiplier, this.captureDebug.getAsBoolean());
+         this.nodeEvaluator.done();
+         return path;
+     }
+ 
+     private @Nullable Path findPath(
+-        final Node from, final List<Map.Entry<Target, BlockPos>> targets, final float maxPathLength, final int reachRange, final float maxVisitedNodesMultiplier // Paper - optimize collection
++        final Node from, final List<Map.Entry<Target, BlockPos>> targets, final float maxPathLength, final int reachRange, final float maxVisitedNodesMultiplier, final boolean captureDebug // Paper - optimize collection; Tuff - capture flag
+     ) {
+         ProfilerFiller profiler = Profiler.get();
+         profiler.push("find_path");
+@@ -78,7 +103,6 @@ public class PathFinder {
+         from.f = from.h;
+         this.openSet.clear();
+         this.openSet.insert(from);
+-        boolean captureDebug = this.captureDebug.getAsBoolean();
+         Set<Node> closedSet = captureDebug ? new HashSet<>() : Set.of();
+         int count = 0;
+         List<Map.Entry<Target, BlockPos>> reachedTargets = Lists.newArrayListWithExpectedSize(targets.size()); // Paper - optimize collection
+@@ -89,6 +113,12 @@ public class PathFinder {
+                 break;
+             }
+ 
++            // Tuff start - a search that nobody waits for any more may stop early
++            if ((count & (CANCELLATION_CHECK_INTERVAL - 1)) == 0 && this.cancelled.getAsBoolean()) {
++                break;
++            }
++            // Tuff end
++
+             Node current = this.openSet.pop();
+             current.closed = true;
+ 
+diff --git a/net/minecraft/world/level/pathfinder/PathfindingContext.java b/net/minecraft/world/level/pathfinder/PathfindingContext.java
+index 64e1a34de133beccb90486f247e7e74d6535941f..b243e82715014157f508bdea8d58b0f3234620a6 100644
+--- a/net/minecraft/world/level/pathfinder/PathfindingContext.java
++++ b/net/minecraft/world/level/pathfinder/PathfindingContext.java
+@@ -14,15 +14,23 @@ public class PathfindingContext {
+     private final BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
+ 
+     public PathfindingContext(final CollisionGetter level, final Mob mob) {
+-        this.level = level;
+-        if (mob.level() instanceof ServerLevel serverLevel) {
+-            this.cache = serverLevel.getPathTypeCache();
+-        } else {
+-            this.cache = null;
+-        }
++        // Tuff start - search state without a live mob
++        this(level, new LivePathfindingProfile(mob), mob.level() instanceof ServerLevel serverLevel ? serverLevel.getPathTypeCache() : null);
++    }
+ 
+-        this.mobPosition = mob.blockPosition();
++    /**
++     * Creates a context for a search that runs against a profile.
++     *
++     * <p>The cache is handed in instead of being read from the server level: a search that does not
++     * run on a region thread cannot ask the region for its cache, and a per search cache is both
++     * cheaper and correct there.
++     */
++    public PathfindingContext(final CollisionGetter level, final PathfindingProfile profile, final @Nullable PathTypeCache cache) {
++        this.level = level;
++        this.cache = cache;
++        this.mobPosition = profile.blockPosition();
+     }
++    // Tuff end - search state without a live mob
+ 
+     public PathType getPathTypeFromState(final int x, final int y, final int z) {
+         BlockPos pos = this.mutablePos.set(x, y, z);
+diff --git a/net/minecraft/world/level/pathfinder/PathfindingProfile.java b/net/minecraft/world/level/pathfinder/PathfindingProfile.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..39fb0a8e00c93ae09a5ddfc0af5d64c2efb38abf
+--- /dev/null
++++ b/net/minecraft/world/level/pathfinder/PathfindingProfile.java
+@@ -0,0 +1,106 @@
++package net.minecraft.world.level.pathfinder;
++
++import net.minecraft.core.BlockPos;
++import net.minecraft.util.RandomSource;
++import net.minecraft.world.item.Item;
++import net.minecraft.world.level.CollisionGetter;
++import net.minecraft.world.level.material.FluidState;
++import net.minecraft.world.phys.AABB;
++
++/**
++ * Everything a path search reads from the mob it is searching for, and nothing else.
++ *
++ * <p>A search only ever needs scalars and boxes: its own size, where it stands, what it may step on,
++ * what it costs, and the world constants that shape the terrain. None of that has to be the live
++ * entity, which is why a search can run against a copy of these values on a thread that owns no
++ * region.
++ *
++ * <p>The methods keep the names of the entity methods they replace, so an evaluator reads exactly as
++ * it did when it held a mob. {@link LivePathfindingProfile} is the entity itself and keeps the
++ * synchronous search unchanged; a snapshot implementation lives outside this package and answers the
++ * same questions from captured values, so the search itself does not know which one it got.
++ */
++public interface PathfindingProfile {
++
++    float getBbWidth();
++
++    float getBbHeight();
++
++    AABB getBoundingBox();
++
++    double getX();
++
++    double getY();
++
++    double getZ();
++
++    int getBlockY();
++
++    /**
++     * Position the search treats as the mob's own block.
++     *
++     * <p>Used to recognise the block the mob stands in, so a fence under its own feet is not an
++     * obstacle.
++     */
++    BlockPos blockPosition();
++
++    boolean onGround();
++
++    float maxUpStep();
++
++    int getMaxFallDistance();
++
++    boolean canStandOnFluid(FluidState fluid);
++
++    boolean isInWater();
++
++    boolean isInFloatableFluid();
++
++    /**
++     * Whether the entity is pressing down, which changes the shape of scaffolding and light blocks.
++     */
++    boolean isDescending();
++
++    /**
++     * Whether the entity holds the given item, which changes the shape of light blocks and
++     * scaffolding.
++     */
++    boolean isHoldingItem(Item item);
++
++    float getPathfindingMalus(PathType pathType);
++
++    void setPathfindingMalus(PathType pathType, float malus);
++
++    /**
++     * Random source of the search.
++     *
++     * <p>Only the flying evaluator uses it, to pick start candidates for small mobs.
++     */
++    RandomSource getRandom();
++
++    /**
++     * Hook the evaluators call before a search, which some mobs use to adjust their own malus.
++     */
++    void onPathfindingStart();
++
++    /**
++     * Hook the evaluators call after a search, undoing what {@link #onPathfindingStart} did.
++     */
++    void onPathfindingDone();
++
++    int getMinY();
++
++    int getHeight();
++
++    int getSeaLevel();
++
++    /**
++     * Answers whether a box would collide with the world.
++     *
++     * <p>This is the one read that cannot be expressed as a scalar: the vanilla answer depends on the
++     * entity, because some block shapes ask the colliding entity about its position, the item it
++     * holds and whether it floats. A profile therefore owns the whole question instead of handing the
++     * evaluator a context it would have to build from an entity.
++     */
++    boolean noCollision(CollisionGetter level, AABB box);
++}
+diff --git a/net/minecraft/world/level/pathfinder/SwimNodeEvaluator.java b/net/minecraft/world/level/pathfinder/SwimNodeEvaluator.java
+index e55558448f91410f6174548edc88327191358825..4bfa853dffc459898b238c0d2bddfa23c99fe615 100644
+--- a/net/minecraft/world/level/pathfinder/SwimNodeEvaluator.java
++++ b/net/minecraft/world/level/pathfinder/SwimNodeEvaluator.java
+@@ -8,8 +8,7 @@ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.Direction;
+ import net.minecraft.tags.FluidTags;
+ import net.minecraft.util.Mth;
+-import net.minecraft.world.entity.Mob;
+-import net.minecraft.world.level.PathNavigationRegion;
++import net.minecraft.world.level.CollisionGetter;
+ import net.minecraft.world.level.block.state.BlockState;
+ import net.minecraft.world.level.material.FluidState;
+ import org.jspecify.annotations.Nullable;
+@@ -22,8 +21,12 @@ public class SwimNodeEvaluator extends NodeEvaluator {
+         this.allowBreaching = allowBreaching;
+     }
+ 
++    public boolean allowBreaching() {
++        return this.allowBreaching;
++    }
++
+     @Override
+-    public void prepare(final PathNavigationRegion level, final Mob entity) {
++    public void prepare(final CollisionGetter level, final PathfindingProfile entity) {
+         super.prepare(level, entity);
+         this.pathTypesByPosCache.clear();
+     }
+@@ -37,7 +40,7 @@ public class SwimNodeEvaluator extends NodeEvaluator {
+     @Override
+     public Node getStart() {
+         return this.getNode(
+-            Mth.floor(this.mob.getBoundingBox().minX), Mth.floor(this.mob.getBoundingBox().minY + 0.5), Mth.floor(this.mob.getBoundingBox().minZ)
++            Mth.floor(this.profile.getBoundingBox().minX), Mth.floor(this.profile.getBoundingBox().minY + 0.5), Mth.floor(this.profile.getBoundingBox().minZ)
+         );
+     }
+ 
+@@ -86,7 +89,7 @@ public class SwimNodeEvaluator extends NodeEvaluator {
+         Node best = null;
+         PathType pathType = this.getCachedBlockType(x, y, z);
+         if (this.allowBreaching && pathType == PathType.BREACH || pathType == PathType.WATER) {
+-            float pathCost = this.mob.getPathfindingMalus(pathType);
++            float pathCost = this.profile.getPathfindingMalus(pathType);
+             if (pathCost >= 0.0F) {
+                 best = this.getNode(x, y, z);
+                 best.type = pathType;
+@@ -106,11 +109,11 @@ public class SwimNodeEvaluator extends NodeEvaluator {
+ 
+     @Override
+     public PathType getPathType(final PathfindingContext context, final int x, final int y, final int z) {
+-        return this.getPathTypeOfMob(context, x, y, z, this.mob);
++        return this.getPathTypeOfMob(context, x, y, z, this.profile);
+     }
+ 
+     @Override
+-    public PathType getPathTypeOfMob(final PathfindingContext context, final int x, final int y, final int z, final Mob mob) {
++    public PathType getPathTypeOfMob(final PathfindingContext context, final int x, final int y, final int z, final PathfindingProfile mob) {
+         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+ 
+         for (int xx = x; xx < x + this.entityWidth; xx++) {
+diff --git a/net/minecraft/world/level/pathfinder/WalkNodeEvaluator.java b/net/minecraft/world/level/pathfinder/WalkNodeEvaluator.java
+index 7beeebdf6ddef8114ff8f56f438776c4daf1aa3e..00ac2f3dfee6096e7aedc92c8a16389121c5d6ce 100644
+--- a/net/minecraft/world/level/pathfinder/WalkNodeEvaluator.java
++++ b/net/minecraft/world/level/pathfinder/WalkNodeEvaluator.java
+@@ -13,7 +13,7 @@ import net.minecraft.tags.FluidTags;
+ import net.minecraft.util.Mth;
+ import net.minecraft.world.entity.Mob;
+ import net.minecraft.world.level.BlockGetter;
+-import net.minecraft.world.level.PathNavigationRegion;
++import net.minecraft.world.level.CollisionGetter;
+ import net.minecraft.world.level.block.BaseRailBlock;
+ import net.minecraft.world.level.block.Block;
+ import net.minecraft.world.level.block.Blocks;
+@@ -35,14 +35,14 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     private final Node[] reusableNeighbors = new Node[Direction.Plane.HORIZONTAL.length()];
+ 
+     @Override
+-    public void prepare(final PathNavigationRegion level, final Mob entity) {
++    public void prepare(final CollisionGetter level, final PathfindingProfile entity) {
+         super.prepare(level, entity);
+         entity.onPathfindingStart();
+     }
+ 
+     @Override
+     public void done() {
+-        this.mob.onPathfindingDone();
++        this.profile.onPathfindingDone();
+         this.pathTypesByPosCacheByMob.clear();
+         this.collisionCache.clear();
+         super.done();
+@@ -51,19 +51,19 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     @Override
+     public Node getStart() {
+         BlockPos.MutableBlockPos reusablePos = new BlockPos.MutableBlockPos();
+-        int startY = this.mob.getBlockY();
+-        BlockState blockState = this.currentContext.getBlockState(reusablePos.set(this.mob.getX(), startY, this.mob.getZ()));
+-        if (!this.mob.canStandOnFluid(blockState.getFluidState())) {
+-            if (this.canFloat() && this.mob.isInFloatableFluid()) {
++        int startY = this.profile.getBlockY();
++        BlockState blockState = this.currentContext.getBlockState(reusablePos.set(this.profile.getX(), startY, this.profile.getZ()));
++        if (!this.profile.canStandOnFluid(blockState.getFluidState())) {
++            if (this.canFloat() && this.profile.isInFloatableFluid()) {
+                 while (blockState.getFluidState().is(FluidTags.ENTITY_FLOATABLE)) {
+-                    blockState = this.currentContext.getBlockState(reusablePos.set(this.mob.getX(), ++startY, this.mob.getZ()));
++                    blockState = this.currentContext.getBlockState(reusablePos.set(this.profile.getX(), ++startY, this.profile.getZ()));
+                 }
+ 
+                 startY--;
+-            } else if (this.mob.onGround()) {
+-                startY = Mth.floor(this.mob.getY() + 0.5);
++            } else if (this.profile.onGround()) {
++                startY = Mth.floor(this.profile.getY() + 0.5);
+             } else {
+-                reusablePos.set(this.mob.getX(), this.mob.getY() + 1.0, this.mob.getZ());
++                reusablePos.set(this.profile.getX(), this.profile.getY() + 1.0, this.profile.getZ());
+ 
+                 while (reusablePos.getY() > this.currentContext.level().getMinY()) {
+                     startY = reusablePos.getY();
+@@ -75,16 +75,16 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+                 }
+             }
+         } else {
+-            while (this.mob.canStandOnFluid(blockState.getFluidState())) {
+-                blockState = this.currentContext.getBlockState(reusablePos.set(this.mob.getX(), ++startY, this.mob.getZ()));
++            while (this.profile.canStandOnFluid(blockState.getFluidState())) {
++                blockState = this.currentContext.getBlockState(reusablePos.set(this.profile.getX(), ++startY, this.profile.getZ()));
+             }
+ 
+             startY--;
+         }
+ 
+-        BlockPos startPos = this.mob.blockPosition();
++        BlockPos startPos = this.profile.blockPosition();
+         if (!this.canStartAt(reusablePos.set(startPos.getX(), startY, startPos.getZ()))) {
+-            AABB mobBB = this.mob.getBoundingBox();
++            AABB mobBB = this.profile.getBoundingBox();
+             if (this.canStartAt(reusablePos.set(mobBB.minX, startY, mobBB.minZ))
+                 || this.canStartAt(reusablePos.set(mobBB.minX, startY, mobBB.maxZ))
+                 || this.canStartAt(reusablePos.set(mobBB.maxX, startY, mobBB.minZ))
+@@ -99,13 +99,13 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     protected Node getStartNode(final BlockPos pos) {
+         Node node = this.getNode(pos);
+         node.type = this.getCachedPathType(node.x, node.y, node.z);
+-        node.costMalus = this.mob.getPathfindingMalus(node.type);
++        node.costMalus = this.profile.getPathfindingMalus(node.type);
+         return node;
+     }
+ 
+     protected boolean canStartAt(final BlockPos pos) {
+         PathType blockPathType = this.getCachedPathType(pos.getX(), pos.getY(), pos.getZ());
+-        return blockPathType != PathType.OPEN && this.mob.getPathfindingMalus(blockPathType) >= 0.0F;
++        return blockPathType != PathType.OPEN && this.profile.getPathfindingMalus(blockPathType) >= 0.0F;
+     }
+ 
+     @Override
+@@ -119,8 +119,8 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+         int jumpSize = 0;
+         PathType blockPathTypeAbove = this.getCachedPathType(pos.x, pos.y + 1, pos.z);
+         PathType blockPathTypeCurrent = this.getCachedPathType(pos.x, pos.y, pos.z);
+-        if (this.mob.getPathfindingMalus(blockPathTypeAbove) >= 0.0F && blockPathTypeCurrent != PathType.STICKY_HONEY) {
+-            jumpSize = Mth.floor(Math.max(1.0F, this.mob.maxUpStep()));
++        if (this.profile.getPathfindingMalus(blockPathTypeAbove) >= 0.0F && blockPathTypeCurrent != PathType.STICKY_HONEY) {
++            jumpSize = Mth.floor(Math.max(1.0F, this.profile.maxUpStep()));
+         }
+ 
+         double posHeight = this.getFloorLevel(new BlockPos(pos.x, pos.y, pos.z));
+@@ -166,8 +166,8 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+         }
+ 
+         if (ew.type != PathType.WALKABLE_DOOR && ns.type != PathType.WALKABLE_DOOR) {
+-            if (!(this.mob.getBbWidth() > 1.0F) || !(ew.costMalus > 0.0F) && !(ns.costMalus > 0.0F)) {
+-                boolean canPassBetweenPosts = ns.type == PathType.FENCE && ew.type == PathType.FENCE && this.mob.getBbWidth() < 0.5;
++            if (!(this.profile.getBbWidth() > 1.0F) || !(ew.costMalus > 0.0F) && !(ns.costMalus > 0.0F)) {
++                boolean canPassBetweenPosts = ns.type == PathType.FENCE && ew.type == PathType.FENCE && this.profile.getBbWidth() < 0.5;
+                 return (ns.y < pos.y || ns.costMalus >= 0.0F || canPassBetweenPosts) && (ew.y < pos.y || ew.costMalus >= 0.0F || canPassBetweenPosts);
+             } else {
+                 return false;
+@@ -186,9 +186,9 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     }
+ 
+     private boolean canReachWithoutCollision(final Node posTo) {
+-        AABB bb = this.mob.getBoundingBox();
++        AABB bb = this.profile.getBoundingBox();
+         Vec3 delta = new Vec3(
+-            posTo.x - this.mob.getX() + bb.getXsize() / 2.0, posTo.y - this.mob.getY() + bb.getYsize() / 2.0, posTo.z - this.mob.getZ() + bb.getZsize() / 2.0
++            posTo.x - this.profile.getX() + bb.getXsize() / 2.0, posTo.y - this.profile.getY() + bb.getYsize() / 2.0, posTo.z - this.profile.getZ() + bb.getZsize() / 2.0
+         );
+         int steps = Mth.ceil(delta.length() / bb.getSize());
+         delta = delta.scale(1.0F / steps);
+@@ -237,7 +237,7 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+         }
+ 
+         PathType pathType = this.getCachedPathType(x, y, z);
+-        float pathCost = this.mob.getPathfindingMalus(pathType);
++        float pathCost = this.profile.getPathfindingMalus(pathType);
+         if (pathCost >= 0.0F) {
+             best = this.getNodeAndUpdateCostToMax(x, y, z, pathType, pathCost);
+         }
+@@ -269,7 +269,7 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     }
+ 
+     private double getMobJumpHeight() {
+-        return Math.max(1.125, this.mob.maxUpStep());
++        return Math.max(1.125, this.profile.maxUpStep());
+     }
+ 
+     private Node getNodeAndUpdateCostToMax(final int x, final int y, final int z, final PathType pathType, final float cost) {
+@@ -309,7 +309,7 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+             return null;
+         }
+ 
+-        if (this.mob.getBbWidth() >= 1.0F) {
++        if (this.profile.getBbWidth() >= 1.0F) {
+             return nodeAbove;
+         }
+ 
+@@ -319,13 +319,13 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+ 
+         double centerX = x - travelDirection.getStepX() + 0.5;
+         double centerZ = z - travelDirection.getStepZ() + 0.5;
+-        double halfWidth = this.mob.getBbWidth() / 2.0;
++        double halfWidth = this.profile.getBbWidth() / 2.0;
+         AABB grow = new AABB(
+             centerX - halfWidth,
+             this.getFloorLevel(reusablePos.set(centerX, y + 1, centerZ)) + 0.001,
+             centerZ - halfWidth,
+             centerX + halfWidth,
+-            this.mob.getBbHeight() + this.getFloorLevel(reusablePos.set((double)nodeAbove.x, (double)nodeAbove.y, (double)nodeAbove.z)) - 0.002,
++            this.profile.getBbHeight() + this.getFloorLevel(reusablePos.set((double)nodeAbove.x, (double)nodeAbove.y, (double)nodeAbove.z)) - 0.002,
+             centerZ + halfWidth
+         );
+         return this.hasCollisions(grow) ? null : nodeAbove;
+@@ -334,13 +334,13 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     private @Nullable Node tryFindFirstNonWaterBelow(final int x, int y, final int z, @Nullable Node best) {
+         y--;
+ 
+-        while (y > this.mob.level().getMinY()) {
++        while (y > this.profile.getMinY()) {
+             PathType pathTypeLocal = this.getCachedPathType(x, y, z);
+             if (pathTypeLocal != PathType.WATER) {
+                 return best;
+             }
+ 
+-            best = this.getNodeAndUpdateCostToMax(x, y, z, pathTypeLocal, this.mob.getPathfindingMalus(pathTypeLocal));
++            best = this.getNodeAndUpdateCostToMax(x, y, z, pathTypeLocal, this.profile.getPathfindingMalus(pathTypeLocal));
+             y--;
+         }
+ 
+@@ -348,13 +348,13 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     }
+ 
+     private Node tryFindFirstGroundNodeBelow(final int x, final int y, final int z) {
+-        for (int currentY = y - 1; currentY >= this.mob.level().getMinY(); currentY--) {
+-            if (y - currentY > this.mob.getMaxFallDistance()) {
++        for (int currentY = y - 1; currentY >= this.profile.getMinY(); currentY--) {
++            if (y - currentY > this.profile.getMaxFallDistance()) {
+                 return this.getBlockedNode(x, currentY, z);
+             }
+ 
+             PathType pathType = this.getCachedPathType(x, currentY, z);
+-            float pathCost = this.mob.getPathfindingMalus(pathType);
++            float pathCost = this.profile.getPathfindingMalus(pathType);
+             if (pathType != PathType.OPEN) {
+                 if (pathCost >= 0.0F) {
+                     return this.getNodeAndUpdateCostToMax(x, currentY, z, pathType, pathCost);
+@@ -368,15 +368,15 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+     }
+ 
+     private boolean hasCollisions(final AABB aabb) {
+-        return this.collisionCache.computeIfAbsent(aabb, bb -> !this.currentContext.level().noCollision(this.mob, aabb));
++        return this.collisionCache.computeIfAbsent(aabb, bb -> !this.profile.noCollision(this.currentContext.level(), aabb));
+     }
+ 
+     protected PathType getCachedPathType(final int x, final int y, final int z) {
+-        return this.pathTypesByPosCacheByMob.computeIfAbsent(BlockPos.asLong(x, y, z), k -> this.getPathTypeOfMob(this.currentContext, x, y, z, this.mob));
++        return this.pathTypesByPosCacheByMob.computeIfAbsent(BlockPos.asLong(x, y, z), k -> this.getPathTypeOfMob(this.currentContext, x, y, z, this.profile));
+     }
+ 
+     @Override
+-    public PathType getPathTypeOfMob(final PathfindingContext context, final int x, final int y, final int z, final Mob mob) {
++    public PathType getPathTypeOfMob(final PathfindingContext context, final int x, final int y, final int z, final PathfindingProfile mob) {
+         Set<PathType> blockTypes = this.getPathTypeWithinMobBB(context, x, y, z);
+         if (blockTypes.size() == 1) {
+             return blockTypes.iterator().next();
+@@ -428,7 +428,7 @@ public class WalkNodeEvaluator extends NodeEvaluator {
+                     int yy = dy + y;
+                     int zz = dz + z;
+                     PathType blockType = this.getPathType(context, xx, yy, zz);
+-                    BlockPos mobPosition = this.mob.blockPosition();
++                    BlockPos mobPosition = this.profile.blockPosition();
+                     boolean canPassDoors = this.canPassDoors();
+                     if (blockType == PathType.DOOR_WOOD_CLOSED && this.canOpenDoors() && canPassDoors) {
+                         blockType = PathType.WALKABLE_DOOR;

@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
 import kz.bejiihiu.tuff.async.loot.LootUnpack;
+import kz.bejiihiu.tuff.async.paths.PathfindingSync;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -164,6 +165,7 @@ public final class ComputeReport {
         // the container slot diff and the loot unpack keep their own counters next to the consumer numbers
         lines.addAll(ContainerSlotSync.reportLines());
         lines.addAll(LootUnpack.reportLines());
+        lines.addAll(PathfindingSync.reportLines());
         trigger.ifPresent(snapshot -> lines.addAll(describeTrigger(snapshot)));
         return List.copyOf(lines);
     }
