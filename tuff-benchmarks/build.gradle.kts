@@ -44,3 +44,24 @@ jmh {
     // a benchmark that throws in a setup or teardown must fail the build, not print "? 10??"
     failOnError = true
 }
+
+// the harness has no test source set (a plain junit class would never run here, see PROD-PLAN §7),
+// so its checks are a main that `check` runs. a generated config with a deleted key or an arm that
+// cannot be rebuilt from what a run recorded now fails the build, not a run six hours later.
+val benchSelfCheck = tasks.register<JavaExec>("benchSelfCheck") {
+    group = "verification"
+    description = "Runs the scheduler stand self-check: no server, no network."
+    classpath = sourceSets.main.get().runtimeClasspath
+    mainClass.set("kz.bejiihiu.tuff.bench.TuffBench")
+    // the harness is compiled for 25 and checks a 25 file format; run it on the same toolchain
+    javaLauncher.set(project.javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(25))
+    })
+    args("self-check")
+    // the schema lives in the checkout, so a stale result must never stand in for a run
+    outputs.upToDateWhen { false }
+}
+
+tasks.named("check") {
+    dependsOn(benchSelfCheck)
+}

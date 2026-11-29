@@ -7,16 +7,24 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Checks the pure parts of the harness without starting a server.
  *
- * <p>Parsing, statistics and guardrails decide what a report says, so a defect there would be invisible
- * in a successful run: the numbers would simply be wrong. This command exercises them with known
- * inputs and fixed expectations, and is the cheapest check to run after a change to the analyzer.
+ * <p>Parsing, statistics, guardrails and configuration decide what a report says, so a defect there
+ * would be invisible in a successful run: the numbers would simply be wrong. This command exercises
+ * them with known inputs and fixed expectations, and is the cheapest check to run after a change to
+ * the analyzer.
  *
- * <p>It is a plain Java check on purpose: the benchmark module has no test framework dependency, and
- * adding one would put a test library on the harness classpath for no gain.
+ * <p>It also holds the two rules that keep the stand honest. A generated {@code tuff.yml} is validated
+ * against the shipped schema, so a key the product deleted cannot come back; and an arm is rebuilt from
+ * what a run recorded about itself, so a run that was not the experiment it names is refused instead of
+ * being pooled. Both checks fail the build through the {@code benchSelfCheck} task.
+ *
+ * <p>It is a plain Java check on purpose: this module has no test source set (PROD-PLAN §7 explains
+ * why a plain JUnit class would never run here), so the checks live in the harness itself and are
+ * reachable both from the command line and from Gradle.
  */
 final class SelfCheck {
 
@@ -37,6 +45,13 @@ final class SelfCheck {
         failures += check("guardrails", SelfCheck::guardrails);
         failures += check("sample parser", SelfCheck::sampleParser);
         failures += check("jfr per tick events", SelfCheck::jfrEvents);
+        failures += check("arm design", SelfCheck::armDesign);
+        failures += check("generated tuff.yml against the schema", SelfCheck::configSchema);
+        failures += check("paper-global scheduler edit", SelfCheck::paperGlobal);
+        failures += check("scenario is deterministic", SelfCheck::scenarioDeterminism);
+        failures += check("profile load is enforced", SelfCheck::profileLoad);
+        failures += check("manifest reproduces the arm", SelfCheck::armReproducible);
+        failures += check("analysis with the new arms", SelfCheck::analysisWithNewArms);
         if (failures == 0) {
             System.out.println("self-check: ok");
             return 0;
@@ -125,23 +140,33 @@ final class SelfCheck {
     private static void guardrails() throws IOException {
         final Path clean = Files.createTempFile("tuff-bench-clean", ".log");
         final Path dirty = Files.createTempFile("tuff-bench-dirty", ".log");
+        final Path rejected = Files.createTempFile("tuff-bench-rejected", ".log");
         try {
             Files.writeString(clean, """
                 [12:00:00 INFO]: Done (3.1s)! For help, type "help"
-                [12:00:01 INFO]: [Tuff/Kairos] Kairos: fixed fund of 2 tick thread(s)
+                [12:00:01 INFO]: [Tuff/Kairos] Kairos: elastic fund min 2, max 4
                 """, StandardCharsets.UTF_8);
             Files.writeString(dirty, """
                 [12:00:00 INFO]: Done (3.1s)! For help, type "help"
                 [12:00:10 ERROR]: [FoliaWatchdogThread] Global region has not responded in 5.2008377s
+                """, StandardCharsets.UTF_8);
+            Files.writeString(rejected, """
+                [12:00:00 INFO]: Done (3.1s)! For help, type "help"
+                [12:00:05 ERROR]: Unknown or incomplete command, see below for error
                 """, StandardCharsets.UTF_8);
             require(Guardrails.inspect(clean, 0).clean(), "a clean log must be clean");
             final Guardrails.Result dirtyResult = Guardrails.inspect(dirty, 0);
             require(dirtyResult.reasons().contains("watchdog_dump"), "a watchdog line must be a dump");
             require(dirtyResult.evidence().get("watchdog_dump").contains("has not responded"), "evidence line");
             require(Guardrails.inspect(clean, 1).reasons().contains("exit_code=1"), "non-zero exit is a failure");
+            require(
+                Guardrails.inspect(rejected, 0).reasons().contains("command_rejected"),
+                "a setup command the server rejects must invalidate the run: the load was never built"
+            );
         } finally {
             Files.deleteIfExists(clean);
             Files.deleteIfExists(dirty);
+            Files.deleteIfExists(rejected);
         }
     }
 
@@ -266,6 +291,297 @@ final class SelfCheck {
         final JfrTicks.Fund pass = result.fund().getFirst();
         require(pass.live() == 3 && pass.queued() == 1, "fund counters");
         require(pass.spawned() == 1L, "fund spawn counter");
+    }
+
+    private static void armDesign() {
+        final List<Arm> arms = Arm.suite();
+        require(arms.size() == 4, "the design has two schedulers and one repeat each");
+        require(Arm.baseline() == Arm.EDF, "the baseline is EDF");
+        require(Arm.treatment() == Arm.KAIROS, "the treatment is Kairos");
+        int baselines = 0;
+        int treatments = 0;
+        int repeats = 0;
+        for (final Arm arm : arms) {
+            switch (arm.role()) {
+                case BASELINE -> ++baselines;
+                case TREATMENT -> ++treatments;
+                case REPEAT -> ++repeats;
+            }
+            if (arm.fundHasCeiling()) {
+                final Arm.Plan plan = arm.plan(2, 6, true);
+                require(plan.ceiling() == 6, "a Kairos arm always has headroom: " + arm.label());
+                require(plan.floor() == 2, "the floor comes from the thread count: " + arm.label());
+            }
+        }
+        require(baselines == 1 && treatments == 1 && repeats == 2, "one baseline, one treatment, two repeats");
+        require(Arm.EDF2.calibrationOf().orElseThrow() == Arm.EDF, "EDF2 repeats EDF");
+        require(Arm.KAIROS2.calibrationOf().orElseThrow() == Arm.KAIROS, "KAIROS2 repeats KAIROS");
+        require(Arm.EDF.calibrationOf().isEmpty(), "the baseline is not a repeat");
+        final Arm.Plan baseline = Arm.EDF.plan(2, 6, true);
+        final Arm.Plan repeated = Arm.EDF2.plan(2, 6, true);
+        require(baseline.scheduler().equals(repeated.scheduler())
+                && baseline.floor() == repeated.floor()
+                && baseline.ceiling() == repeated.ceiling()
+                && baseline.tickJfr() == repeated.tickJfr(),
+            "a repeat must be the same configuration as the arm it calibrates");
+        for (final String legacy : List.of("A", "A2", "B", "C")) {
+            try {
+                Arm.parse(legacy);
+                throw new AssertionError("the fixed-fund arm label must be gone, but '" + legacy + "' parsed");
+            } catch (final IllegalArgumentException expected) {
+                // the retired design cannot be requested any more
+            }
+        }
+        require(Arm.parse("kairos") == Arm.KAIROS, "arm labels are case insensitive");
+    }
+
+    private static void configSchema() throws IOException {
+        final Path schemaFile = ConfigSchema.locate();
+        final Set<String> schema = ConfigSchema.leaves(Files.readString(schemaFile, StandardCharsets.UTF_8));
+        require(!schema.isEmpty(), "the shipped schema must have keys");
+        require(
+            schema.contains("thread-management.region-execution.metrics.jfr"),
+            "the schema must still carry the per-tick switch"
+        );
+        for (final int threads : List.of(2, 4)) {
+            for (final boolean tickJfr : List.of(true, false)) {
+                final String yaml = ServerConfig.tuffYml(threads, threads + 4, tickJfr);
+                final List<String> problems = ConfigSchema.violations(yaml, schema);
+                require(problems.isEmpty(), "generated config violates the shipped schema: " + problems);
+                require(!yaml.contains("scheduler:"), "the scheduler must not appear in tuff.yml at all");
+                require(yaml.contains("threads: " + threads), "the thread count must be written");
+                require(yaml.contains("max-threads: " + (threads + 4)), "the ceiling must be written");
+            }
+        }
+        for (final String removed : ConfigSchema.REMOVED) {
+            require(!schema.contains(removed), "the shipped schema still has a removed key: " + removed);
+        }
+        final String legacy = """
+            thread-management:
+              region-execution:
+                kairos:
+                  elastic: false
+            async-compute:
+              enabled: false
+              consumers:
+                my-plugin:
+                  enabled: false
+            """;
+        final List<String> found = ConfigSchema.violations(legacy, schema);
+        require(found.size() == 3, "every removed key must be reported, got " + found);
+        require(found.get(0).contains("removed key: thread-management.region-execution.kairos.elastic"), found.get(0));
+        require(found.get(1).contains("removed key: async-compute.enabled"), found.get(1));
+        require(found.get(2).contains("removed key: async-compute.consumers.my-plugin.enabled"), found.get(2));
+    }
+
+    private static void paperGlobal() throws IOException {
+        final List<String> source = List.of(
+            "threaded-regions:",
+            "  threads: 2",
+            "  grid-exponent: 4",
+            "  scheduler: EDF",
+            "  regionizing-tick-rate: 1",
+            "",
+            "misc:",
+            "  scheduler: untouched"
+        );
+        final List<String> patched = ServerConfig.patchPaperGlobalLines(source, Arm.KAIROS.scheduler(), 6, 5);
+        require(patched.get(1).equals("  threads: 6"), "threads: " + patched.get(1));
+        require(patched.get(2).equals("  grid-exponent: 5"), "grid: " + patched.get(2));
+        require(patched.get(3).equals("  scheduler: KAIROS"), "scheduler: " + patched.get(3));
+        require(patched.get(4).equals("  regionizing-tick-rate: 1"), "an unrelated key must not be edited");
+        require(patched.get(7).equals("  scheduler: untouched"), "a later block must not be edited");
+        try {
+            ServerConfig.patchPaperGlobalLines(List.of("threaded-regions:", "  threads: 2"), "EDF", 2, 4);
+            throw new AssertionError("a half written threaded-regions block must be refused");
+        } catch (final IOException expected) {
+            require(expected.getMessage().contains("threaded-regions"), "the refusal must name the block");
+        }
+    }
+
+    private static void scenarioDeterminism() {
+        final LoadSpec spec = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, "villager");
+        final String first = Scenario.fingerprint(spec, LoadProfile.FARM, 10, 20, 1_000);
+        require(
+            first.equals(Scenario.fingerprint(spec, LoadProfile.FARM, 10, 20, 1_000)),
+            "the same options must produce the same program"
+        );
+        final java.util.Set<String> programs = new java.util.HashSet<>();
+        for (final LoadProfile profile : LoadProfile.values()) {
+            programs.add(Scenario.fingerprint(spec, profile, 10, 20, 1_000));
+            final List<String> setup = profile.setup(spec);
+            require(!setup.isEmpty(), profile.cli() + " must build something");
+            require(setup.equals(profile.setup(spec)), profile.cli() + " setup must be stable");
+            require(
+                profile.periodic(spec, 3, 1_000).equals(profile.periodic(spec, 3, 1_000)),
+                profile.cli() + " periodic commands must be stable"
+            );
+            require(
+                !Scenario.program(spec, profile, 2, 2, 1_000).isEmpty(),
+                profile.cli() + " must have a program"
+            );
+            require(
+                profile.expectation(spec).minRegions() >= 1,
+                profile.cli() + " must expect at least one region"
+            );
+        }
+        require(
+            programs.size() == LoadProfile.values().length,
+            "each profile must be its own program, got " + programs.size() + " distinct programs"
+        );
+        final LoadSpec more = new LoadSpec(2, 9, 1_000, 4, 4, 2, 1, 4, 4, "villager");
+        require(
+            !first.equals(Scenario.fingerprint(more, LoadProfile.FARM, 10, 20, 1_000)),
+            "a count change must change the program"
+        );
+        require(Scenario.samplesIn(10, 3_000) == 4, "the sample budget rounds up");
+        require(Scenario.samplesIn(0, 3_000) == 0, "a zero window has no samples");
+        require(LoadProfile.steps(20, 5_000) == 4, "a beat is counted in samples, not wall clock seconds");
+    }
+
+    private static void profileLoad() {
+        final LoadSpec spec = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, "villager");
+        require(LoadProfile.FARM.verify(spec, 0.0d, 0.0d, 0.0d).size() >= 2, "an empty world must not pass");
+        require(
+            LoadProfile.FARM.verify(spec, 2.0d, 0.0d, 200.0d).isEmpty(),
+            "the planned farm must pass: " + LoadProfile.FARM.verify(spec, 2.0d, 0.0d, 200.0d)
+        );
+        require(
+            LoadProfile.TRACKING
+                .verify(spec, 2.0d, spec.trackEntities() * spec.areas(), 200.0d)
+                .isEmpty(),
+            "the planned walkers must pass"
+        );
+        require(
+            LoadProfile.TRACKING.verify(spec, 2.0d, 0.0d, 200.0d).size() == 1,
+            "missing walkers must be one reason"
+        );
+        require(
+            LoadProfile.CHURN
+                .verify(spec, 2.0d, spec.churnEntities() * spec.areas() * 3, 200.0d)
+                .size() == 1,
+            "churn must refuse more mobs than it ever summons"
+        );
+        require(
+            LoadProfile.CHURN.verify(spec, 2.0d, spec.churnEntities() * spec.areas(), 200.0d).isEmpty(),
+            "churn must accept its own mob count"
+        );
+        require(
+            !LoadProfile.PATHS.verify(spec, Double.NaN, Double.NaN, Double.NaN).isEmpty(),
+            "an unreadable sample must not pass as load"
+        );
+    }
+
+    private static void armReproducible() {
+        require(Arm.reproducible("KAIROS", "KAIROS", 2, 6), "a Kairos plan reproduces");
+        require(Arm.reproducible("KAIROS", "KAIROS", 2, 2), "a Kairos fund may sit on its floor");
+        require(!Arm.reproducible("KAIROS", "KAIROS", 2, 1), "a ceiling below the floor is not a plan");
+        require(Arm.reproducible("EDF", "EDF", 2, 2), "an EDF ceiling is its own floor");
+        require(!Arm.reproducible("EDF", "EDF", 2, 6), "EDF has no ceiling above its floor");
+        require(!Arm.reproducible("EDF", "KAIROS", 2, 6), "EDF cannot have recorded Kairos");
+        require(!Arm.reproducible("B", "KAIROS", 2, 2), "the fixed-fund label is gone");
+        require(!Arm.reproducible("KAIROS", "KAIROS", 0, 6), "a run without threads is not a plan");
+
+        final Arm.Plan plan = Arm.KAIROS.plan(2, 6, true);
+        @SuppressWarnings("unchecked")
+        final Map<String, Object> stored = (Map<String, Object>) Json.parse(Json.stringify(plan.toMap()));
+        require(
+            Arm.reproducible(
+                Json.string(stored, "arm", ""),
+                Json.string(stored, "scheduler", ""),
+                (int) Json.integer(stored, "threads", -1),
+                (int) Json.integer(stored, "ceiling", -1)
+            ),
+            "the manifest must rebuild the arm it recorded"
+        );
+    }
+
+    private static void analysisWithNewArms() throws IOException {
+        final Path benchDir = Files.createTempDirectory("tuff-bench-block");
+        try {
+            final Map<String, double[]> runsPerArm = new LinkedHashMap<>();
+            runsPerArm.put("EDF", new double[] {0.010d, 0.011d});
+            runsPerArm.put("EDF2", new double[] {0.010d, 0.012d});
+            runsPerArm.put("KAIROS", new double[] {0.004d, 0.005d});
+            runsPerArm.put("KAIROS2", new double[] {0.004d, 0.006d});
+            for (final Map.Entry<String, double[]> entry : runsPerArm.entrySet()) {
+                final Arm arm = Arm.parse(entry.getKey());
+                int ordinal = 0;
+                for (final double hardMiss : entry.getValue()) {
+                    ++ordinal;
+                    writeSummary(benchDir, String.format("%s-farm-%02d", arm.label(), ordinal), arm, hardMiss, arm.scheduler());
+                }
+            }
+            final Analysis.Result result = Analysis.run(benchDir, analyzeOptions());
+            require(result.gates().containsKey("G1_treatment_non_inferior"), "G1 must be evaluated");
+            require(result.gates().containsKey("F1_treatment_worse_than_baseline"), "F1 must be evaluated");
+            require(
+                "PASS".equals(result.gates().get("G1_treatment_non_inferior")),
+                "a clearly better treatment is non-inferior: " + result.gates()
+            );
+            require(
+                "not_triggered".equals(result.gates().get("F1_treatment_worse_than_baseline")),
+                "a better treatment must not trigger the stop: " + result.gates()
+            );
+            final String csv = Files.readString(result.table(), StandardCharsets.UTF_8);
+            require(csv.startsWith("metric,arm,baseline,source"), "the table header must stay stable");
+            require(csv.contains("KAIROS,EDF,"), "the treatment must be compared with the baseline");
+            require(csv.contains("noise_band"), "the repeats must only calibrate");
+            final String report = Files.readString(result.report(), StandardCharsets.UTF_8);
+            require(report.contains("A/A calibration"), "the report must carry the calibration section");
+            require(report.contains("KAIROS vs EDF"), "the report must name the comparison");
+
+            final Path brokenDir = Files.createTempDirectory("tuff-bench-broken");
+            try {
+                writeSummary(brokenDir, "KAIROS-farm-01", Arm.KAIROS, 0.01d, "EDF");
+                try {
+                    Analysis.run(brokenDir, analyzeOptions());
+                    throw new AssertionError("a Kairos label with an EDF scheduler must be refused");
+                } catch (final IOException expected) {
+                    require(
+                        expected.getMessage().contains("arm_not_reproducible"),
+                        "the refusal must name the reason: " + expected.getMessage()
+                    );
+                }
+            } finally {
+                TemplateBuilder.deleteTree(brokenDir);
+            }
+        } finally {
+            TemplateBuilder.deleteTree(benchDir);
+        }
+    }
+
+    private static BenchOptions analyzeOptions() {
+        return BenchOptions.parse(new String[] {"analyze", "--bootstrap", "200"});
+    }
+
+    private static void writeSummary(
+        final Path benchDir,
+        final String runId,
+        final Arm arm,
+        final double hardMiss,
+        final String scheduler
+    ) throws IOException {
+        final Map<String, Object> map = new LinkedHashMap<>();
+        map.put("run_id", runId);
+        map.put("arm", arm.label());
+        map.put("profile", "farm");
+        map.put("scheduler", scheduler);
+        map.put("elastic", arm.fundHasCeiling());
+        map.put("threads", 2);
+        map.put("max_threads", arm.fundHasCeiling() ? 6 : 2);
+        map.put("bench_id", "self-check");
+        map.put("valid", true);
+        map.put("invalid_reasons", List.of());
+        map.put("hard_miss_source", RunMetrics.JFR_SOURCE);
+        map.put("hard_miss_share", hardMiss);
+        map.put("proxy_hard_miss_share", hardMiss);
+        map.put("ticks", 120);
+        map.put("samples", 12);
+        map.put("regions_median", 2.0d);
+        map.put("tps_min", 20.0d);
+        map.put("scenario_sha256", "self-check");
+        Json.write(benchDir.resolve("runs").resolve(runId).resolve("summary.json"), map);
     }
 
     private static void require(final boolean condition, final String what) {

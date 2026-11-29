@@ -335,14 +335,18 @@ final class Artifacts {
         out.append("## What is not observable in this setup\n\n");
         if (summary.ticks() > 0) {
             out.append("- The per-tick events come from the scheduler, so they exist only on arms that run it; "
-                + "an EDF arm has no per-tick source and falls back to the sampled aggregate.\n");
+                + "an arm recorded with the per-tick switch off falls back to the sampled aggregate.\n");
         } else {
             out.append("- This run has no per-tick source, so the primary metric is the sampled aggregate: "
                 + "`min TPS < 19.5` or a 50 ms tick over a five second window.\n");
         }
-        out.append("- No client bots are used: regions come from force-loaded areas, so packet and player load "
-            + "are absent.\n");
-        out.append("- The `idle-compute` profile cannot load the compute lane without a bench plugin.\n\n");
+        out.append("- No client bots are used: regions come from force-loaded areas, so packets and players are "
+            + "absent. A map is never rendered to a viewer and no tracker sends updates, so the run measures "
+            + "the server-side half of both.\n");
+        out.append("- The compute lane cannot be loaded without a bench plugin; a profile that only produces "
+            + "world work leaves it idle.\n");
+        out.append("- The profile is checked against its plan (regions, entities, chunks); a run whose load did "
+            + "not appear is invalid, not quiet.\n\n");
 
         out.append("## Files\n\n");
         out.append("- `manifest.json` - frozen environment and window boundaries\n");

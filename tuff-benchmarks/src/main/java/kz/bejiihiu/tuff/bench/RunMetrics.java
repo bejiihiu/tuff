@@ -183,13 +183,16 @@ final class RunMetrics {
 
         final List<String> reasons = new ArrayList<>(guardrails.reasons());
         reasons.addAll(extraReasons);
+        final double regionsMedian = Stats.median(regions);
+        final double entitiesMedian = Stats.median(entities);
+        final double chunksMedian = Stats.median(chunks);
         if (measure.size() < 2) {
             reasons.add("insufficient_measurement_samples");
         }
         if (measuredSeconds + 1.0d < options.measureSeconds * 0.95d) {
             reasons.add("measurement_window_truncated");
         }
-        if (measure.isEmpty() || Stats.median(regions) <= 0.0d) {
+        if (measure.isEmpty() || regionsMedian <= 0.0d) {
             reasons.add("no_ticking_regions");
         }
         if (!jfr.present()) {
@@ -198,6 +201,9 @@ final class RunMetrics {
         if (perTickRequested && !trueMetric) {
             reasons.add("no_per_tick_events");
         }
+        // a run of an empty world produces a beautiful tick series, so the profile has to prove that
+        // the load it promises was actually there
+        reasons.addAll(options.profile.verify(options.loadSpec(), regionsMedian, entitiesMedian, chunksMedian));
         final boolean valid = reasons.isEmpty();
 
         return new RunSummary(
@@ -206,9 +212,9 @@ final class RunMetrics {
             options.profile.cli(),
             arm.scheduler(),
             tickOrigin,
-            arm.elastic(),
+            arm.fundHasCeiling(),
             options.threads,
-            arm.elastic() ? options.maxThreads : options.threads,
+            arm.fundHasCeiling() ? options.maxThreads : options.threads,
             benchId,
             gitHead,
             jarSha,
@@ -220,10 +226,10 @@ final class RunMetrics {
             source,
             definition,
             measure.size(),
-            Stats.median(regions),
-            Stats.median(entities),
+            regionsMedian,
+            entitiesMedian,
             Stats.median(players),
-            Stats.median(chunks),
+            chunksMedian,
             hardMisses,
             hardMissShare,
             measure.isEmpty() ? Double.NaN : late / (double) measure.size(),
@@ -270,7 +276,8 @@ final class RunMetrics {
             lagNanos.length == 0 ? Double.NaN : lagNanos[lagNanos.length - 1],
             Stats.percentile(tickMsptNanos, 0.99d),
             perTick.fund().size(),
-            0
+            0,
+            options.scenarioSha256()
         );
     }
 
