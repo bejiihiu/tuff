@@ -5,9 +5,13 @@ Everything here lives in `tuff-api` under `kz.bejiihiu.tuff.api.compute`, except
 
 ```kotlin
 dependencies {
-    compileOnly("kz.bejiihiu.tuff:tuff-api:26.3.local-SNAPSHOT")
+    compileOnly("kz.bejiihiu.tuff:tuff-api:26.3.build.<N>-stable")
 }
 ```
+
+That coordinate is on GitHub Packages and only exists for a release build: `<N>` is the release tag
+`v26.3.build.<N>`. A `./gradlew publishToMavenLocal` build is `26.3.local-SNAPSHOT` and only exists in
+your `~/.m2`; the repository block for Packages is in the [README](../../README.md#using-the-api).
 
 Tuff is the server, not a plugin, so there is no `depend:` entry to add. The classes are on the server
 classpath at runtime.

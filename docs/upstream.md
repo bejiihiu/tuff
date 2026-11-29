@@ -45,6 +45,8 @@ untouched. Our own patches are appended after Folia's:
 | `tuff-server/minecraft-patches/features/0017-Tuff-check-updates-from-our-own-releases.patch` | NMS | the startup update line asks Tuff's GitHub releases instead of PaperMC's Folia build API |
 | `tuff-server/minecraft-patches/features/0018-Tuff-bound-the-recipe-lookup-cache.patch` | NMS | the `CachedCheck` factory returns the bounded shared cache (see [recipe-cache.md](compute/recipe-cache.md)) |
 | `tuff-server/minecraft-patches/features/0019-Tuff-compute-the-container-slot-diff-off-the-region.patch` | NMS | menu broadcasts capture on the region and compare/encode on a compute worker (see [container-sync.md](compute/container-sync.md)) |
+| `tuff-server/minecraft-patches/features/0020-Tuff-roll-the-loot-unpack-off-the-region.patch` | NMS | `RandomizableContainer` plans the loot table on a compute worker and writes the stacks back on the region (see [loot-unpack.md](compute/loot-unpack.md)) |
+| `tuff-server/minecraft-patches/features/0021-Tuff-search-paths-on-the-compute-pool.patch` | NMS | a mob's A\* search runs on a compute worker against a captured snapshot and installs on the region (see [pathfinding.md](compute/pathfinding.md)) |
 
 ## Before you start
 
@@ -102,8 +104,8 @@ After the merge:
    commit landed on a different base or a `.patch` was edited by hand — discard and start from the
    applied sources again.
 6. Build and test, then run the runtime checks in [Verification](#verification-after-an-update).
-7. Commit the merge plus any patch regeneration as one change, push the branch, and start CI by hand
-   (pushes to `ver/26.3.x` are ignored by `build.yml`):
+7. Commit the merge plus any patch regeneration as one change and push the branch. A push to
+   `ver/26.3.x` starts `build.yml` on its own; to build any other ref, run it by hand:
    ```bash
    gh workflow run build.yml --ref ver/26.3.x -R bejiihiu/tuff
    ```
@@ -342,7 +344,10 @@ three-way merge to the new base. Then work through the same conflict list, `clea
 rebuild, and update the version references:
 
 - `gradle.properties` — `mcVersion`, `apiVersion` (Folia's values, normally conflict-free);
-- `.github/workflows/build.yml` — the `branches-ignore` entry;
+- `.github/workflows/build.yml` and `.github/workflows/patch-guard.yml` — the `branches` entry under
+  `on.push`, which names the release line those two jobs run on;
+- `.github/workflows/upstream-drift.yml` — the pinned ref of the checkout and the `upstream/ver/...`
+  refs in its probe script;
 - `README.md` — badge branch and the coordinates in the API example;
 - `docs/compute/plugin-api.md` — the coordinates;
 - release tags follow `v<mcVersion>.build.<N>` (for example `v26.4.build.1`), which `release.yml`
