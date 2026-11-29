@@ -185,7 +185,7 @@ class ResourceControllerImplTest {
             new FakeTopology(16),
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, -1),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -209,7 +209,7 @@ class ResourceControllerImplTest {
             new FakeTopology(16),
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, -1),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -394,7 +394,7 @@ class ResourceControllerImplTest {
             new FakeTopology(16),
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, -1),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -435,7 +435,7 @@ class ResourceControllerImplTest {
             topology,
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, -1),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -535,7 +535,7 @@ class ResourceControllerImplTest {
             new FakeTopology(processors),
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, maxConcurrentTasks),
+            new ThreadManagementSettings.Resources(1, maxConcurrentTasks),
             BudgetDeductions.none(),
             this.clock,
             this.sink

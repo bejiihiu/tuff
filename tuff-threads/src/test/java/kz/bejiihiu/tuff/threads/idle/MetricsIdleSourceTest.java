@@ -13,8 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * Pacing and inertness of the metrics producer.
  *
  * <p>The clock is a counter, so "the warm gap has passed" is an exact question instead of a race. The
- * pass is a counter too: what matters here is that idle runners get one offer per gap and that a
- * stopped layer or a disabled metrics policy gets none, not what a real snapshot contains.
+ * pass is a counter too: what matters here is that idle runners get one offer per gap whenever the
+ * layer is running, and none once it stopped, not what a real snapshot contains. Collection has no
+ * switch, so there is no other way to make the source inert.
  */
 @Timeout(60)
 class MetricsIdleSourceTest {
@@ -22,12 +23,10 @@ class MetricsIdleSourceTest {
     private final AtomicLong clock = new AtomicLong(1_000_000L);
     private final AtomicInteger passes = new AtomicInteger();
     private final AtomicInteger running = new AtomicInteger(1);
-    private final AtomicInteger enabled = new AtomicInteger(1);
 
     private MetricsIdleSource source() {
         return new MetricsIdleSource(
             () -> this.running.get() != 0,
-            () -> this.enabled.get() != 0,
             this.passes::incrementAndGet,
             this.clock::get,
             500L
@@ -88,13 +87,16 @@ class MetricsIdleSourceTest {
     }
 
     @Test
-    void disabledMetricsOfferNothing() {
+    void aRunningLayerKeepsProducingWithoutAnySwitch() {
         final MetricsIdleSource source = this.source();
-        this.enabled.set(0);
-
-        assertNull(source.poll());
-        this.clock.addAndGet(10_000L);
-        assertNull(source.poll(), "there is no measurement to refresh");
-        assertEquals(0, this.passes.get());
+        for (int gap = 0; gap < 3; gap++) {
+            if (gap > 0) {
+                this.clock.addAndGet(500L);
+            }
+            final IdleWork work = source.poll();
+            assertNotNull(work, "the layer is running, so there is always a next pass");
+            work.run(() -> true);
+        }
+        assertEquals(3, this.passes.get(), "one pass per gap, none skipped");
     }
 }

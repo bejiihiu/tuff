@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ResourceMetricsImplTest {
@@ -127,15 +128,13 @@ class ResourceMetricsImplTest {
     }
 
     @Test
-    void metricsCollectionCannotBeTurnedOff() {
+    @SuppressWarnings("removal") // the deprecated accessor is pinned until the server stops calling it
+    void theSamplerAlwaysRuns() {
         final MetricsFixtures.FakePools pools = new MetricsFixtures.FakePools(spec(COMPUTE, 1), spec(REGION, 0));
         this.registry.put(COMPUTE, thread(7L, "compute-1", COMPUTE, Thread.State.RUNNABLE));
-        // the old switch still exists as a deprecated argument, and it must not be able to stop collection
-        final MetricsConfig off = new MetricsConfig(false, true, true, Duration.ofSeconds(1), Duration.ofSeconds(30));
-        final ResourceMetricsImpl metrics = this.metrics(pools, off);
+        final ResourceMetricsImpl metrics = this.metrics(pools, MetricsConfig.defaults());
 
         assertTrue(metrics.enabled(), "collection is unconditional");
-        assertTrue(off.enabled());
         final ResourceSnapshot snapshot = metrics.snapshot();
         assertEquals(2, snapshot.pools().size(), "registered pools are published");
         assertEquals(1, snapshot.totalThreads());
@@ -148,7 +147,7 @@ class ResourceMetricsImplTest {
     void perThreadAndPerPoolSwitchesOnlyTrimTheOutput() {
         final MetricsFixtures.FakePools pools = new MetricsFixtures.FakePools(spec(COMPUTE, 2));
         this.registry.put(COMPUTE, thread(7L, "compute-1", COMPUTE, Thread.State.RUNNABLE));
-        final MetricsConfig countsOnly = new MetricsConfig(true, false, false, Duration.ofSeconds(1),
+        final MetricsConfig countsOnly = new MetricsConfig(false, false, Duration.ofSeconds(1),
             Duration.ofSeconds(30));
         final ResourceSnapshot snapshot = this.metrics(pools, countsOnly).snapshot();
 
@@ -310,10 +309,10 @@ class ResourceMetricsImplTest {
         final MetricsFixtures.FakePools pools = new MetricsFixtures.FakePools(spec(COMPUTE, 1));
         this.registry.put(COMPUTE, thread(7L, "compute-1", COMPUTE, Thread.State.RUNNABLE));
         final ResourceSampler sampler = this.sampler(pools, PoolProbeSource.empty());
-        sampler.sampleNow();
+        final ResourceSnapshot measured = sampler.sampleNow();
         sampler.close();
 
-        assertFalse(sampler.enabled());
+        assertSame(measured, sampler.sampleNow(), "a stopped sampler must not take another pass");
         assertEquals(1, sampler.current().totalThreads(), "a stopped manager keeps the last measured values");
         assertEquals(1, new ResourceMetricsImpl(sampler).totalThreads());
         assertEquals(1, new ResourceMetricsImpl(sampler).snapshot().totalThreads());
@@ -349,7 +348,7 @@ class ResourceMetricsImplTest {
             new MetricsFixtures.FakeTopology(16),
             pools,
             this.registry,
-            new ThreadManagementSettings.Resources(true, 1, -1),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -376,7 +375,7 @@ class ResourceMetricsImplTest {
             new MetricsFixtures.FakeTopology(16),
             pools,
             this.registry,
-            new ThreadManagementSettings.Resources(true, 1, -1),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -458,7 +457,7 @@ class ResourceMetricsImplTest {
         final MetricsFixtures.FakePools pools = new MetricsFixtures.FakePools(spec(COMPUTE, 1));
         final MetricsFixtures.FakeLeaseController controller = new MetricsFixtures.FakeLeaseController(2);
         final SheddingReport report = new SheddingReport(
-            1, true, SheddingReport.State.SHEDDING, 1, List.of(COMPUTE),
+            1, SheddingReport.State.SHEDDING, 1, List.of(COMPUTE),
             "load shedding withholding 1 core(s) from compute"
         );
         controller.shedding(report);

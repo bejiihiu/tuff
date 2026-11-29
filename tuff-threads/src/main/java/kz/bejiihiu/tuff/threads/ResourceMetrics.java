@@ -11,10 +11,10 @@ import java.util.Optional;
  * operator asks during an incident - how many threads exist, which pool owns them, what is saturated,
  * what was created and destroyed recently - without requiring a profiler or a thread dump.
  *
- * <p>Collection runs for the whole life of the manager. A stopped manager still answers, and the
- * snapshot then carries no measurement: it lists the registered pools and the threads the registry
- * accounts for, with {@code -1} for everything that would have been measured and an empty per thread
- * list. {@link #enabled()} says whether the numbers in a snapshot are measurements.
+ * <p>Collection runs for the whole life of the manager; there is no switch that stops it. A stopped
+ * manager still answers, and the snapshot then carries the last values that were measured, or - if
+ * nothing was ever measured - lists the registered pools and the threads the registry accounts for
+ * with {@code -1} for everything that would have been sampled.
  *
  * <p>Threading: all methods are thread safe and non blocking. Snapshot construction is bounded and does
  * not take pool locks, so it may be called from a command handler; it still should not be called from a
@@ -23,10 +23,13 @@ import java.util.Optional;
 public interface ResourceMetrics {
 
     /**
-     * Checks whether metrics collection is enabled.
+     * Reports that collection is running.
      *
-     * @return {@code true} when the manager is allowed to sample and publish metrics
+     * @return always {@code true}; collection has no off switch
+     * @deprecated the question has one answer now; a snapshot with {@code -1} fields says "nothing was
+     *     measured yet", not "measurement is off".
      */
+    @Deprecated(forRemoval = true)
     boolean enabled();
 
     /**
@@ -76,7 +79,7 @@ public interface ResourceMetrics {
      * <p>This is the leak and bypass report: JDK, logger, JFR and third party threads are expected
      * here and are filtered by the implementation's allow list, while a server owned thread that was
      * created outside the factory is a finding. The list is produced by an explicit scan, so it is
-     * empty when the scan is disabled or has not run yet.
+     * empty until the first scan has run.
      *
      * @return an immutable list of unaccounted threads, possibly empty
      */
@@ -99,7 +102,7 @@ public interface ResourceMetrics {
     /**
      * Returns the number of live registered threads.
      *
-     * @return the total, zero when nothing is registered or collection is disabled
+     * @return the total, zero when nothing is registered
      */
     int totalThreads();
 

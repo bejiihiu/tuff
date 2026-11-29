@@ -14,14 +14,16 @@ import kz.bejiihiu.tuff.threads.internal.impl.budget.BudgetDeductions;
  * The pool set a freshly started manager registers.
  *
  * <p>Every canonical pool gets an entry, because a pool that is not registered has no snapshot, no
- * saturation and no ownership answer. Registration is observe only unless the matching configuration
- * flag says otherwise, which is exactly the safe default the settings model already documents.
+ * saturation and no ownership answer. Registration depth is a property of the pool, not of a key:
+ * region execution, chunk generation, chunk IO and network are registered at
+ * {@link CoverageLevel#L2} because the layer always creates and wraps their threads. Chat, the generic
+ * background executor and short lived services stay at {@link CoverageLevel#L1} because Paper owns
+ * them and exposes no hook to take them over - that is a real coverage statement, not a switch.
  *
  * <p>Compute is the exception that stays visible but shallow: this runtime cannot own the engine's
- * queue or its threads, so {@code compute} and {@code compute-virtual} are always registered at
- * {@link CoverageLevel#L1} here. The compute adapter re-registers them at L4 once the engine hands
- * its threads over; until that happens a configuration that asks for compute management is reported
- * as such instead of being pretended away.
+ * queue or its threads, so {@code compute} and {@code compute-virtual} are registered at
+ * {@link CoverageLevel#L1} here. The compute adapter re-registers them at L4 once the engine hands its
+ * threads over; until that happens the manager reports the gap instead of pretending it away.
  *
  * <p>Budgets are declared honestly. A pool the manager does not manage declares a zero core budget, so
  * the shared remainder is not silently split between pools that cannot use it yet; a pool that does
@@ -42,11 +44,11 @@ final class DefaultPoolSpecs {
     static List<PoolSpec> collect(final ThreadManagementSettings settings) {
         final List<PoolSpec> specs = new ArrayList<>(9);
         specs.add(regionExecution(settings));
-        specs.add(compute(settings));
+        specs.add(compute());
         specs.add(computeVirtual());
-        specs.add(chunkWorker(settings));
-        specs.add(chunkIo(settings));
-        specs.add(network(settings));
+        specs.add(chunkWorker());
+        specs.add(chunkIo());
+        specs.add(network());
         specs.add(chat());
         specs.add(background());
         specs.add(service());
@@ -72,29 +74,27 @@ final class DefaultPoolSpecs {
 
     private static PoolSpec regionExecution(final ThreadManagementSettings settings) {
         final ThreadManagementSettings.RegionExecution region = settings.regionExecution();
-        final CoverageLevel coverage = region.managed() ? CoverageLevel.L2 : CoverageLevel.L1;
-        final int minThreads = region.managed() ? 1 : 0;
         final int maxThreads = region.threads() > 0 ? region.threads() : -1;
         return new PoolSpec(
             PoolId.REGION_EXECUTION,
             PoolKind.REGION_EXECUTION,
             "folia",
             "region tick execution",
-            minThreads,
+            1,
             maxThreads,
-            coverage,
-            budgetFor(coverage)
+            CoverageLevel.L2,
+            budgetFor(CoverageLevel.L2)
         );
     }
 
-    private static PoolSpec compute(final ThreadManagementSettings settings) {
+    private static PoolSpec compute() {
         return new PoolSpec(
             PoolId.COMPUTE,
             PoolKind.COMPUTE,
             "tuff-compute",
             "platform workers of the async compute engine",
             0,
-            settings.asyncCompute().maxThreads(),
+            -1,
             CoverageLevel.L1,
             budgetFor(CoverageLevel.L1)
         );
@@ -113,48 +113,42 @@ final class DefaultPoolSpecs {
         );
     }
 
-    private static PoolSpec chunkWorker(final ThreadManagementSettings settings) {
-        final boolean managed = settings.executionPools().chunkSystem().managed();
-        final CoverageLevel coverage = managed ? CoverageLevel.L2 : CoverageLevel.L1;
+    private static PoolSpec chunkWorker() {
         return new PoolSpec(
             PoolId.CHUNK_WORKER,
             PoolKind.CHUNK,
             "folia",
             "chunk generation and maintenance workers",
-            managed ? 1 : 0,
+            1,
             -1,
-            coverage,
-            budgetFor(coverage)
+            CoverageLevel.L2,
+            budgetFor(CoverageLevel.L2)
         );
     }
 
-    private static PoolSpec chunkIo(final ThreadManagementSettings settings) {
-        final boolean managed = settings.executionPools().chunkSystem().managed();
-        final CoverageLevel coverage = managed ? CoverageLevel.L2 : CoverageLevel.L1;
+    private static PoolSpec chunkIo() {
         return new PoolSpec(
             PoolId.CHUNK_IO,
             PoolKind.IO,
             "folia",
             "chunk file IO workers",
-            managed ? 1 : 0,
+            1,
             -1,
-            coverage,
-            budgetFor(coverage)
+            CoverageLevel.L2,
+            budgetFor(CoverageLevel.L2)
         );
     }
 
-    private static PoolSpec network(final ThreadManagementSettings settings) {
-        final boolean managed = settings.executionPools().network().managed();
-        final CoverageLevel coverage = managed ? CoverageLevel.L2 : CoverageLevel.L1;
+    private static PoolSpec network() {
         return new PoolSpec(
             PoolId.NETWORK,
             PoolKind.NETWORK,
             "netty",
             "network event loops",
-            managed ? 1 : 0,
+            1,
             -1,
-            coverage,
-            budgetFor(coverage)
+            CoverageLevel.L2,
+            budgetFor(CoverageLevel.L2)
         );
     }
 

@@ -36,9 +36,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Proves the load shedding policy: when, how much, how fast and how it stops.
  *
  * <p>The scenario in every test is the same one the policy exists for: a critical pool is at its capacity
- * with a request parked, and every background pool is at its capacity too. With the flag off nothing may
- * change; with it on the controller withholds a core from the background pools, never below their minimum,
- * and gives it back after the critical queue has been calm for a few evaluations and a cooldown.
+ * with a request parked, and every background pool is at its capacity too. The policy is always
+ * evaluated, so the controller withholds a core from the background pools, never below their minimum,
+ * and gives it back after the critical queue has been calm for a few evaluations and a cooldown. When no
+ * critical pool can lease - the shipped wiring - the same policy honestly reports {@code DORMANT}.
  */
 class LoadSheddingTest {
 
@@ -62,7 +63,6 @@ class LoadSheddingTest {
         final ResourceControllerImpl controller = this.controller(this.compute(1, 2), this.network(1));
 
         final SheddingReport report = controller.sheddingReport();
-        assertTrue(report.enabled(), "load shedding has no off switch");
         assertFalse(report.active());
         assertEquals(0, report.shedCores());
         assertTrue(report.pools().isEmpty());
@@ -88,7 +88,6 @@ class LoadSheddingTest {
         );
 
         final SheddingReport report = controller.sheddingReport();
-        assertTrue(report.enabled());
         assertTrue(report.active());
         assertEquals(1, report.shedCores());
         assertEquals(List.of(COMPUTE), report.pools());
@@ -196,8 +195,8 @@ class LoadSheddingTest {
         assertEquals(idle.budget(COMPUTE), shedding.budget(COMPUTE));
         assertEquals(idle.budgetLedger(), shedding.budgetLedger());
         assertEquals(0, shedding.sheddingReport().shedCores());
-        assertTrue(idle.sheddingReport().enabled());
-        assertTrue(shedding.sheddingReport().enabled());
+        assertEquals(SheddingReport.State.ARMED, shedding.sheddingReport().state(),
+            "the policy is armed even when it has nothing to shed");
 
         idle.close();
         shedding.close();
@@ -250,7 +249,7 @@ class LoadSheddingTest {
     }
 
     @Test
-    void anEnabledPolicyWithoutACriticalLaneThatCanLeaseIsDormant() {
+    void withoutACriticalLaneThatCanLeaseThePolicyIsDormant() {
         final PoolSpec networkBelowCapacityCoverage = new PoolSpec(
             NETWORK,
             PoolKind.NETWORK,
@@ -277,7 +276,6 @@ class LoadSheddingTest {
         }
 
         final SheddingReport report = controller.sheddingReport();
-        assertTrue(report.enabled(), "the policy is always evaluated");
         assertEquals(SheddingReport.State.DORMANT, report.state(),
             "region and network are at most L2, so nothing can ever be shed");
         assertFalse(report.active());

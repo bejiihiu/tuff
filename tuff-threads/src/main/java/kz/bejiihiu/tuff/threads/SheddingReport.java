@@ -100,17 +100,6 @@ public record SheddingReport(
     }
 
     /**
-     * Reports that the load shedding policy is configured.
-     *
-     * @return always {@code true}
-     * @deprecated the policy is always evaluated; {@link #state()} is the real answer.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
-    }
-
-    /**
      * Checks whether some capacity is withheld right now.
      *
      * @return {@code true} when {@link #shedCores()} is positive

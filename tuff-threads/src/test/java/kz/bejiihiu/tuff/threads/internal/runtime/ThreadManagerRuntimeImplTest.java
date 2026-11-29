@@ -201,17 +201,53 @@ class ThreadManagerRuntimeImplTest {
     }
 
     @Test
+    void everyPoolTheLayerManagesReportsCoverageInsteadOfObserveOnly() {
+        final ThreadManagerRuntime runtime = this.factory.create(ThreadManagementSettings.defaults());
+        final UnifiedThreadManager manager = runtime.manager();
+        runtime.start();
+
+        for (final PoolId id : List.of(
+            PoolId.REGION_EXECUTION, PoolId.CHUNK_WORKER, PoolId.CHUNK_IO, PoolId.NETWORK
+        )) {
+            final PoolSpec spec = manager.pools().spec(id).orElseThrow();
+            assertEquals(CoverageLevel.L2, spec.coverage(), id + " is wrapped, not observed");
+            assertEquals(1, spec.minThreads(), id + " owns at least one managed thread");
+            assertFalse(
+                manager.snapshot().pool(id).orElseThrow().degradedReasons()
+                    .contains(DegradedReason.OBSERVE_ONLY),
+                id + " must never be reported as observe only"
+            );
+        }
+
+        // the compute placeholders are L1 only until the adapter registers them at L4: that is a gap
+        // the manager names as a conflict, never as "observed only"
+        for (final PoolId id : List.of(PoolId.COMPUTE, PoolId.COMPUTE_VIRTUAL)) {
+            assertEquals(CoverageLevel.L1, manager.pools().spec(id).orElseThrow().coverage());
+            assertFalse(
+                manager.snapshot().pool(id).orElseThrow().degradedReasons()
+                    .contains(DegradedReason.OBSERVE_ONLY),
+                id + " is always managed, just not by this runtime yet"
+            );
+        }
+
+        // the three pools Paper keeps entirely are the only honest observe-only entries
+        for (final PoolId id : List.of(PoolId.CHAT, PoolId.BACKGROUND, PoolId.SERVICE)) {
+            assertEquals(CoverageLevel.L1, manager.pools().spec(id).orElseThrow().coverage());
+            assertTrue(
+                manager.snapshot().pool(id).orElseThrow().degradedReasons()
+                    .contains(DegradedReason.OBSERVE_ONLY),
+                id + " is owned by Paper, not by the layer"
+            );
+        }
+
+        runtime.shutdown(Duration.ZERO);
+    }
+
+    @Test
     void managementTheRuntimeCannotDeliverIsDegraded() {
-        final ThreadManagementSettings computeConfigured = new ThreadManagementSettings(
-            true,
-            ThreadManagementSettings.Resources.defaults(),
-            ThreadManagementSettings.Lifecycle.defaults(),
-            ThreadManagementSettings.RegionExecution.defaults(),
-            new ThreadManagementSettings.AsyncCompute(true, -1),
-            ThreadManagementSettings.Pools.defaults(),
-            ThreadManagementSettings.Metrics.defaults()
-        );
-        final ThreadManagerRuntime computeRuntime = this.factory.create(computeConfigured);
+        // no compute adapter is wired in this rig, so the L1 compute placeholder is the gap the
+        // manager has to name; there is no switch that could hide it
+        final ThreadManagerRuntime computeRuntime = this.factory.create(ThreadManagementSettings.defaults());
         computeRuntime.start();
         final UnifiedThreadManager computeManager = computeRuntime.manager();
 
@@ -221,15 +257,12 @@ class ThreadManagerRuntimeImplTest {
         computeRuntime.shutdown(Duration.ZERO);
 
         final ThreadManagementSettings regionConfigured = new ThreadManagementSettings(
-            true,
             ThreadManagementSettings.Resources.defaults(),
             ThreadManagementSettings.Lifecycle.defaults(),
             new ThreadManagementSettings.RegionExecution(
-                true,
-                true,
                 ThreadManagementSettings.RegionScheduler.EDF,
                 -1,
-                4,
+                ThreadManagementSettings.RegionExecution.Kairos.defaults(),
                 false
             ),
             ThreadManagementSettings.AsyncCompute.defaults(),

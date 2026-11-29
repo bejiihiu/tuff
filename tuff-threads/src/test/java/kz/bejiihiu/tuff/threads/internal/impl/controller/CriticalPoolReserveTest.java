@@ -134,7 +134,7 @@ class CriticalPoolReserveTest {
             new FakeTopology(16),
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, -1, false),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink

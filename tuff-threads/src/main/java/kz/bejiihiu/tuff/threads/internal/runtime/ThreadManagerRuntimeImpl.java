@@ -92,7 +92,7 @@ final class ThreadManagerRuntimeImpl implements ThreadManagerRuntime {
             new MxBeanThreadCounters(),
             clock,
             sink,
-            metricsConfig(settings),
+            MetricsConfig.from(settings.metrics()),
             settings.resources().reserveCores(),
             this.controller
         );
@@ -208,23 +208,11 @@ final class ThreadManagerRuntimeImpl implements ThreadManagerRuntime {
     }
 
     /**
-     * Builds the sampling policy, honouring both switches that can turn sampling off.
+     * Returns the duration in nanoseconds, saturating instead of throwing.
      *
-     * @param settings effective configuration
-     * @return the policy
+     * @param duration duration to convert
+     * @return nanoseconds, or {@link Long#MAX_VALUE} when the value does not fit
      */
-    private static MetricsConfig metricsConfig(final ThreadManagementSettings settings) {
-        final MetricsConfig base = MetricsConfig.from(settings.metrics());
-        final boolean enabled = base.enabled() && settings.lifecycle().monitorThreads();
-        return new MetricsConfig(
-            enabled,
-            base.perPool(),
-            base.perThread(),
-            base.interval(),
-            base.unregisteredInterval()
-        );
-    }
-
     private static long nanos(final Duration duration) {
         try {
             return duration.toNanos();

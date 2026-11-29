@@ -12,9 +12,11 @@
  * the sampler and finally admission. Nothing blocks, joins or waits in that path, because it runs inside
  * the window where a slow shutdown looks exactly like a hung server.
  *
- * <p>Default pools are registered observe only. Registration makes a pool visible and measurable; it
- * never hands its threads or its queue to the manager. Coverage only rises when a subsystem owner
- * registers a deeper spec on purpose.
+ * <p>Default pools are registered at the depth the layer can deliver, not at a depth a key asks for.
+ * Region execution, chunk generation, chunk IO and network start at L2 because the runtime always wraps
+ * their threads; the compute placeholders stay at L1 until the compute adapter registers them at L4;
+ * chat, the background executor and short lived services stay at L1 because Paper owns them and exposes
+ * no hook to hand them over. Registration never moves a pool's queue or steals its work.
  */
 @NullMarked
 package kz.bejiihiu.tuff.threads.internal.runtime;

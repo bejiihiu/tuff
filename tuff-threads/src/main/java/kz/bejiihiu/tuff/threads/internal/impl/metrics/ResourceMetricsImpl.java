@@ -14,11 +14,10 @@ import kz.bejiihiu.tuff.threads.ThreadSnapshot;
  * {@link ResourceMetrics} over a {@link ResourceSampler}.
  *
  * <p>Every accessor answers from the latest snapshot, so one call site sees one moment and two accessors
- * never disagree. The sampler does the work; this class only chooses what to publish. Two different
- * "nothing to show" cases stay apart: collection switched off publishes a structural snapshot (registered
- * pools with unmeasured values, no probes, no rates) and keeps {@link #enabled()} {@code false}, while a
- * stopped manager publishes the last snapshot that was taken, because {@code UnifiedThreadManager}
- * promises the last known values after {@code STOPPED}.
+ * never disagree. The sampler does the work; this class only chooses what to publish. There is one
+ * "nothing to show" case left: a stopped manager publishes the last snapshot that was taken, because
+ * {@code UnifiedThreadManager} promises the last known values after {@code STOPPED}, and a sampler that
+ * never ran publishes the structural view instead of a zeroed one.
  *
  * <p>Cost: the fast accessors are volatile field reads. {@link #snapshot()} is the only method that may
  * take a pass, and only when the interval elapsed; it never waits for another pass in flight.
@@ -47,8 +46,10 @@ public final class ResourceMetricsImpl implements ResourceMetrics {
     }
 
     @Override
+    @Deprecated(forRemoval = true)
+    @SuppressWarnings("removal")
     public boolean enabled() {
-        return this.sampler.enabled();
+        return true;
     }
 
     @Override

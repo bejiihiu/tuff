@@ -8,10 +8,11 @@ import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
  * Sampling policy of the metrics layer.
  *
  * <p>Collection is unconditional: the sampler runs for the whole life of the manager. The two detail
- * switches come from {@code thread-management.metrics}; the two intervals are not in the settings
- * model, so they live here with defaults that match the design: sample at most once per second, and
- * scan for unaccounted threads at most once per half minute. Both are read on every call, which is
- * what makes the detail switches live reloadable without rebuilding the manager.
+ * switches come from {@code thread-management.metrics} and only decide how much of a pass is
+ * published; there is no value that stops a pass. The two intervals are not in the settings model, so
+ * they live here with defaults that match the design: sample at most once per second, and scan for
+ * unaccounted threads at most once per half minute. Both are read on every call, which is what makes
+ * the detail switches live reloadable without rebuilding the manager.
  *
  * @param perPool              whether pool snapshots and saturation are published
  * @param perThread            whether the per thread list is published
@@ -42,38 +43,6 @@ public record MetricsConfig(
                 "unregisteredInterval must be positive, got " + unregisteredInterval
             );
         }
-    }
-
-    /**
-     * Creates the policy of a reader that still passes the removed collection switch.
-     *
-     * @param enabled              ignored, collection always runs
-     * @param perPool              whether pool snapshots are published
-     * @param perThread            whether the per thread list is published
-     * @param interval             minimum time between two sampling passes
-     * @param unregisteredInterval minimum time between two unaccounted thread scans
-     * @deprecated collection has no switch; call the canonical constructor instead.
-     */
-    @Deprecated(forRemoval = true)
-    public MetricsConfig(
-        final boolean enabled,
-        final boolean perPool,
-        final boolean perThread,
-        final Duration interval,
-        final Duration unregisteredInterval
-    ) {
-        this(perPool, perThread, interval, unregisteredInterval);
-    }
-
-    /**
-     * Reports that the sampler runs.
-     *
-     * @return always {@code true}
-     * @deprecated collection has no switch; the sampler stops only when the manager does.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
     }
 
     /**
