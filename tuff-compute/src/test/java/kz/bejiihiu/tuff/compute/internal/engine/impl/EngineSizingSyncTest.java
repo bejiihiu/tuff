@@ -46,8 +46,8 @@ class EngineSizingSyncTest {
     void aControllerDecisionMovesThePoolGateAndQuotaTogether() throws Exception {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
-            .adaptive(new ComputeSettings.Adaptive(true, 1, -1, millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
+            .adaptive(new ComputeSettings.Adaptive(1, -1, millis(100L), 5, 0.5d, 0.5d, 0.9d))
             .laneWithoutNormalSpill(LANE_PERMITS)
             .grace(Duration.ofSeconds(1))
             .build();
@@ -107,7 +107,7 @@ class EngineSizingSyncTest {
     void aBudgetRaiseLiftsTheCeilingAndAShrinkKeepsEveryTask() throws Exception {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .laneWithoutNormalSpill(LANE_PERMITS)
             .grace(Duration.ofSeconds(1))
             .build();
@@ -135,8 +135,8 @@ class EngineSizingSyncTest {
             assertEquals(1, engine.desiredWorkers(), "a two processor budget leaves one worker");
 
             engine.applyProcessorBudget(6);
-            assertEquals(6, engine.adaptiveController().maxLimit(),
-                "a raised budget lifts the ceiling of the controller");
+            assertEquals(5, engine.adaptiveController().maxLimit(),
+                "a raised budget lifts the ceiling to the budget minus its headroom unit");
             assertEquals(1, engine.desiredWorkers(),
                 "the controller keeps its short-term throttle, so the pool does not jump");
 

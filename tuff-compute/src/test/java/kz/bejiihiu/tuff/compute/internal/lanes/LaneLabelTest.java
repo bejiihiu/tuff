@@ -157,7 +157,7 @@ class LaneLabelTest {
         final SettingsBuilder settings = SettingsBuilder.of("label-jfr")
             .fixedWorkers(1)
             .virtualLane(2, millis(50L), 64)
-            .metrics(new ComputeSettings.Metrics(true, true, Duration.ofSeconds(10L), false, millis(10L)));
+            .metrics(new ComputeSettings.Metrics(true, Duration.ofSeconds(10L), millis(10L)));
         try (Recording recording = new Recording()) {
             recording.enable(TaskSubmittedEvent.class);
             recording.enable(VirtualTaskEvent.class);

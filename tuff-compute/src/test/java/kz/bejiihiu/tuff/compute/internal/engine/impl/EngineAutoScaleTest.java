@@ -35,8 +35,8 @@ class EngineAutoScaleTest {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final ComputeSettings configuration = settings()
             .autoWorkers(1, 12, millis(50L))
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
-            .adaptive(new ComputeSettings.Adaptive(true, 1, 12, millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
+            .adaptive(new ComputeSettings.Adaptive(1, 12, millis(100L), 5, 0.5d, 0.5d, 0.9d))
             .grace(Duration.ofSeconds(1))
             .defaultLane()
             .build();

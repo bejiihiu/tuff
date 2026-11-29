@@ -29,7 +29,7 @@ class EngineAdaptiveTest {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final ComputeSettings configuration = settings()
             .autoWorkers(1, 8, Duration.ofSeconds(30))
-            .adaptive(new ComputeSettings.Adaptive(true, 1, 8, millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .adaptive(new ComputeSettings.Adaptive(1, 8, millis(100L), 5, 0.5d, 0.5d, 0.9d))
             .virtualLane(LANE_PERMITS, millis(50L), 64)
             .build();
         final ComputeEngineImpl compute = engine(configuration, clock);
@@ -63,7 +63,7 @@ class EngineAdaptiveTest {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
         final ComputeSettings configuration = settings()
             .fixedWorkers(4)
-            .adaptive(new ComputeSettings.Adaptive(true, 1, 8, millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .adaptive(new ComputeSettings.Adaptive(1, 8, millis(100L), 5, 0.5d, 0.5d, 0.9d))
             .virtualLane(LANE_PERMITS, millis(50L), 64)
             .build();
         final ComputeEngineImpl compute = engine(configuration, clock);

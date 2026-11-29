@@ -135,20 +135,18 @@ class RegionReliefTest {
 
     @Test
     void theReliefPathIsAlwaysOn() throws Exception {
-        // the deprecated constructor still passes the removed switch as false; it must change nothing
-        this.start(reliefSettingsWithRemovedSwitch(8), 2);
+        this.start(reliefSettings(8), 2);
         final TestOwner owner = new TestOwner();
         final AtomicInteger applies = new AtomicInteger();
         final AtomicReference<Thread> appliedOn = new AtomicReference<>();
         final CountDownLatch applied = new CountDownLatch(1);
 
-        assertTrue(this.relief.enabled(), "relief offloads unconditionally");
         final boolean accepted = this.onRegion(() -> this.relief.submit(
             owner,
             new TestWork("snapshot", 7L, applied, applies, appliedOn, null)
         ));
 
-        assertTrue(accepted, "a healthy pool must take the request whatever the removed switch said");
+        assertTrue(accepted, "a healthy pool must take the request: there is no switch that could refuse it");
         assertTrue(applied.await(10L, TimeUnit.SECONDS));
         assertEquals(1, applies.get());
         assertSame(this.regionThread, appliedOn.get());
@@ -461,7 +459,6 @@ class RegionReliefTest {
         this.start(reliefSettings(8), 2);
         final var consumer = this.scheduler.consumer(RegionRelief.CONSUMER_ID).orElseThrow();
         assertEquals(ComputePriority.NORMAL, consumer.maxPriority());
-        assertTrue(consumer.policy().enabled());
         assertTrue(this.relief.metrics().consumerRegistered());
     }
 
@@ -546,17 +543,6 @@ class RegionReliefTest {
 
     private static RegionReliefSettings reliefSettings(final int cap) {
         return new RegionReliefSettings(cap, 0, RegionReliefSettings.defaultConsumerPolicy());
-    }
-
-    /**
-     * Builds the settings through the deprecated constructor that still passes the removed switch as
-     * {@code false}, so a test can prove the switch is ignored.
-     *
-     * @param cap per-region in-flight cap
-     * @return the settings
-     */
-    private static RegionReliefSettings reliefSettingsWithRemovedSwitch(final int cap) {
-        return new RegionReliefSettings(false, cap, 0, RegionReliefSettings.defaultConsumerPolicy());
     }
 
     private static ConsumerPolicy zeroQueuePolicy() {

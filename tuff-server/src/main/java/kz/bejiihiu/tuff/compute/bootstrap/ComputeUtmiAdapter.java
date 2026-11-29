@@ -255,8 +255,9 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
      * <p>Automatic sizing keeps one processor as headroom, so a budget of {@code N} resolves to
      * {@code N - 1} workers. Reserving cores at the budget level alone would therefore reserve nothing
      * at the worker level whenever {@code min-threads} is already binding; the extra budget unit is
-     * what makes the reserve show up as an actual worker. A fixed pool ignores the budget entirely, so
-     * for it the reserve is only an informational number.
+     * what makes the reserve show up as an actual worker. The engine's hard ceiling counts the same
+     * unit, so a grow cannot take it back under load. A fixed pool ignores the budget entirely, so for
+     * it the reserve is only an informational number.
      *
      * @return the lowest processor budget pressure may apply, never below {@code min-threads}
      */

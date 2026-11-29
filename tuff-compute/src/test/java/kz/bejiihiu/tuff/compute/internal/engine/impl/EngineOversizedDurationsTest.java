@@ -46,8 +46,8 @@ class EngineOversizedDurationsTest {
                 huge
             ),
             new ComputeSettings.Consumers(policy, Map.of(), false),
-            new ComputeSettings.Metrics(true, false, huge, false, huge),
-            new ComputeSettings.Adaptive(false, 1, -1, huge, 20, 0.1d, 0.5d, 0.9d),
+            new ComputeSettings.Metrics(false, huge, huge),
+            new ComputeSettings.Adaptive(1, -1, huge, 20, 0.1d, 0.5d, 0.9d),
             ComputeSettings.Lanes.defaults(),
             huge
         );

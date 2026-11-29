@@ -40,7 +40,7 @@ class EngineShutdownSafetyTest {
             .fixedWorkers(1)
             // the expiring entry is HIGH: it never spills, so it really waits in the queue
             .defaultLane()
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .grace(millis(100L));
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), ComputeClock.system());
         final CountDownLatch workerBusy = new CountDownLatch(1);

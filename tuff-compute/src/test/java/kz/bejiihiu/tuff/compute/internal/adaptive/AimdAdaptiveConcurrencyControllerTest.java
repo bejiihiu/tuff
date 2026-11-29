@@ -362,7 +362,7 @@ class AimdAdaptiveConcurrencyControllerTest {
             base.queue(),
             base.scheduling(),
             base.consumers(),
-            new ComputeSettings.Metrics(true, true, Duration.ofSeconds(10), false, Duration.ofSeconds(1)),
+            new ComputeSettings.Metrics(true, Duration.ofSeconds(10), Duration.ofSeconds(1)),
             base.adaptive(),
             base.shutdownGracePeriod());
     }

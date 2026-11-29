@@ -73,7 +73,7 @@ class ComputeSpiPortsTest {
             .defaultLane();
         final ComputeSettings configured = builder.build();
         final ComputeSettings.Workers workers = configured.workers();
-        final int expectedCeiling = portBudget;
+        final int expectedWorkers = portBudget - 1;
         final ComputeEngineImpl engine = new ComputeEngineImpl(
             configured,
             new EngineTestSupport.FakeClock(),
@@ -87,11 +87,11 @@ class ComputeSpiPortsTest {
         compute.start();
         final CountDownLatch release = new CountDownLatch(1);
         try {
-            assertEquals(expectedCeiling - 1, engine.desiredWorkers(),
+            assertEquals(expectedWorkers, engine.desiredWorkers(),
                 "automatic sizing keeps one processor as headroom inside the port budget");
-            assertEquals(expectedCeiling, engine.adaptiveController().maxLimit(),
-                "the port budget is the ceiling the controller may grow into");
-            assertTrue(expectedCeiling > workers.resolveMaxThreads(Runtime.getRuntime().availableProcessors()));
+            assertEquals(expectedWorkers, engine.adaptiveController().maxLimit(),
+                "the ceiling carries the same headroom unit, so a grow cannot spend it");
+            assertTrue(expectedWorkers > workers.resolveMaxThreads(Runtime.getRuntime().availableProcessors()));
 
             final CompletableFuture<Integer> task = compute.submit(() -> 42);
             assertEquals(42, task.get(10L, TimeUnit.SECONDS), "the pool runs work from the start");
@@ -113,7 +113,7 @@ class ComputeSpiPortsTest {
     void customFactoryBuildsEveryEngineThread() throws Exception {
         final EngineTestSupport.SettingsBuilder builder = settings()
             .autoWorkers(1, 4, Duration.ofSeconds(30))
-            .adaptive(new ComputeSettings.Adaptive(true, 1, 4, millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .adaptive(new ComputeSettings.Adaptive(1, 4, millis(100L), 5, 0.5d, 0.5d, 0.9d))
             .grace(millis(100L));
         final RecordingThreads threads = new RecordingThreads();
         final ComputeEngineImpl engine = new ComputeEngineImpl(

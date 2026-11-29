@@ -413,10 +413,10 @@ final class LaneTestSupport {
             true
         );
         private ComputeSettings.Metrics metrics =
-            new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10L), false, millis(10L));
+            new ComputeSettings.Metrics(false, Duration.ofSeconds(10L), millis(10L));
         private ComputeSettings.Adaptive adaptive = ComputeSettings.Adaptive.defaults();
         private ComputeSettings.Lanes lanes = new ComputeSettings.Lanes(
-            new ComputeSettings.Lanes.Virtual(true, true, true, 8, millis(50L), 64));
+            new ComputeSettings.Lanes.Virtual(8, millis(50L), 64));
         private Duration grace = Duration.ofSeconds(5L);
 
         SettingsBuilder(final String tag) {

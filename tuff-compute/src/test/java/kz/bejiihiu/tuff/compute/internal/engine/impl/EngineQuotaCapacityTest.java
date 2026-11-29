@@ -36,7 +36,7 @@ class EngineQuotaCapacityTest {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
             .virtualLane(LANE_PERMITS, millis(50L), 64)
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .grace(Duration.ofSeconds(1))
             .build();
         final ComputeEngineImpl engine = engine(built, new EngineTestSupport.FakeClock(), 3);
@@ -73,7 +73,7 @@ class EngineQuotaCapacityTest {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
             .virtualLane(LANE_PERMITS, millis(50L), 64)
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .grace(Duration.ofSeconds(1))
             .build();
         final ComputeEngineImpl engine = engine(built, new EngineTestSupport.FakeClock(), 4);

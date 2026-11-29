@@ -241,6 +241,10 @@ public record ComputeSettings(
          * threads, chunk workers, IO threads and headroom, so the scheduler must not subtract them
          * again.
          *
+         * <p>The same headroom unit caps the engine's hard ceiling, not only this starting size: a pool
+         * that grew into the last unit would silently undo the reserve
+         * {@code ComputeUtmiAdapter.reliefBudgetFloor} protects under tick pressure.
+         *
          * @param availableProcessors processors available to the scheduler (the engine budget), at least {@code 1}
          * @return the initial number of workers, always between {@code 1} and the resolved maximum
          * @throws IllegalArgumentException if {@code availableProcessors} is not positive

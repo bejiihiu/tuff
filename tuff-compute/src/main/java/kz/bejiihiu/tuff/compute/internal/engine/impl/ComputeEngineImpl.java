@@ -660,9 +660,9 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             return;
         }
         final int requested = controller.evaluate();
-        // the processor budget is a hard ceiling, not the size the budget resolved at construction: an
-        // automatic pool starts one processor short and is allowed to grow into the rest when the
-        // queue asks for it. Capping at resolveThreadCount would freeze the pool at its start size.
+        // the ceiling is the budget minus the headroom unit, so growing into it cannot spend the unit
+        // reliefBudgetFloor reserves for the relief path. resolveThreadCount counts the same unit, which
+        // is why an automatic pool starts exactly on this ceiling and only moves when the budget moves.
         final int limit = Math.min(requested, this.ceilingFor(this.processorBudget));
         if (limit == this.appliedLimit.get()) {
             return;
@@ -774,20 +774,30 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     /**
      * Resolves the hard worker ceiling for a processor budget.
      *
-     * <p>With {@code maxThreads == -1} the ceiling is the budget itself, so raising the budget later
-     * can still grow the pool; an explicit {@code maxThreads} stays the ceiling and is only clamped
-     * by the budget, never widened by it. {@code minThreads} is always the floor, because a pool that
-     * cannot reach its configured minimum would not be sized the way the administrator asked.
+     * <p>One rule, shared with {@link ComputeSettings.Workers#resolveThreadCount(int)} and with
+     * {@code ComputeUtmiAdapter.reliefBudgetFloor}: an automatically sized pool keeps <b>one processor
+     * of headroom</b>, so a budget of {@code N} never runs more than {@code N - 1} workers. That is what
+     * makes the floor meaningful - the relief budget floor adds the same unit on top of
+     * {@code min-threads + reserved-cores}, and this ceiling is what stops a later grow from spending it.
+     *
+     * <p>An explicit {@code maxThreads} is the ceiling and is only clamped by the budget, never widened
+     * by it. A fixed {@code threads} count is not automatic sizing, so it keeps the budget as its
+     * ceiling exactly as before. {@code min-threads} is always the floor, because a pool that cannot
+     * reach its configured minimum would not be sized the way the administrator asked.
      *
      * @param budget processors available to the engine, at least {@code 1}
      * @return the hard worker ceiling for that budget
      */
     private int ceilingFor(final int budget) {
         final ComputeSettings.Workers workers = this.settings.workers();
-        final boolean automaticCeiling = workers.maxThreads() == -1;
-        final int resolved = automaticCeiling
-            ? workers.resolveMaxThreads(budget)
-            : Math.min(workers.maxThreads(), budget);
+        final int resolved;
+        if (workers.maxThreads() != -1) {
+            resolved = Math.min(workers.maxThreads(), budget);
+        } else if (workers.automaticThreadCount()) {
+            resolved = budget - 1;
+        } else {
+            resolved = budget;
+        }
         return Math.max(1, Math.max(workers.minThreads(), resolved));
     }
 
@@ -876,6 +886,9 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             newPool::activeWorkers,
             CpuUtilizationProbe::sample
         );
+        // the engine owns the ceiling rule (budget minus the headroom unit); the controller only
+        // mirrors it, so it must not keep the one it derived on its own from the raw budget
+        controller.updateCeiling(this.workerCeiling);
         this.adaptive = controller;
         this.replayConsumers();
     }

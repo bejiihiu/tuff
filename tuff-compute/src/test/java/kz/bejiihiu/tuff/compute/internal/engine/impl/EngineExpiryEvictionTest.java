@@ -78,7 +78,7 @@ class EngineExpiryEvictionTest {
             .fixedWorkers(1)
             // the victim is HIGH: it never spills onto the virtual lane, so it really waits
             .defaultLane()
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .build();
         final ComputeEngineImpl engine = new ComputeEngineImpl(configuration, ComputeClock.system(), EngineTestSupport.PROCESSORS);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
