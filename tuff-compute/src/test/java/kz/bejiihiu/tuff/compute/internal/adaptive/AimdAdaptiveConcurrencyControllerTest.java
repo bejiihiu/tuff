@@ -25,6 +25,7 @@ import static kz.bejiihiu.tuff.compute.internal.adaptive.AdaptiveTestSupport.fix
 import static kz.bejiihiu.tuff.compute.internal.adaptive.AdaptiveTestSupport.settings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @Timeout(60)
@@ -174,21 +175,21 @@ class AimdAdaptiveConcurrencyControllerTest {
     }
 
     @Test
-    void disabledControllerNeverMoves() {
+    void theControllerAlwaysSteers() {
         final TestComputeClock clock = new TestComputeClock();
+        // the removed switch is still passed here, and it must not be able to freeze the controller
         final AimdAdaptiveConcurrencyController controller =
             controller(settings(automatic(1, 8), false, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 4);
 
-        for (int window = 0; window < 5; window++) {
-            clock.advance(WINDOW);
-            feed(controller, 100, 1L, 50L);
-            controller.onQueueState(50, 8192);
-            assertEquals(4, controller.evaluate());
-            assertEquals(DecisionReason.DISABLED, controller.lastDecisionReason());
-        }
-
-        assertFalse(controller.enabled());
+        assertTrue(controller.enabled(), "automatic concurrency has no off switch");
         assertEquals(4, controller.currentLimit());
+
+        clock.advance(WINDOW);
+        feed(controller, 100, 1L, 50L);
+        controller.onQueueState(50, 8192);
+        controller.evaluate();
+        assertNotEquals(DecisionReason.DISABLED, controller.lastDecisionReason(),
+            "a calm window must be judged, not skipped");
     }
 
     @Test

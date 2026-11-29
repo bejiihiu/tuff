@@ -73,7 +73,7 @@ class JfrThreadSinkTest {
             assertEquals(100L, state.getLong("queueCapacity"));
             assertEquals(0.25d, state.getDouble("cpuLoad"), 1.0e-9d);
             assertEquals("BUSY", state.getString("saturation"));
-            assertEquals("METRICS_UNAVAILABLE", state.getString("degradedReasons"));
+            assertEquals("", state.getString("degradedReasons"), "no reason is invented for a healthy pool");
 
             final RecordedEvent created = single(events, "tuff.threads.ThreadCreated");
             assertEquals(42L, created.getLong("threadId"));
@@ -153,7 +153,7 @@ class JfrThreadSinkTest {
             0L,
             0.25d,
             new SaturationReport(PoolId.COMPUTE, 0.75d, 0.12d, 12L, 0L, SaturationReport.Level.BUSY),
-            List.of(DegradedReason.METRICS_UNAVAILABLE)
+            List.of()
         );
     }
 

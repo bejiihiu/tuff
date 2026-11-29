@@ -58,34 +58,24 @@ class LoadSheddingTest {
     }
 
     @Test
-    void withTheFlagOffPressureChangesNothing() throws InterruptedException {
-        final ResourceControllerImpl controller = this.controller(false, this.compute(1, 2), this.network(1));
-        final Lease network = controller.acquire(LeaseRequest.immediate(NETWORK, this.deadline()));
-        final List<Lease> compute = this.hold(controller, COMPUTE, 2);
-        final Thread waiter = this.waiter(controller, NETWORK, Duration.ofMinutes(1));
-        waiter.start();
-        awaitWaiting(controller, NETWORK, 1);
-
-        assertThrows(
-            LeaseTimeoutException.class,
-            () -> controller.acquire(LeaseRequest.immediate(COMPUTE, this.deadline())),
-            "the pool is at its capacity; the flag must not hand it more"
-        );
+    void thePolicyIsAlwaysEvaluated() {
+        final ResourceControllerImpl controller = this.controller(this.compute(1, 2), this.network(1));
 
         final SheddingReport report = controller.sheddingReport();
-        assertFalse(report.enabled());
+        assertTrue(report.enabled(), "load shedding has no off switch");
         assertFalse(report.active());
         assertEquals(0, report.shedCores());
         assertTrue(report.pools().isEmpty());
-        assertEquals(2, controller.budget(COMPUTE).orElseThrow().cores(), "the budget is untouched");
-        assertEquals(List.of(), controller.degradedReasons(COMPUTE));
+        assertEquals(SheddingReport.State.ARMED, report.state(),
+            "this rig's network pool can lease, so the policy is armed and simply has nothing to shed");
+        assertEquals(2, controller.budget(COMPUTE).orElseThrow().cores(), "an idle policy is not a second budget");
 
-        this.cleanUp(controller, waiter, network, compute);
+        controller.close();
     }
 
     @Test
     void pressureWithholdsACoreFromTheBackgroundPool() throws InterruptedException {
-        final ResourceControllerImpl controller = this.controller(true, this.compute(1, 2), this.network(1));
+        final ResourceControllerImpl controller = this.controller(this.compute(1, 2), this.network(1));
         final Lease network = controller.acquire(LeaseRequest.immediate(NETWORK, this.deadline()));
         final List<Lease> compute = this.hold(controller, COMPUTE, 2);
         final Thread waiter = this.waiter(controller, NETWORK, Duration.ofMinutes(1));
@@ -123,7 +113,7 @@ class LoadSheddingTest {
 
     @Test
     void theWithheldCoreComesBackAfterTheQueueCalms() throws InterruptedException {
-        final ResourceControllerImpl controller = this.controller(true, this.compute(1, 2), this.network(1));
+        final ResourceControllerImpl controller = this.controller(this.compute(1, 2), this.network(1));
         final Lease network = controller.acquire(LeaseRequest.immediate(NETWORK, this.deadline()));
         final List<Lease> compute = this.hold(controller, COMPUTE, 2);
         final Thread waiter = this.waiter(controller, NETWORK, Duration.ofMinutes(1));
@@ -164,7 +154,7 @@ class LoadSheddingTest {
 
     @Test
     void theShedStopsAtTheDeclaredMinimum() throws InterruptedException {
-        final ResourceControllerImpl controller = this.controller(true, this.compute(1, 3), this.network(1));
+        final ResourceControllerImpl controller = this.controller(this.compute(1, 3), this.network(1));
         final Lease network = controller.acquire(LeaseRequest.immediate(NETWORK, this.deadline()));
         final List<Lease> compute = this.hold(controller, COMPUTE, 3);
         final Thread waiter = this.waiter(controller, NETWORK, Duration.ofMinutes(1));
@@ -196,23 +186,26 @@ class LoadSheddingTest {
     }
 
     @Test
-    void theCriticalReserveIsTheSameWithSheddingOnAndOff() {
-        final ResourceControllerImpl shedding = this.controller(true, this.compute(1, 2), this.network(2));
-        final ResourceControllerImpl plain = this.controller(false, this.compute(1, 2), this.network(2));
+    void theCriticalReserveIsTheSameWithAndWithoutPressure() {
+        final ResourceControllerImpl idle = this.controller(this.compute(1, 2), this.network(2));
+        final ResourceControllerImpl shedding = this.controller(this.compute(1, 2), this.network(2));
 
-        // no pressure: the switch is a policy for emergencies, not a second budget
-        assertEquals(plain.criticalReserve(), shedding.criticalReserve());
-        assertEquals(plain.usableCores(), shedding.usableCores());
-        assertEquals(plain.budget(COMPUTE), shedding.budget(COMPUTE));
-        assertEquals(plain.budgetLedger(), shedding.budgetLedger());
+        // no pressure: the policy is for emergencies, not a second budget
+        assertEquals(idle.criticalReserve(), shedding.criticalReserve());
+        assertEquals(idle.usableCores(), shedding.usableCores());
+        assertEquals(idle.budget(COMPUTE), shedding.budget(COMPUTE));
+        assertEquals(idle.budgetLedger(), shedding.budgetLedger());
         assertEquals(0, shedding.sheddingReport().shedCores());
-        assertFalse(plain.sheddingReport().enabled());
+        assertTrue(idle.sheddingReport().enabled());
         assertTrue(shedding.sheddingReport().enabled());
+
+        idle.close();
+        shedding.close();
     }
 
     @Test
     void concurrentTrafficUnderSheddingDoesNotLeakPermits() throws InterruptedException {
-        final ResourceControllerImpl controller = this.controller(true, this.compute(1, 4), this.network(1));
+        final ResourceControllerImpl controller = this.controller(this.compute(1, 4), this.network(1));
         final int workers = 6;
         final int iterations = 120;
         final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -269,7 +262,7 @@ class LoadSheddingTest {
             ResourceBudget.fixed(1, 0)
         );
         final ResourceControllerImpl controller = this.controller(
-            true, this.compute(1, 2), networkBelowCapacityCoverage
+            this.compute(1, 2), networkBelowCapacityCoverage
         );
         final List<Lease> compute = this.hold(controller, COMPUTE, 2);
 
@@ -284,7 +277,7 @@ class LoadSheddingTest {
         }
 
         final SheddingReport report = controller.sheddingReport();
-        assertTrue(report.enabled(), "the flag is on");
+        assertTrue(report.enabled(), "the policy is always evaluated");
         assertEquals(SheddingReport.State.DORMANT, report.state(),
             "region and network are at most L2, so nothing can ever be shed");
         assertFalse(report.active());
@@ -324,7 +317,7 @@ class LoadSheddingTest {
         }
     }
 
-    private ResourceControllerImpl controller(final boolean loadShedding, final PoolSpec... specs) {
+    private ResourceControllerImpl controller(final PoolSpec... specs) {
         final FakePoolRegistry registry = new FakePoolRegistry();
         for (final PoolSpec spec : specs) {
             registry.register(spec);
@@ -333,7 +326,7 @@ class LoadSheddingTest {
             new FakeTopology(16),
             registry,
             this.threads,
-            new ThreadManagementSettings.Resources(true, 1, -1, loadShedding),
+            new ThreadManagementSettings.Resources(1, -1),
             BudgetDeductions.none(),
             this.clock,
             this.sink
@@ -397,3 +390,4 @@ class LoadSheddingTest {
         assertEquals(expected, controller.waiting(pool), "waiter never parked in pool '" + pool + "'");
     }
 }
+

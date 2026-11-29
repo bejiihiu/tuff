@@ -72,9 +72,9 @@ class EngineConsumerTest {
 
             assertTrue(compute.unregisterConsumer("doomed"));
             final ComputeCancelledException cancelledOne = cancellationOf(queuedOne);
-            assertEquals(ComputeCancelledException.Reason.CONSUMER_DISABLED, cancelledOne.reason());
+            assertEquals(ComputeCancelledException.Reason.CONSUMER_UNREGISTERED, cancelledOne.reason());
             assertEquals(
-                ComputeCancelledException.Reason.CONSUMER_DISABLED,
+                ComputeCancelledException.Reason.CONSUMER_UNREGISTERED,
                 cancellationOf(queuedTwo).reason()
             );
 
@@ -122,7 +122,7 @@ class EngineConsumerTest {
             assertTrue(compute.unregisterConsumer("running"));
 
             final ComputeCancelledException cancelled = cancellationOf(queued);
-            assertEquals(ComputeCancelledException.Reason.CONSUMER_DISABLED, cancelled.reason());
+            assertEquals(ComputeCancelledException.Reason.CONSUMER_UNREGISTERED, cancelled.reason());
             final ComputeRejectedException unknown = assertThrows(
                 ComputeRejectedException.class,
                 () -> compute.submit("running", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> "late")

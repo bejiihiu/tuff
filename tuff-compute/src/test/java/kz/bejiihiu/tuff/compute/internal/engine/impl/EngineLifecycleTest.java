@@ -145,20 +145,20 @@ class EngineLifecycleTest {
     }
 
     @Test
-    void disabledSchedulerRunsWithoutThreadsAndRejectsWithItsOwnReason() {
+    void theRemovedSwitchCannotKeepThePoolFromStarting() throws Exception {
         final EngineTestSupport.SettingsBuilder builder = settings().enabled(false).noVirtualLane();
         final String prefix = builder.prefix();
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
-        assertEquals(SchedulerState.RUNNING, compute.state());
-        assertTrue(engineThreadNames(prefix).isEmpty(), "a disabled scheduler must not create threads");
-        final ComputeRejectedException rejected = assertThrows(
-            ComputeRejectedException.class,
-            () -> compute.submit(() -> 1)
-        );
-        assertEquals(ComputeRejectedException.Reason.SCHEDULER_DISABLED, rejected.reason());
-        compute.shutdown();
+        try {
+            assertEquals(SchedulerState.RUNNING, compute.state());
+            assertFalse(engineThreadNames(prefix).isEmpty(), "workers start whatever the old key said");
+            assertEquals(1, compute.submit(() -> 1).get(10L, TimeUnit.SECONDS));
+        } finally {
+            compute.shutdown();
+            assertTrue(assertAwait(compute, Duration.ofSeconds(10)));
+        }
         assertEquals(SchedulerState.TERMINATED, compute.state());
-        assertTrue(engineThreadNames(prefix).isEmpty());
+        awaitNoEngineThreads(prefix, Duration.ofSeconds(5));
     }
 
     @Test
