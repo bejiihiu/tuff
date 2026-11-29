@@ -143,8 +143,10 @@ OUR_ADDED=$(
 # the thread layer.
 expect_our_seam() {
   local needle="$1" what="$2"
-  printf '%s\n' "$OUR_ADDED" | grep -qF -- "$needle" \
-    || fail "our Tuff patches no longer add the $what seam ('$needle'). The applied guard checks it again, but losing it here means a Tuff patch was rebuilt wrong."
+  case "$OUR_ADDED" in
+    *"$needle"*) ;;
+    *) fail "our Tuff patches no longer add the $what seam ('$needle'). The applied guard checks it again, but losing it here means a Tuff patch was rebuilt wrong." ;;
+  esac
 }
 
 expect_our_seam 'TickObservers.observer()' 'tick observer call'
