@@ -53,7 +53,9 @@ thread-management:
 
 - **Whole section, once, at startup.** The runtime bakes its pool set and its sampling policy in at
   `start()`. Every key of this section is restart-only and `/tuff reload` lists changed keys as "takes
-  effect after a restart"; nothing here is applied to a live manager.
+  effect after a restart"; nothing here is applied to a live manager. The sampler reads its policy object
+  on every pass, but that object is built once from this section, so `metrics.per-pool` and
+  `metrics.per-thread` are fixed for the lifetime of the manager and flipping them needs a restart.
 - **Unknown keys are reported and ignored**, one console line each. A key that cannot be read keeps
   its default and reports the reason.
 - **Validation is per section.** A section whose values contradict each other (a negative reserve, an
