@@ -819,11 +819,6 @@ class RegionReliefTest {
         }
 
         @Override
-        public boolean cancel(final long taskId) {
-            throw new AssertionError("not used by this test");
-        }
-
-        @Override
         public ComputeConsumer registerConsumer(final ComputeConsumer consumer) {
             throw new AssertionError("not used by this test");
         }
@@ -929,11 +924,6 @@ class RegionReliefTest {
 
         @Override
         public boolean awaitTermination(final Duration timeout) {
-            throw new AssertionError("not used by this test");
-        }
-
-        @Override
-        public boolean cancel(final long taskId) {
             throw new AssertionError("not used by this test");
         }
 

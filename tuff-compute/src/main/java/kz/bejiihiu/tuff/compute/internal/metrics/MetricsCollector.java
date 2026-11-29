@@ -1,6 +1,5 @@
 package kz.bejiihiu.tuff.compute.internal.metrics;
 
-import java.util.Map;
 import kz.bejiihiu.tuff.compute.ComputeCancelledException;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputeRejectedException;
@@ -132,7 +131,7 @@ public interface MetricsCollector {
     /**
      * Records that a consumer is gone.
      *
-     * <p>Its last snapshot is kept for diagnostics until {@link #reset()}.
+     * <p>Its last snapshot is kept for diagnostics.
      *
      * @param consumerId id of the removed consumer
      */
@@ -146,26 +145,12 @@ public interface MetricsCollector {
     SchedulerMetrics schedulerMetrics();
 
     /**
-     * Returns snapshots of all consumers, including unregistered ones.
-     *
-     * @return immutable map of consumer id to snapshot
-     */
-    Map<String, ConsumerMetrics> consumerMetrics();
-
-    /**
      * Returns the snapshot of one consumer.
      *
      * @param consumerId consumer to look up
      * @return the snapshot, or {@code null} if that consumer was never registered
      */
     ConsumerMetrics consumerMetrics(String consumerId);
-
-    /**
-     * Drops every counter, gauge and consumer snapshot.
-     *
-     * <p>Called when the scheduler is reset or restarted.
-     */
-    void reset();
 
     /**
      * Releases any resources held by the collector, for example the periodic JFR sampler.

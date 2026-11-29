@@ -567,69 +567,9 @@ public final class ComputeMetricsCollector implements MetricsCollector {
     }
 
     @Override
-    public Map<String, ConsumerMetrics> consumerMetrics() {
-        if (this.counters == null) {
-            return Map.of();
-        }
-        final Instant capturedAt = this.clock.instant();
-        final Map<String, ConsumerMetrics> snapshots = new HashMap<>();
-        final int capacity = this.executionCapacity.getAsInt();
-        for (final ConsumerState state : this.consumers.values()) {
-            snapshots.put(state.consumerId, state.snapshot(capturedAt, capacity));
-        }
-        return Map.copyOf(snapshots);
-    }
-
-    @Override
     public @Nullable ConsumerMetrics consumerMetrics(final String consumerId) {
         final ConsumerState state = this.consumers.get(consumerId);
         return state == null ? null : state.snapshot(this.clock.instant(), this.executionCapacity.getAsInt());
-    }
-
-    @Override
-    public synchronized void reset() {
-        if (this.hasLiveTasks()) {
-            // zeroing a live counter makes every later decrement wrong, so refuse instead of
-            // silently breaking the invariant until the next restart
-            throw new IllegalStateException(
-                "cannot reset compute metrics while tasks are queued or running; stop the scheduler first"
-            );
-        }
-        this.counters = new GlobalCounters(this.clock, this.throughputWindow);
-        this.consumers.clear();
-        this.queuedTasks = 0;
-        this.queueCapacity = this.configuredCapacity;
-        this.totalWorkers = 0;
-        this.activeWorkers = 0;
-        this.idleWorkers = 0;
-        this.concurrencyLimit = 0;
-        this.peakWorkers = 0;
-        this.cpuUtilization = Double.NaN;
-    }
-
-    /**
-     * Checks whether any lifecycle-derived counter still describes live work.
-     *
-     * <p>Sampled gauges are deliberately ignored: a stale queue depth sample is harmless, a zeroed
-     * active counter is not.
-     *
-     * @return {@code true} if a task is queued or running according to this collector
-     */
-    private boolean hasLiveTasks() {
-        final GlobalCounters current = this.counters;
-        if (current != null) {
-            for (final LongAdder depth : current.queuedByPriority) {
-                if (depth.sum() != 0L) {
-                    return true;
-                }
-            }
-        }
-        for (final ConsumerState state : this.consumers.values()) {
-            if (state.active.sum() != 0L || state.queued.sum() != 0L) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override

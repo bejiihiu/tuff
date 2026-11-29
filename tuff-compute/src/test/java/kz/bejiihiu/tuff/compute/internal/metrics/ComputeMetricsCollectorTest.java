@@ -266,12 +266,6 @@ class ComputeMetricsCollectorTest {
         snapshot = collector.schedulerMetrics();
         assertEquals(4, snapshot.peakWorkers());
         assertEquals(2, snapshot.totalWorkers());
-
-        collector.reset();
-        snapshot = collector.schedulerMetrics();
-        assertEquals(0, snapshot.queuedTasks());
-        assertEquals(0, snapshot.totalWorkers());
-        assertEquals(0, snapshot.peakWorkers());
     }
 
     @Test
@@ -364,22 +358,6 @@ class ComputeMetricsCollectorTest {
         assertEquals(expected, snapshot.consumer("a").orElseThrow().completedTasks() + snapshot.consumer("b").orElseThrow().completedTasks());
         assertEquals(0, snapshot.consumer("a").orElseThrow().activeTasks());
         assertEquals(0, snapshot.consumer("b").orElseThrow().activeTasks());
-    }
-
-    @Test
-    void resetIsRefusedWhileATaskIsQueuedOrRunning() {
-        final ComputeMetricsCollector collector = this.collector(true, false, new MetricsFixtures.FakeClock());
-        collector.onConsumerRegistered(MetricsFixtures.consumer("chunk"), 4);
-        collector.onSubmitted(MetricsFixtures.entry(1L, "chunk", ComputePriority.NORMAL));
-        collector.onStarted(MetricsFixtures.entry(1L, "chunk", ComputePriority.NORMAL), 5L);
-
-        assertThrows(IllegalStateException.class, collector::reset, "a live task must not be wiped by reset");
-        assertEquals(1, collector.consumerMetrics("chunk").activeTasks());
-
-        collector.onCompleted(MetricsFixtures.entry(1L, "chunk", ComputePriority.NORMAL), 5L);
-        collector.reset();
-        assertEquals(0L, collector.schedulerMetrics().submittedTasks());
-        assertTrue(collector.consumerMetrics().isEmpty());
     }
 
     @Test

@@ -440,12 +440,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     @Override
-    public boolean cancel(final long taskId) {
-        final TaskHandle<?> handle = this.handles.get(taskId);
-        return handle != null && handle.cancel();
-    }
-
-    @Override
     public ComputeConsumer registerConsumer(final ComputeConsumer consumer) {
         Preconditions.requireNonNull(consumer, "consumer");
         if (this.state.get() == AsyncComputeScheduler.SchedulerState.TERMINATED) {

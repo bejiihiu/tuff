@@ -86,14 +86,6 @@ public interface ComputeEngine {
     <T> ComputeTaskHandle<T> enqueue(ComputeRequest<T> request);
 
     /**
-     * Requests cancellation of a task by id.
-     *
-     * @param taskId id of the task
-     * @return {@code true} if the task was found and moved to the cancelled state
-     */
-    boolean cancel(long taskId);
-
-    /**
      * Registers or replaces a consumer.
      *
      * @param consumer consumer to register

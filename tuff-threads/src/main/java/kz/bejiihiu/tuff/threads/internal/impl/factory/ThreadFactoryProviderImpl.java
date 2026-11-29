@@ -114,31 +114,6 @@ public final class ThreadFactoryProviderImpl implements ThreadFactoryProvider {
         };
     }
 
-    /**
-     * Wraps an existing factory so every thread it builds is accounted while its body runs.
-     *
-     * <p>This is the adaptation path for pools whose threads cannot be built by the manager at all,
-     * most notably Folia's region scheduler: the delegate keeps constructing its own subclass in its
-     * own group with its own handler, and only the body it is given goes through
-     * {@link #wrap(ThreadSpec, Runnable)}. Class, group, daemon flag and handler of the returned
-     * thread are therefore exactly what the delegate produced, and registration happens when the body
-     * starts rather than when the thread object is created.
-     *
-     * @param spec     registered pool description, only its pool is used
-     * @param delegate factory that actually builds the threads
-     * @return a factory that wraps the body it is handed before delegating
-     * @throws NullPointerException  if a reference is {@code null}
-     * @throws IllegalStateException if the pool is not registered or is not at
-     *                               {@link CoverageLevel#L2} or deeper
-     */
-    public ThreadFactory wrapFactory(final ThreadSpec spec, final ThreadFactory delegate) {
-        Objects.requireNonNull(spec, "spec");
-        Objects.requireNonNull(delegate, "delegate");
-        this.requirePool(spec.pool(), false);
-
-        return body -> delegate.newThread(this.wrap(spec, body));
-    }
-
     @Override
     public Optional<PoolId> poolOf(final Thread thread) {
         Objects.requireNonNull(thread, "thread");

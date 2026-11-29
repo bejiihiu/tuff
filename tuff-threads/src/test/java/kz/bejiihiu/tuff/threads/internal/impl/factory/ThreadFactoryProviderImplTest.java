@@ -3,7 +3,6 @@ package kz.bejiihiu.tuff.threads.internal.impl.factory;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicReference;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.PoolId;
@@ -168,37 +167,6 @@ class ThreadFactoryProviderImplTest {
         assertSame(group, seenGroup.get());
         assertSame(handler, seenHandler.get());
         assertTrue(this.provider.poolOf(thread).isEmpty());
-    }
-
-    @Test
-    void wrapFactoryKeepsTheDelegateThreadShape() throws InterruptedException {
-        final ThreadGroup group = new ThreadGroup("delegate-group");
-        final Thread.UncaughtExceptionHandler handler = (thread, error) -> { };
-        final ThreadFactory delegate = body -> {
-            final Thread thread = new CustomTickThread(group, body, "delegated-thread");
-            thread.setUncaughtExceptionHandler(handler);
-            return thread;
-        };
-        final ThreadSpec spec = ThreadSpec.of(POOL, "delegated", HANDLER);
-        final AtomicReference<Optional<PoolId>> seen = new AtomicReference<>();
-
-        final Thread thread = this.provider.wrapFactory(spec, delegate).newThread(
-            () -> seen.set(this.provider.poolOf(Thread.currentThread()))
-        );
-
-        assertSame(CustomTickThread.class, thread.getClass());
-        assertSame(group, thread.getThreadGroup());
-        assertSame(handler, thread.getUncaughtExceptionHandler());
-        // registration happens when the body runs, not when the factory is called
-        assertTrue(this.provider.poolOf(thread).isEmpty());
-
-        thread.start();
-        thread.join();
-
-        assertEquals(Optional.of(POOL), seen.get());
-        assertTrue(this.provider.poolOf(thread).isEmpty());
-        assertEquals(1, this.sink.created());
-        assertEquals(1, this.sink.terminated());
     }
 
     @Test
