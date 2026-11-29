@@ -564,8 +564,8 @@ public record ThreadManagementSettings(
         /**
          * Creates compute settings of a reader that still passes the removed switches.
          *
-         * @param managed    ignored, the pool is always managed
-         * @param maxThreads ignored, the worker keys of {@code async-compute} own the ceiling
+         * @param managed      ignored, the pool is always managed
+         * @param maxThreads   ignored, the worker keys of {@code async-compute} own the ceiling
          * @param tickPressure the pressure policy
          * @deprecated the aliases and the duplicate ceiling are gone.
          */

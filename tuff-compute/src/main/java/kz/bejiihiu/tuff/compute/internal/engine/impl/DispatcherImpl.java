@@ -494,11 +494,6 @@ final class DispatcherImpl implements Dispatcher {
     }
 
     /**
-     * Returns how many entries currently sit outside the queue in carry slots or the orphan pool.
-     *
-     * @return dispatcher-owned entries that have not started
-     */
-    /**
      * Returns how many entries are out of the queue but not started, carried or orphaned.
      *
      * <p>Diagnostics and leak tests use it; a terminated engine must report zero.

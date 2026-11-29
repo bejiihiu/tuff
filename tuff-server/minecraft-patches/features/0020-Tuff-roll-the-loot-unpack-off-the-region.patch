@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Sun, 29 Nov 2026 16:12:01 +0500
+Subject: [PATCH] Tuff: roll the loot unpack off the region
+
+
+diff --git a/net/minecraft/world/RandomizableContainer.java b/net/minecraft/world/RandomizableContainer.java
+index 761fc01577565525c79ad67c7de32e02a56f227e..1a3479dafb60b4e28dd244caff3a732c61944652 100644
+--- a/net/minecraft/world/RandomizableContainer.java
++++ b/net/minecraft/world/RandomizableContainer.java
+@@ -77,6 +77,11 @@ public interface RandomizableContainer extends Container {
+     }
+     default void unpackLootTable(@Nullable final Player player, final boolean forceClearLootTable) {
+         // Paper end - LootTable API
++        // Tuff start - the roll of the loot table can run on a compute worker
++        if (kz.bejiihiu.tuff.async.loot.LootUnpack.tryUnpack(this, player, forceClearLootTable)) {
++            return;
++        }
++        // Tuff end
+         Level level = this.getLevel();
+         BlockPos worldPosition = this.getBlockPos();
+         ResourceKey<LootTable> lootTableKey = this.getLootTable();
+@@ -112,6 +117,12 @@ public interface RandomizableContainer extends Container {
+         return null; // some containers don't really have a "replenish" ability like decorated pots
+     }
+ 
++    // Tuff start - state of the offloaded unpack, only the containers that live in a level have one
++    default kz.bejiihiu.tuff.async.loot.@Nullable LootUnpackState lootUnpackState() {
++        return null;
++    }
++    // Tuff end
++
+     default com.destroystokyo.paper.loottable.PaperLootableInventory getLootableInventory() {
+         org.bukkit.block.Block block = org.bukkit.craftbukkit.block.CraftBlock.at(java.util.Objects.requireNonNull(this.getLevel(), "Cannot manage loot tables on block entities not in world"), this.getBlockPos());
+         return (com.destroystokyo.paper.loottable.PaperLootableInventory) block.getState(false);
+diff --git a/net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity.java b/net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity.java
+index faf981df98da55923e0ff3282b28082022c7753e..fbff20866bc6d8a76767c3e6ee88c2057ebfadc0 100644
+--- a/net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/RandomizableContainerBlockEntity.java
+@@ -127,4 +127,14 @@ public abstract class RandomizableContainerBlockEntity extends BaseContainerBloc
+         return this.lootableData;
+     }
+     // Paper end - LootTable API
++
++    // Tuff start - state of the offloaded unpack, one per container
++    private final kz.bejiihiu.tuff.async.loot.LootUnpackState tuffLootUnpack =
++        new kz.bejiihiu.tuff.async.loot.LootUnpackState();
++
++    @Override
++    public kz.bejiihiu.tuff.async.loot.LootUnpackState lootUnpackState() {
++        return this.tuffLootUnpack;
++    }
++    // Tuff end
+ }
+diff --git a/net/minecraft/world/level/storage/loot/LootTable.java b/net/minecraft/world/level/storage/loot/LootTable.java
+index 10c384c5c828115f361f6e3b2c4114ba167a027f..eac2bcdbdf9e6886c67a28171633ddf9eca5bb83 100644
+--- a/net/minecraft/world/level/storage/loot/LootTable.java
++++ b/net/minecraft/world/level/storage/loot/LootTable.java
+@@ -161,6 +161,13 @@ public class LootTable implements Validatable {
+         }
+         itemStacks = event.getLoot().stream().map(org.bukkit.craftbukkit.inventory.CraftItemStack::asNMSCopy).collect(ObjectArrayList.toList());
+         // CraftBukkit end
++        this.placeRolledItems(container, itemStacks, random); // Tuff - the placement is shared with the off-region roll
++    }
++
++    // Tuff start - place an already rolled list, shared with the off-region roll
++    public void placeRolledItems(
++        final Container container, final ObjectArrayList<ItemStack> itemStacks, final RandomSource random
++    ) {
+         List<Integer> availableSlots = this.getAvailableSlots(container, random);
+         this.shuffleAndSplitItems(itemStacks, availableSlots.size(), random);
+ 
+@@ -177,6 +184,7 @@ public class LootTable implements Validatable {
+             }
+         }
+     }
++    // Tuff end
+ 
+     private void shuffleAndSplitItems(final ObjectArrayList<ItemStack> result, final int availableSlots, final RandomSource random) {
+         List<ItemStack> splittableItems = Lists.newArrayList();

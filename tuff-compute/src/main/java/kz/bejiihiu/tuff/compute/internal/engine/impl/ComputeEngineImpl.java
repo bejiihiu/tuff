@@ -111,6 +111,13 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
      */
     private static final Duration JANITOR_STOP_TIMEOUT = Duration.ofSeconds(2L);
 
+    /**
+     * Priority levels the platform pool may take. LOW always belongs to the virtual lane, so platform
+     * sizing and the adaptive signals are never driven by work the pool cannot run. Bit {@code 0} is
+     * {@link ComputePriority#LOW}, hence the mask starts at {@code 1110}.
+     */
+    private static final int PLATFORM_LEVEL_MASK = 0b1110;
+
     private final ComputeSettings settings;
     private final ComputeClock clock;
 
@@ -184,12 +191,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     private final ComputeQueue queue;
     private final QuotaController quota;
 
-    /**
-     * Priority levels the platform pool may take. LOW always belongs to the virtual lane, so platform
-     * sizing and the adaptive signals are never driven by work the pool cannot run. Bit {@code 0} is
-     * {@link ComputePriority#LOW}, hence the mask starts at {@code 1110}.
-     */
-    private static final int PLATFORM_LEVEL_MASK = 0b1110;
     private final ConsumerRegistryImpl registry = new ConsumerRegistryImpl();
     private final Map<Long, TaskHandle<?>> handles = new ConcurrentHashMap<>();
     private final RecentTaskRing recentTasks = new RecentTaskRing();
