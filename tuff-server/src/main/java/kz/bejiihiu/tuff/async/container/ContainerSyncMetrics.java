@@ -7,9 +7,9 @@ import java.util.concurrent.atomic.LongAdder;
  * Counters of the offloaded container slot diff.
  *
  * <p>Every counter answers one question an operator actually asks about this path: is it being used
- * ({@code captures}, {@code applied}), is it failing and falling back ({@code inlineFallbacks},
- * {@code staleDrops}, {@code rejected}), and how much packet work it produced ({@code updates},
- * {@code packets}, {@code bytes}).
+ * ({@code captures}, {@code applied}, {@code warmUps}), is it failing and falling back
+ * ({@code inlineFallbacks}, {@code staleDrops}, {@code rejected}), and how much packet work it produced
+ * ({@code updates}, {@code packets}, {@code bytes}).
  *
  * <p>The counters are cumulative for the process and are read as deltas by tests, exactly like the
  * recipe cache tally. They are written from region threads and read from the command thread, so they
@@ -19,6 +19,7 @@ public final class ContainerSyncMetrics {
 
     private final LongAdder captures = new LongAdder();
     private final LongAdder applied = new LongAdder();
+    private final LongAdder warmUps = new LongAdder();
     private final LongAdder inlineFallbacks = new LongAdder();
     private final LongAdder staleDrops = new LongAdder();
     private final LongAdder rejected = new LongAdder();
@@ -46,7 +47,15 @@ public final class ContainerSyncMetrics {
     }
 
     /**
-     * Records a tick the region had to run the synchronous path itself.
+     * Records a broadcast with nothing to apply because the menu had not submitted a capture yet.
+     */
+    void warmUp() {
+        this.warmUps.increment();
+    }
+
+    /**
+     * Records a tick the region had to run the synchronous path itself because the async one could not
+     * serve it.
      */
     void inlineFallback() {
         this.inlineFallbacks.increment();
@@ -82,6 +91,7 @@ public final class ContainerSyncMetrics {
         return new Snapshot(
             this.captures.sum(),
             this.applied.sum(),
+            this.warmUps.sum(),
             this.inlineFallbacks.sum(),
             this.staleDrops.sum(),
             this.rejected.sum(),
@@ -96,6 +106,7 @@ public final class ContainerSyncMetrics {
      *
      * @param captures        captures handed to the pool
      * @param applied         computed results applied on the region
+     * @param warmUps         broadcasts with nothing to apply because the menu had not captured yet
      * @param inlineFallbacks ticks that ran the synchronous path instead
      * @param staleDrops      results dropped because the menu moved on
      * @param rejected        submissions the pool refused
@@ -106,6 +117,7 @@ public final class ContainerSyncMetrics {
     public record Snapshot(
         long captures,
         long applied,
+        long warmUps,
         long inlineFallbacks,
         long staleDrops,
         long rejected,
@@ -122,8 +134,8 @@ public final class ContainerSyncMetrics {
         public List<String> lines() {
             return List.of(
                 "  container slot diff: " + this.captures + " capture(s), " + this.applied + " applied, "
-                    + this.inlineFallbacks + " inline fallback(s), " + this.staleDrops + " stale, "
-                    + this.rejected + " rejected, " + this.failed + " failed",
+                    + this.warmUps + " warm-up(s), " + this.inlineFallbacks + " inline fallback(s), "
+                    + this.staleDrops + " stale, " + this.rejected + " rejected, " + this.failed + " failed",
                 "    " + this.packets + " slot packet(s), " + this.bytes + " byte(s) assembled off the region"
             );
         }

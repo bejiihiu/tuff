@@ -16,7 +16,7 @@ import org.junit.platform.suite.api.SuiteDisplayName;
 @Suite(failIfNoTests = false)
 @SuiteDisplayName("Tuff container slot diff tests")
 @IncludeTags("AllFeatures")
-@SelectClasses({ContainerSlotDiffParityTest.class, ContainerSlotSyncWiringTest.class})
+@SelectClasses({ContainerSlotDiffParityTest.class, ContainerSlotSyncSequenceTest.class, ContainerSlotSyncWiringTest.class})
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffContainerSyncTestSuite {
 }

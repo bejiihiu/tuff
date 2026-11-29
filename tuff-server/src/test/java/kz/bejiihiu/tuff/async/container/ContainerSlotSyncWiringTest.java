@@ -48,13 +48,13 @@ class ContainerSlotSyncWiringTest {
     static void startEngine() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         final ComputeSettings settings = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(WORKERS, 1, WORKERS, Duration.ofSeconds(5L), "Tuff Container Wiring"),
             new ComputeSettings.QueueSettings(4096, defaults.queue().overflowPolicy()),
             defaults.scheduling(),
             new ComputeSettings.Consumers(ConsumerPolicy.defaults(), Map.of(), true),
             defaults.metrics(),
             defaults.adaptive(),
+            ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(1L)
         );
         scheduler = ComputeSchedulers.create(settings, ComputeClock.system(), WORKERS);
@@ -78,7 +78,7 @@ class ContainerSlotSyncWiringTest {
 
         candidate.ticked();
         assertTrue(candidate.awaitIdle(), "the first tick must submit a capture");
-        slotCase.applyTo(candidate);
+        slotCase.applyTo(candidate, 0);
         candidate.ticked();
         assertTrue(candidate.awaitIdle(), "the second tick must submit another one");
 
@@ -98,6 +98,7 @@ class ContainerSlotSyncWiringTest {
         final List<String> lines = ContainerSlotSync.reportLines();
         assertEquals(2, lines.size(), lines.toString());
         assertTrue(lines.getFirst().contains("container slot diff: "), lines.getFirst());
+        assertTrue(lines.getFirst().contains("warm-up(s)"), lines.getFirst());
         assertTrue(lines.getFirst().contains("inline fallback(s)"), lines.getFirst());
         assertTrue(lines.getFirst().contains("stale"), lines.getFirst());
         assertTrue(lines.get(1).contains("assembled off the region"), lines.get(1));
@@ -121,6 +122,7 @@ class ContainerSlotSyncWiringTest {
 
         assertEquals(0, reopened.sent(encoder).count(), "a new menu must not receive the old capture");
         assertEquals(0, closed.sent(encoder).count(), "a closed menu must not send anything");
+        assertTrue(reopened.awaitIdle(), "the capture of the reopened menu must finish before the class ends");
     }
 
     @Test
@@ -133,8 +135,9 @@ class ContainerSlotSyncWiringTest {
         candidate.sent(encoder);
 
         candidate.menu().suppressRemoteUpdates();
-        slotCase.applyTo(reference);
-        slotCase.applyTo(candidate);
+        // every slot moves, so the reference definitely has something to send once the menu resumes
+        slotCase.fillAll(reference);
+        slotCase.fillAll(candidate);
         final long capturesBefore = ContainerSlotSync.metrics().snapshot().captures();
         candidate.ticked();
 
@@ -152,5 +155,6 @@ class ContainerSlotSyncWiringTest {
         assertTrue(expected.count() > 0, "the case must actually have something to send");
         final Optional<ByteDiff> difference = ByteDiff.first(expected, actual);
         assertTrue(difference.isEmpty(), () -> difference.map(ByteDiff::describe).orElse(""));
+        assertTrue(candidate.awaitIdle(), "the capture of the resumed tick must finish before the class ends");
     }
 }
