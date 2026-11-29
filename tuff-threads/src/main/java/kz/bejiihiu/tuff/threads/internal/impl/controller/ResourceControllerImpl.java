@@ -235,6 +235,14 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     }
 
     @Override
+    public int regionCores() {
+        // the plan, not the file: -1 in the configuration means "ask the scheduler", so the configured
+        // value is no answer at all once the region probe has reported
+        this.settleDeductions();
+        return this.ledger.plan().regionCores();
+    }
+
+    @Override
     public SheddingReport sheddingReport() {
         this.lock.lock();
         try {

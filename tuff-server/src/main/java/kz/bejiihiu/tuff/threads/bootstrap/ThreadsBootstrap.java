@@ -315,6 +315,33 @@ public final class ThreadsBootstrap {
     }
 
     /**
+     * Creates one daemon thread on the {@code service} pool for a server service that owns no pool.
+     *
+     * <p>Every thread this server starts has to be accounted: the registry knows a thread only if the
+     * provider built it, and a thread nobody built shows up as "unknown" in {@code /tuff threads}
+     * forever. A service that needs a timer of its own - bStats is the one today - takes its thread from
+     * here instead of opening one by hand. The {@code service} pool is registered at L2 by the sampler,
+     * so the provider accepts the thread and the registry accounts it under a pool that means exactly
+     * this: short lived server services.
+     *
+     * <p>The thread is a daemon on purpose: a reporting timer that outlives the server would keep the
+     * JVM alive, and nothing here may delay a shutdown.
+     *
+     * @param name    thread name the provider will number
+     * @param body    the loop to run
+     * @param handler receiver of an uncaught failure
+     * @return the created thread, or {@code null} when no layer runs or it refused the thread
+     * @throws NullPointerException if an argument is {@code null}
+     */
+    public static @Nullable Thread serviceThread(
+        final String name,
+        final Runnable body,
+        final Thread.UncaughtExceptionHandler handler
+    ) {
+        return SERVER.serviceThreadFor(name, body, handler);
+    }
+
+    /**
      * Returns the current status from the cached sample.
      *
      * <p>This is the only read the command path does, and it is safe on any thread: Folia runs console
@@ -424,6 +451,38 @@ public final class ThreadsBootstrap {
     }
 
     /**
+     * Creates one daemon thread on the {@code service} pool of this lifecycle.
+     *
+     * <p>Same seam as {@link #serviceThread}, on the instance the tests drive.
+     *
+     * @param name    thread name the provider will number
+     * @param body    the loop to run
+     * @param handler receiver of an uncaught failure
+     * @return the created thread, or {@code null} when no layer runs or it refused the thread
+     */
+    @Nullable Thread serviceThreadFor(
+        final String name,
+        final Runnable body,
+        final Thread.UncaughtExceptionHandler handler
+    ) {
+        Objects.requireNonNull(name, "name");
+        Objects.requireNonNull(body, "body");
+        Objects.requireNonNull(handler, "handler");
+        final ThreadManagerRuntime current = this.runtime;
+        if (current == null) {
+            return null;
+        }
+        try {
+            return current.manager().threadFactory().newThread(
+                ThreadSpec.of(PoolId.SERVICE, name, handler).withDaemon(true), body
+            );
+        } catch (final RuntimeException ex) {
+            LOGGER.warn("The thread layer refused the service thread '{}'; it does not start", name, ex);
+            return null;
+        }
+    }
+
+    /**
      * Attaches a probe to every remaining observed pool.
      *
      * <p>Each probe is independent and optional: one that cannot be attached leaves its pool registered
@@ -476,7 +535,9 @@ public final class ThreadsBootstrap {
      *
      * <p>The controller's {@code usableCores()} is already net of the deducted lanes and the reserve.
      * The region threads it deducted are added back because they are this very lane: without that, the
-     * floor would be charged twice and the fund would lose headroom it actually owns.
+     * floor would be charged twice and the fund would lose headroom it actually owns. The number added
+     * back is the ledger's resolved deduction, not the configured one - {@code -1} there means "ask the
+     * region scheduler", so the file has no answer to add.
      *
      * @param manager running thread manager
      */
@@ -485,8 +546,7 @@ public final class ThreadsBootstrap {
         @Override
         public int ceiling(final int floor) {
             final int usable = Math.max(1, this.manager.resources().usableCores());
-            final int regionThreads = Math.max(0, this.manager.settings().regionExecution().threads());
-            return Math.max(floor, usable + regionThreads);
+            return Math.max(floor, usable + this.manager.resources().regionCores());
         }
 
         @Override

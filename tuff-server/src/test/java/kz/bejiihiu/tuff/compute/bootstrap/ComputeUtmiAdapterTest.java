@@ -20,7 +20,6 @@ import kz.bejiihiu.tuff.compute.ComputeTaskType;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
-import kz.bejiihiu.tuff.compute.config.ComputeThreadBudget;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
@@ -235,10 +234,12 @@ class ComputeUtmiAdapterTest {
         if (capacity >= floor) {
             assertEquals(capacity, applied, "no second subtraction above the floor: " + context);
         }
-        assertTrue(
-            applied >= ComputeThreadBudget.resolve(cores),
-            "the managed budget must not be lower than the legacy one it replaces: " + context
+        // the same ledger without a manager answers the same number on the same topology: that is the
+        // whole point of the standalone budget - one formula, two ways to reach it
+        final int standalone = StandaloneThreadBudget.processors(
+            settings, NO_RESERVE, ThreadManagementSettings.defaults(), cores, 0, 0, 0
         );
+        assertEquals(standalone, applied, "the standalone ledger and the managed ledger agree: " + context);
     }
 
     @Test

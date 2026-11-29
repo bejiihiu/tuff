@@ -69,6 +69,19 @@ public interface ThreadResourceController {
     int criticalReserve();
 
     /**
+     * Returns the tick threads the ledger subtracted from the thread ceiling.
+     *
+     * <p>This is the resolved number, not the configured one: with
+     * {@code region-execution.threads: -1} the file says nothing, the scheduler answers later, and the
+     * ledger keeps whichever count arrived. A caller that wants to add the lane back - the tick fund's
+     * ceiling is exactly that - has to add what was deducted, because the configured {@code -1} would
+     * add zero and quietly take the whole lane away.
+     *
+     * @return the region threads inside the current ledger, at least zero
+     */
+    int regionCores();
+
+    /**
      * Returns how much of the budget is currently withheld from non critical pools.
      *
      * <p>Empty of shed cores in the normal case. When load shedding is configured and a critical pool's

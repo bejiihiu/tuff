@@ -375,6 +375,12 @@ final class MetricsFixtures {
         }
 
         @Override
+        public int regionCores() {
+            // this fake has no plan and no region lane; nothing was deducted
+            return 0;
+        }
+
+        @Override
         public SheddingReport sheddingReport() {
             return this.shedding;
         }

@@ -17,6 +17,11 @@ import kz.bejiihiu.tuff.threads.internal.spi.PoolSizeSource;
 /**
  * The pool set a freshly started manager registers.
  *
+ * <p>The pool set a freshly started manager registers. Public because the canonical set is also what a
+ * subsystem evaluates when the manager is not running: the compute engine keeps its own budget on a
+ * failed thread layer, and it divides the same ledger over the same pools instead of inventing a second
+ * formula.
+ *
  * <p>Every canonical pool gets an entry, because a pool that is not registered has no snapshot, no
  * saturation and no ownership answer. Registration depth is a property of the pool, not of a key:
  * region execution, chunk generation, chunk IO and network are registered at
@@ -34,7 +39,7 @@ import kz.bejiihiu.tuff.threads.internal.spi.PoolSizeSource;
  * manage threads declares an elastic budget so its minimum stays satisfiable. The compute adapter
  * replaces its spec with a real budget when it registers at L4.
  */
-final class DefaultPoolSpecs {
+public final class DefaultPoolSpecs {
 
     private DefaultPoolSpecs() {
     }
@@ -45,7 +50,7 @@ final class DefaultPoolSpecs {
      * @param settings effective configuration
      * @return the pool descriptions, in id order when sorted by the registry
      */
-    static List<PoolSpec> collect(final ThreadManagementSettings settings) {
+    public static List<PoolSpec> collect(final ThreadManagementSettings settings) {
         final List<PoolSpec> specs = new ArrayList<>(9);
         specs.add(regionExecution(settings));
         specs.add(compute());

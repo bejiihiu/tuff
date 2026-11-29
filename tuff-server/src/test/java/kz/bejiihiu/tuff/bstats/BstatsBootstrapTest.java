@@ -13,14 +13,16 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.jspecify.annotations.Nullable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The decision table of starting reporting, against temp files and a fake transport: nothing is
- * created without an id, an id submits a Tuff payload, and no failure escapes.
+ * The decision table of starting reporting, against temp files, a fake transport and a recorded thread
+ * source: nothing is created without an id, an id submits a Tuff payload, and no failure escapes.
  */
 @Timeout(15)
 class BstatsBootstrapTest {
@@ -42,6 +44,8 @@ class BstatsBootstrapTest {
 
     private final List<String> warnings = new ArrayList<>();
 
+    private final RecordingThreads threads = new RecordingThreads();
+
     @Test
     void anIdOfZeroCreatesNothingAtAll() throws IOException {
         final Path tuff = this.writeTuff("bstats:\n  plugin-id: 0\n");
@@ -55,7 +59,7 @@ class BstatsBootstrapTest {
         assertTrue(started.isEmpty());
         assertEquals(0, transports.get(), "no transport may be built when reporting is off");
         assertFalse(Files.exists(this.directory.resolve("bStats")), "no bStats folder may be created");
-        assertTrue(threadCount() == 0, "no reporting thread may exist");
+        assertEquals(0, this.threads.created(), "no timer thread may be created when reporting is off");
         assertTrue(this.warnings.isEmpty(), "the default is not worth a log line");
     }
 
@@ -79,6 +83,37 @@ class BstatsBootstrapTest {
     }
 
     @Test
+    void theTimerComesFromTheThreadLayerAndKeepsItsName() throws IOException {
+        final Path tuff = this.writeTuff("bstats:\n  plugin-id: 19904\n");
+
+        final BstatsReporter reporter = this.start(tuff, FakeBstatsTransport::capturing).orElseThrow();
+        try {
+            assertEquals(1, this.threads.created(), "one timer, created through the seam");
+            final Thread timer = this.threads.last();
+            assertNotNull(timer, "the reporter must have started a timer");
+            assertTrue(timer.isDaemon(), "a reporting timer must never keep the JVM alive");
+            assertEquals(BstatsReporter.THREAD_NAME, timer.getName());
+        } finally {
+            reporter.close();
+        }
+    }
+
+    @Test
+    void aRefusedTimerLeavesReportingOffWithOneLine() throws IOException {
+        final Path tuff = this.writeTuff("bstats:\n  plugin-id: 19904\n");
+        this.threads.refuse();
+
+        final BstatsReporter reporter = this.start(tuff, FakeBstatsTransport::capturing).orElseThrow();
+        try {
+            assertEquals(1, this.threads.created(), "the seam was asked once");
+            assertEquals(1, this.warnings.size(), "a missing thread layer is one line, not a loop");
+            assertTrue(this.warnings.getFirst().contains("service thread"));
+        } finally {
+            reporter.close();
+        }
+    }
+
+    @Test
     void anInvalidIdIsLoggedOnceAndDisablesReporting() throws IOException {
         final Path tuff = this.writeTuff("bstats:\n  plugin-id: not-a-number\n");
         final AtomicInteger transports = new AtomicInteger();
@@ -90,6 +125,7 @@ class BstatsBootstrapTest {
 
         assertTrue(started.isEmpty());
         assertEquals(0, transports.get());
+        assertEquals(0, this.threads.created());
         assertEquals(1, this.warnings.size(), "a broken id must be reported exactly once");
         assertTrue(this.warnings.getFirst().contains("bstats.plugin-id"));
     }
@@ -130,6 +166,7 @@ class BstatsBootstrapTest {
 
         assertTrue(started.isEmpty());
         assertEquals(0, transports.get());
+        assertEquals(0, this.threads.created());
     }
 
     private Optional<BstatsReporter> start(final Path tuff, final java.util.function.Supplier<BstatsTransport> transports) {
@@ -141,6 +178,7 @@ class BstatsBootstrapTest {
             () -> 3,
             () -> true,
             () -> true,
+            this.threads,
             this.warnings::add
         );
     }
@@ -151,9 +189,43 @@ class BstatsBootstrapTest {
         return file;
     }
 
-    private static long threadCount() {
-        return Thread.getAllStackTraces().keySet().stream()
-            .filter(thread -> BstatsReporter.THREAD_NAME.equals(thread.getName()))
-            .count();
+    /**
+     * Stand-in for the thread layer's service pool: counts the asks and hands back a daemon thread the
+     * test can inspect.
+     */
+    private static final class RecordingThreads implements BstatsThreads {
+
+        private final AtomicInteger created = new AtomicInteger();
+        private volatile boolean refuse;
+        private volatile @Nullable Thread last;
+
+        void refuse() {
+            this.refuse = true;
+        }
+
+        int created() {
+            return this.created.get();
+        }
+
+        @Nullable Thread last() {
+            return this.last;
+        }
+
+        @Override
+        public @Nullable Thread create(
+            final String name,
+            final Runnable body,
+            final Thread.UncaughtExceptionHandler failure
+        ) {
+            this.created.incrementAndGet();
+            if (this.refuse) {
+                return null;
+            }
+            final Thread thread = new Thread(body, name);
+            thread.setDaemon(true);
+            thread.setUncaughtExceptionHandler(failure);
+            this.last = thread;
+            return thread;
+        }
     }
 }

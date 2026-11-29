@@ -231,12 +231,29 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
      * @return the lowest processor budget pressure may apply, never below {@code min-threads}
      */
     private int reliefBudgetFloor() {
-        final int floor = Math.max(1, this.settings.workers().minThreads());
-        final int reserved = this.relief.effectiveReservedCores();
+        return reliefBudgetFloor(this.settings, this.relief);
+    }
+
+    /**
+     * Returns the budget the engine needs to run {@code min-threads + reserved-cores} workers.
+     *
+     * <p>Static because the standalone budget applies the same floor when the thread layer is gone:
+     * the engine's own minimum does not depend on who manages the pool.
+     *
+     * @param settings compute configuration the engine runs with
+     * @param relief   region relief configuration that owns the protected reserve
+     * @return the lowest processor budget the engine accepts, never below {@code min-threads}
+     * @throws NullPointerException if a reference is {@code null}
+     */
+    static int reliefBudgetFloor(final ComputeSettings settings, final RegionReliefSettings relief) {
+        Objects.requireNonNull(settings, "settings");
+        Objects.requireNonNull(relief, "relief");
+        final int floor = Math.max(1, settings.workers().minThreads());
+        final int reserved = relief.effectiveReservedCores();
         if (reserved == 0) {
             return floor;
         }
-        return this.settings.workers().automaticThreadCount() ? floor + reserved + 1 : floor + reserved;
+        return settings.workers().automaticThreadCount() ? floor + reserved + 1 : floor + reserved;
     }
 
     /**
@@ -330,40 +347,67 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
         return name.equals(this.settings.workers().threadNamePrefix() + "-virtual-pump");
     }
 
+    /**
+     * Declares the compute pool the ledger divides its remainder over.
+     *
+     * <p>The declaration is static because two paths need it: the adapter registers it on a running
+     * manager, and the standalone budget evaluates the same plan when the manager failed to start.
+     * Two declarations of the same pool would be two budget sources again.
+     *
+     * @param settings compute configuration the engine runs with
+     * @return the pool description at {@link CoverageLevel#L4}
+     * @throws NullPointerException if {@code settings} is {@code null}
+     */
+    static PoolSpec computeSpec(final ComputeSettings settings) {
+        Objects.requireNonNull(settings, "settings");
+        return new PoolSpec(
+            PoolId.COMPUTE,
+            PoolKind.COMPUTE,
+            OWNER,
+            "platform workers of the async compute engine",
+            settings.workers().minThreads(),
+            settings.workers().maxThreads(),
+            CoverageLevel.L4,
+            ResourceBudget.elastic(1.0d, 0)
+        );
+    }
+
+    /**
+     * Declares the virtual lane's one platform thread.
+     *
+     * <p>L2, not L4: the manager accounts the lane's threads but does not own its queue or its permits.
+     * The declared budget is the one platform thread the lane really has (the pump), so the lane cannot
+     * claim a share of the compute budget in the ledger.
+     *
+     * @param settings compute configuration the engine runs with
+     * @return the pool description
+     * @throws NullPointerException if {@code settings} is {@code null}
+     */
+    static PoolSpec virtualSpec(final ComputeSettings settings) {
+        Objects.requireNonNull(settings, "settings");
+        return new PoolSpec(
+            PoolId.COMPUTE_VIRTUAL,
+            PoolKind.VIRTUAL,
+            OWNER,
+            "virtual lane of the async compute engine",
+            1,
+            settings.lanes().virtual().maxConcurrent(),
+            CoverageLevel.L2,
+            ResourceBudget.fixed(1, 0)
+        );
+    }
+
     private void register() {
-        final int minThreads = this.settings.workers().minThreads();
-        final int maxThreads = this.settings.workers().maxThreads();
         try {
-            this.manager.pools().register(new PoolSpec(
-                PoolId.COMPUTE,
-                PoolKind.COMPUTE,
-                OWNER,
-                "platform workers of the async compute engine",
-                minThreads,
-                maxThreads,
-                CoverageLevel.L4,
-                ResourceBudget.elastic(1.0d, 0)
-            ));
-            final ComputeSettings.Lanes.Virtual lane = this.settings.lanes().virtual();
-            // L2, not L4: the manager accounts the lane's threads but does not own its queue or its
-            // permits. The declared budget is the one platform thread the lane really has (the pump),
-            // so the lane cannot claim a share of the compute budget in the ledger
-            this.manager.pools().register(new PoolSpec(
-                PoolId.COMPUTE_VIRTUAL,
-                PoolKind.VIRTUAL,
-                OWNER,
-                "virtual lane of the async compute engine",
-                1,
-                lane.maxConcurrent(),
-                CoverageLevel.L2,
-                ResourceBudget.fixed(1, 0)
-            ));
+            this.manager.pools().register(computeSpec(this.settings));
+            this.manager.pools().register(virtualSpec(this.settings));
             this.managed = true;
             this.attachProbes();
+            final int maxThreads = this.settings.workers().maxThreads();
             LOGGER.info("Tuff compute: the thread layer manages the pool (min {} worker(s), max {}, budget source {}, "
                 + "relief reserve {} core(s)); budget ledger: {}",
-                minThreads, maxThreads == -1 ? "auto" : Integer.toString(maxThreads), this.source(),
-                this.reliefReserveCores(), this.budgetLedger());
+                this.settings.workers().minThreads(), maxThreads == -1 ? "auto" : Integer.toString(maxThreads),
+                this.source(), this.reliefReserveCores(), this.budgetLedger());
         } catch (RuntimeException ex) {
             // never take the engine down over bookkeeping: it simply keeps its legacy threads
             this.managed = false;

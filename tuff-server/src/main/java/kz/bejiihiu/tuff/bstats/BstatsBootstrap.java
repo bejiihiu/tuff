@@ -9,6 +9,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
+import kz.bejiihiu.tuff.threads.bootstrap.ThreadsBootstrap;
 import net.minecraft.server.MinecraftServer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -57,7 +58,7 @@ public final class BstatsBootstrap {
         try {
             start(TUFF_CONFIG, BSTATS_CONFIG, HttpBstatsTransport::new, BstatsBootstrap::detectProfile,
                 () -> Bukkit.getOnlinePlayers().size(), Bukkit::getOnlineMode, BstatsBootstrap::serverRunning,
-                LOGGER::warn).ifPresent(started -> reporter = started);
+                ThreadsBootstrap::serviceThread, LOGGER::warn).ifPresent(started -> reporter = started);
         } catch (final RuntimeException ex) {
             LOGGER.warn("bStats reporting could not be started; nothing is sent", ex);
         }
@@ -73,6 +74,7 @@ public final class BstatsBootstrap {
      * @param players       players online at submission time
      * @param onlineMode    whether the server authenticates players
      * @param serverRunning whether a submission still makes sense
+     * @param threads       the timer thread source; the {@code service} pool in production
      * @param warnings      where a rejected id or a failed submission is reported
      * @return the running reporter, or empty when nothing was started
      */
@@ -80,7 +82,8 @@ public final class BstatsBootstrap {
                                           final Supplier<BstatsTransport> transports,
                                           final Supplier<BstatsPayload.Profile> profile,
                                           final IntSupplier players, final BooleanSupplier onlineMode,
-                                          final BooleanSupplier serverRunning, final Consumer<String> warnings) {
+                                          final BooleanSupplier serverRunning, final BstatsThreads threads,
+                                          final Consumer<String> warnings) {
         final BstatsConfig.Result id = BstatsConfig.readId(tuffConfig);
         final String problem = id.problem();
         if (problem != null) {
@@ -104,7 +107,9 @@ public final class BstatsBootstrap {
             () -> BstatsPayload.toJson(profile.get(), id.serviceId(), consent.serverUuid(),
                 players.getAsInt(), onlineMode.getAsBoolean()),
             serverRunning,
-            failures
+            failures,
+            warnings,
+            threads
         );
         created.start();
         return Optional.of(created);
