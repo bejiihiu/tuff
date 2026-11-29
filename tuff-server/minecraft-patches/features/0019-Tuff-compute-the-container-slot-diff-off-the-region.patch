@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Sun, 29 Nov 2026 14:24:21 +0500
+Subject: [PATCH] Tuff: compute the container slot diff off the region
+
+
+diff --git a/net/minecraft/world/inventory/AbstractContainerMenu.java b/net/minecraft/world/inventory/AbstractContainerMenu.java
+index bb584da75d693254a9843fc1c856bacfcdd7d149..e5ecea7d9e5fd9500259851a7e3ec49730cdaa53 100644
+--- a/net/minecraft/world/inventory/AbstractContainerMenu.java
++++ b/net/minecraft/world/inventory/AbstractContainerMenu.java
+@@ -67,6 +67,10 @@ public abstract class AbstractContainerMenu {
+     private final List<ContainerListener> containerListeners = Lists.newArrayList();
+     private @Nullable ContainerSynchronizer synchronizer;
+     private boolean suppressRemoteUpdates;
++    // Tuff start - state of the offloaded slot diff, one per open menu
++    public final kz.bejiihiu.tuff.async.container.ContainerSlotSyncState tuffSlotSync =
++        new kz.bejiihiu.tuff.async.container.ContainerSlotSyncState();
++    // Tuff end
+     // CraftBukkit start
+     public boolean checkReachable = true;
+     public abstract org.bukkit.inventory.InventoryView getBukkitView();
+@@ -260,13 +264,24 @@ public abstract class AbstractContainerMenu {
+     }
+ 
+     public void broadcastChanges() {
++        // Tuff start - the remote slot diff is captured here and computed off this thread
++        final boolean tuffSync = this.tuffSlotSync.begin(this, this.synchronizer, this.suppressRemoteUpdates);
+         for (int i = 0; i < this.slots.size(); i++) {
+             ItemStack current = this.slots.get(i).getItem();
+             Supplier<ItemStack> currentCopy = Suppliers.memoize(current::copy);
+-            this.triggerSlotListeners(i, current, currentCopy);
+-            this.synchronizeSlotToRemote(i, current, currentCopy);
++            final boolean tuffChanged = this.triggerSlotListeners(i, current, currentCopy);
++            if (tuffSync) {
++                this.synchronizeSlotToRemote(i, current, currentCopy);
++            } else {
++                this.tuffSlotSync.record(this, i, current, tuffChanged);
++            }
+         }
+ 
++        if (!tuffSync) {
++            this.tuffSlotSync.end(this, this.synchronizer);
++        }
++        // Tuff end
++
+         this.synchronizeCarriedToRemote();
+ 
+         for (int i = 0; i < this.dataSlots.size(); i++) {
+@@ -302,7 +317,7 @@ public abstract class AbstractContainerMenu {
+         }
+     }
+ 
+-    public void triggerSlotListeners(final int i, final ItemStack current, final Supplier<ItemStack> currentCopy) {
++    public boolean triggerSlotListeners(final int i, final ItemStack current, final Supplier<ItemStack> currentCopy) {
+         ItemStack localExpected = this.lastSlots.get(i);
+         if (!ItemStack.matches(localExpected, current)) {
+             ItemStack newItem = currentCopy.get();
+@@ -311,7 +326,9 @@ public abstract class AbstractContainerMenu {
+             for (ContainerListener containerListener : this.containerListeners) {
+                 containerListener.slotChanged(this, i, localExpected, newItem); // Paper - Add PlayerInventorySlotChangeEvent
+             }
++            return true; // Tuff - the slot diff uses this flag as its staleness signal
+         }
++        return false;
+     }
+ 
+     public void synchronizeSlotToRemote(final int i, final ItemStack current, final Supplier<ItemStack> currentCopy) {
+@@ -352,11 +369,13 @@ public abstract class AbstractContainerMenu {
+ 
+     public void setRemoteSlot(final int slot, final ItemStack itemStack) {
+         this.remoteSlots.get(slot).force(itemStack);
++        this.tuffSlotSync.remoteChanged(); // Tuff - the client's copy moved without a send
+     }
+ 
+     public void setRemoteSlotUnsafe(final int slot, final HashedStack itemStack) {
+         if (slot >= 0 && slot < this.remoteSlots.size()) {
+             this.remoteSlots.get(slot).receive(itemStack);
++            this.tuffSlotSync.remoteChanged(); // Tuff - the client's copy moved without a send
+         } else {
+             LOGGER.debug("Incorrect slot index: {} available slots: {}", slot, this.remoteSlots.size());
+         }
+diff --git a/net/minecraft/world/inventory/RemoteSlot.java b/net/minecraft/world/inventory/RemoteSlot.java
+index 14146628c5b1a972317f9889ff6a45ab1f697f67..dd761f0b677fb4704423ee15bb341d0b207f0e93 100644
+--- a/net/minecraft/world/inventory/RemoteSlot.java
++++ b/net/minecraft/world/inventory/RemoteSlot.java
+@@ -27,6 +27,21 @@ public interface RemoteSlot {
+ 
+     boolean matches(ItemStack local);
+ 
++    // Tuff start - the slot diff needs the copy the client is believed to hold, not a yes/no answer
++    /**
++     * Returns the stack the client is believed to hold.
++     *
++     * <p>Empty when nothing has been forced or received yet, and {@code null} when the client only told
++     * us a hash of the stack. A caller that needs an answer for the hashed case must resolve it with
++     * {@link #matches(ItemStack)}, which is what the menu itself does.
++     *
++     * @return the projected stack, or {@code null} when only a hash is known
++     */
++    default @Nullable ItemStack projected() {
++        return null;
++    }
++    // Tuff end
++
+     class Synchronized implements RemoteSlot {
+         private final HashedPatchMap.HashGenerator hasher;
+         private @Nullable ItemStack remoteStack = null;
+@@ -42,6 +57,13 @@ public interface RemoteSlot {
+             this.remoteHash = null;
+         }
+ 
++        // Tuff start - the slot diff captures this copy instead of comparing on the region thread
++        @Override
++        public @Nullable ItemStack projected() {
++            return this.remoteStack;
++        }
++        // Tuff end
++
+         @Override
+         public void receive(final HashedStack incoming) {
+             this.remoteStack = null;

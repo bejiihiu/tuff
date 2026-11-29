@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -159,6 +160,8 @@ public final class ComputeReport {
                 + " / longest " + formatDuration(consumerMetrics.longestExecutionTime()));
         }
         metrics.regionRelief().ifPresent(relief -> lines.addAll(describeRelief(relief)));
+        // the container slot diff keeps its own counters next to the consumer numbers
+        lines.addAll(ContainerSlotSync.reportLines());
         trigger.ifPresent(snapshot -> lines.addAll(describeTrigger(snapshot)));
         return List.copyOf(lines);
     }
