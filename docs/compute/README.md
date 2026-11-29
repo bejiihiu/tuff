@@ -50,7 +50,7 @@ only read it.
 
 | Not included | What it means for you |
 | --- | --- |
-| Built-in consumers | `container-sync` is the one consumer the server registers itself; it appears on the first tick of the first open menu and takes at most half the pool (see [Container slot sync](container-sync.md)). The `consumers.chunk-generation`, `consumers.pathfinding` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
+| Built-in consumers | `container-sync` is registered by the server itself on the first tick of the first open menu and takes at most half the pool (see [Container slot sync](container-sync.md)); `pathfinding` is registered on the first path a mob asks for and takes at most thirty percent (see [Pathfinding](pathfinding.md)); `loot-unpack` rolls on the first open of a loot container. The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
 | Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
 
 `/tuff` reports the engine state and controls its JFR recording.
@@ -114,9 +114,11 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   sits in the pool's worker floor.
 - [Container slot sync](container-sync.md) — how the per-tick menu comparison and packet assembly move to a
   worker, when the region runs the vanilla path instead, and the counters.
-- [Loot unpack](loot-unpack.md) — how the roll of a container's loot table moves to a worker, which tables
+- [Loot unpack](loot-unpack.md) - how the roll of a container's loot table moves to a worker, which tables
   may leave the region at all, exactly once, and the counters.
-- [Recipe lookup cache](recipe-cache.md) — the bounded per-manager cache behind furnace, brewing and
+- [Pathfinding](pathfinding.md) - how a mob's path search moves to a worker: the section snapshot, the mob
+  profile, which requests stay on the region, what changes for a goal, and the parity gates.
+- [Recipe lookup cache](recipe-cache.md) - the bounded per-manager cache behind furnace, brewing and
   campfire lookups, its invalidation and its counters.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.
 - [Operations](operations.md) — command, logs, metrics, JFR recordings, benchmarks, tuning, known limitations.
