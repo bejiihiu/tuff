@@ -260,14 +260,20 @@ final class ThreadsConfigParser {
         // settings record: that record belongs to the thread layer and is shared with pools that have
         // no idea what a tick is. the gate is already the value that crosses this window, so the knobs
         // arrive at the scheduler start with the rest of the kairos block
-        KairosGate.kernel(parseKernel(section, problems));
-        KairosGate.idleWork(parseIdleWork(section, problems));
+        final KairosKernel kernel = parseKernel(section, problems);
+        final KairosIdleWork idle = parseIdleWork(section, problems);
+        final ThreadManagementSettings.RegionExecution.Kairos limits;
         try {
-            return new ThreadManagementSettings.RegionExecution.Kairos(maxThreads, keepAlive, spawnRate);
+            limits = new ThreadManagementSettings.RegionExecution.Kairos(maxThreads, keepAlive, spawnRate);
         } catch (final IllegalArgumentException ex) {
             problems.add(new ConfigProblem(KAIROS_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
         }
+        // published only once the whole section is accepted: a rejected fund limit must not leave the
+        // scheduler running the new tick knobs against the old ones
+        KairosGate.kernel(kernel);
+        KairosGate.idleWork(idle);
+        return limits;
     }
 
     /**

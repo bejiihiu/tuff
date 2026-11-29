@@ -56,6 +56,33 @@ class KairosConfigTest {
     }
 
     @Test
+    void aRejectedFundLimitDoesNotPublishTheTickKnobs(@TempDir final Path directory) throws IOException {
+        final ThreadsConfig.ThreadsLoadResult result = load(directory, """
+            thread-management:
+              region-execution:
+                kairos:
+                  keep-alive-seconds: 0
+                  catch-up:
+                    cap-ticks: 4
+                    budget-millis: 75
+                  idle-work:
+                    slice-millis: 3
+            """);
+
+        // the section is one unit: the fund limits were rejected, so not even the readable half may
+        // reach the scheduler and mix with the old limits
+        assertEquals(KairosKernel.defaults(), KairosGate.kernel(),
+            "a rejected kairos section must not publish the tick knobs either");
+        assertEquals(KairosIdleWork.defaults(), KairosGate.idleWork(), "the idle knobs travel with the same section");
+        assertTrue(
+            result.problems().stream().anyMatch(problem ->
+                problem.key().equals("thread-management.region-execution.kairos")
+                    && problem.detail().contains("keepAliveSeconds")),
+            () -> "the rejected half has to be named: " + result.problems()
+        );
+    }
+
+    @Test
     void anUnreadableValueKeepsTheStockBehaviourAndIsReported(@TempDir final Path directory) throws IOException {
         final ThreadsConfig.ThreadsLoadResult result = load(directory, """
             thread-management:
