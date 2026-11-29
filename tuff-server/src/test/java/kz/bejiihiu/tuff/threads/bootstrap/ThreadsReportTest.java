@@ -430,7 +430,8 @@ class ThreadsReportTest {
         );
     }
 
-    private static ThreadsStatus runningStatus(final int unregisteredThreads) {        final PoolSpec spec = PoolSpec.observeOnly(
+    private static ThreadsStatus runningStatus(final int unregisteredThreads) {
+        final PoolSpec spec = PoolSpec.observeOnly(
             PoolId.REGION_EXECUTION, PoolKind.REGION_EXECUTION, "folia", "region tick execution"
         );
         final PoolSnapshot pool = new PoolSnapshot(

@@ -62,7 +62,7 @@ public final class ThreadsReport {
      * A failed or not-yet-started layer therefore still has to show the fund, otherwise the operator
      * loses the one view of the scheduler that is actually running.
      *
-     * @param status  current bootstrap status
+     * @param status   current bootstrap status
      * @param headline one sentence about the layer itself
      * @return the report lines
      */

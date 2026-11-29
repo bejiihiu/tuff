@@ -11,4 +11,7 @@
  * <p>{@link kz.bejiihiu.tuff.compute.relief.api.ReliefApiBootstrap} is the wiring: the compute
  * bootstrap installs the API when the engine starts and shuts it down before the engine stops.
  */
+@NullMarked
 package kz.bejiihiu.tuff.compute.relief.api;
+
+import org.jspecify.annotations.NullMarked;

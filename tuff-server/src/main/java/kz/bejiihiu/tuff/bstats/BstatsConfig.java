@@ -57,7 +57,7 @@ public final class BstatsConfig {
         if (raw instanceof final String text) {
             try {
                 return fromLong(Long.parseLong(text.trim()), tuffYml);
-            } catch (final NumberFormatException ex) {
+            } catch (NumberFormatException _) {
                 return invalid(raw, tuffYml);
             }
         }
@@ -92,7 +92,7 @@ public final class BstatsConfig {
                     Files.createDirectories(parent);
                 }
                 configuration.save(bstatsConfig.toFile());
-            } catch (final IOException ignored) {
+            } catch (IOException _) {
                 // an unwritable plugins folder must not stop the boot
             }
         }

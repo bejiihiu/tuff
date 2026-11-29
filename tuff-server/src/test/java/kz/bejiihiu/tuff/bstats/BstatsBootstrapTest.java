@@ -10,10 +10,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
-import org.jspecify.annotations.Nullable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -254,7 +255,7 @@ class BstatsBootstrapTest {
         assertEquals(0, this.threads.created());
     }
 
-    private Optional<BstatsReporter> start(final Path tuff, final java.util.function.Supplier<BstatsTransport> transports) {
+    private Optional<BstatsReporter> start(final Path tuff, final Supplier<BstatsTransport> transports) {
         return BstatsBootstrap.start(
             tuff,
             this.directory.resolve("bStats").resolve("config.yml"),

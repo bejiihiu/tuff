@@ -5,13 +5,11 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 
 /**
  * A transport that records bodies instead of sending them, and can fail on demand.
  */
-@NullMarked
 final class FakeBstatsTransport implements BstatsTransport {
 
     private final List<String> bodies = new ArrayList<>();

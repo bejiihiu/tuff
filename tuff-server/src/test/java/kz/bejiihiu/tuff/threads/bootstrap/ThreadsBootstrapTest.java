@@ -4,9 +4,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Instant;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -16,7 +14,6 @@ import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolSnapshot;
 import kz.bejiihiu.tuff.threads.ResourceSnapshot;
-import kz.bejiihiu.tuff.threads.ThreadSnapshot;
 import kz.bejiihiu.tuff.threads.bridge.RegionThreads;
 import kz.bejiihiu.tuff.threads.config.ThreadsConfig;
 import kz.bejiihiu.tuff.threads.kairos.KairosServices;
@@ -194,6 +191,8 @@ class ThreadsBootstrapTest {
      * before the engine exists, so this is the exact call the server makes. The assertion that matters
      * is the difference from {@link RegionReliefSettings#defaults()}: a reserve of three has to turn
      * into a floor of {@code min-threads + 3 + 1}, which the default one never would.
+     *
+     * @throws IOException when the temporary configuration cannot be written
      */
     @Test
     void theConfiguredReliefReserveReachesTheAdapterThroughTheProductionPath() throws IOException {

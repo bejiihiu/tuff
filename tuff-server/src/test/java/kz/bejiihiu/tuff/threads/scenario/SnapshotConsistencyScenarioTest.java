@@ -3,6 +3,7 @@ package kz.bejiihiu.tuff.threads.scenario;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.bootstrap.ComputeUtmiAdapter;
 import kz.bejiihiu.tuff.threads.DegradedReason;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -154,7 +154,7 @@ class SnapshotConsistencyScenarioTest {
         }
         assertEquals(
             snapshot.pools().stream().flatMap(pool -> pool.degradedReasons().stream())
-                .collect(java.util.stream.Collectors.toSet()),
+                .collect(Collectors.toSet()),
             snapshot.degradedReasons(),
             "the snapshot may not invent a degradation reason that no pool reported"
         );

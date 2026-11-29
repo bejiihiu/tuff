@@ -1,6 +1,7 @@
 package kz.bejiihiu.tuff.threads.bootstrap;
 
 import java.time.Duration;
+import java.util.List;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.UnifiedThreadManager;
@@ -122,8 +123,8 @@ class UtmiBudgetCeilingTest {
                     }
 
                     @Override
-                    public java.util.List<Thread> threads() {
-                        return java.util.List.of();
+                    public List<Thread> threads() {
+                        return List.of();
                     }
                 };
             }

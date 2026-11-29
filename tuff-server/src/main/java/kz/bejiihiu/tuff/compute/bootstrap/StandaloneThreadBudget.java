@@ -41,13 +41,13 @@ public final class StandaloneThreadBudget {
     /**
      * Resolves the compute pool's processor budget from the one ledger.
      *
-     * @param compute            compute configuration the engine runs with
-     * @param relief             region relief configuration that owns the protected reserve
-     * @param threads            thread configuration, read from the same file the layer reads
+     * @param compute             compute configuration the engine runs with
+     * @param relief              region relief configuration that owns the protected reserve
+     * @param threads             thread configuration, read from the same file the layer reads
      * @param availableProcessors processors the JVM may use, at least one
-     * @param regionThreads      tick threads that already exist, not negative
-     * @param chunkThreads       chunk workers that already exist, not negative
-     * @param ioThreads          chunk IO threads that already exist, not negative
+     * @param regionThreads       tick threads that already exist, not negative
+     * @param chunkThreads        chunk workers that already exist, not negative
+     * @param ioThreads           chunk IO threads that already exist, not negative
      * @return the processor budget, never below the engine's {@code min-threads} floor
      * @throws NullPointerException     if a reference is {@code null}
      * @throws IllegalArgumentException if the processor or a thread count is negative
