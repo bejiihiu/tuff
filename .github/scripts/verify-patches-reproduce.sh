@@ -6,14 +6,32 @@
 # check while build kept it.
 set -euo pipefail
 
-# --no-parallel is required: several rebuild tasks run `git add -A` in the same applied
-# repositories, and in parallel they race on .git/index.lock.
+# One gradle invocation per repository family. The root project and the
+# tuff-checkstyle composite both write patch files with `git add -A` in their own
+# checkout; in one invocation Gradle schedules those tasks across builds and they race
+# on the root .git/index.lock (seen on CI as "Unable to create index.lock: File exists").
+# --no-parallel then only has to serialize the tasks inside one build.
 # -x checkoutPaperRepo: the apply step already produced the upstream clone. Excluding it
 # dodges a paperweight/Gradle 9 implicit-dependency validation error, the rebuild tasks
 # read that clone without declaring the dependency.
-./gradlew rebuildPaperApiPatches rebuildPaperCheckstylePatches \
-  rebuildPaperCheckstyleConfigPatches :tuff-server:rebuildAllServerPatches \
-  -x checkoutPaperRepo --no-parallel --stacktrace
+run_rebuild() {
+  ./gradlew "$@" -x checkoutPaperRepo --no-parallel --stacktrace
+}
+
+# A lock from an earlier step (or from a killed git) must not make this step lie about
+# reproducibility: wait briefly for a live writer, then refuse instead of deleting it.
+for _ in $(seq 1 12); do
+  [ -e .git/index.lock ] || break
+  sleep 5
+done
+if [ -e .git/index.lock ]; then
+  echo "::error::.git/index.lock is still held after 60s; another git process is running in this checkout"
+  exit 1
+fi
+
+run_rebuild rebuildPaperApiPatches rebuildPaperCheckstylePatches
+run_rebuild rebuildPaperCheckstyleConfigPatches
+run_rebuild :tuff-server:rebuildAllServerPatches
 
 dirs="tuff-api/paper-patches tuff-server/paper-patches tuff-server/minecraft-patches tuff-checkstyle"
 dirty=$(git status --porcelain -- $dirs)
