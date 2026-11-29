@@ -18,18 +18,20 @@ import java.util.Map;
  *     <li>{@code farm} - hopper/furnace columns that keep smelting, the block-entity load of a farm;</li>
  *     <li>{@code paths} - husks that repath forever to an invulnerable villager on a pillar they cannot
  *     climb, the entity-AI load of a mob farm or a raid;</li>
- *     <li>{@code maps} - filled maps in item frames and in chests, the block-entity and container side
- *     of the map feature;</li>
+ *     <li>{@code maps} - maps held in the main hand of connected players and carried around a fixed
+ *     circle, plus frames and chests, the map-band cost and the container side of the feature;</li>
  *     <li>{@code tracking} - walkers teleported along a fixed circle every sample, the moving-entity
  *     side of entity tracking;</li>
  *     <li>{@code churn} - force-loaded areas, mobs and one spare area loaded and unloaded on a fixed
  *     beat, which is chunk load/unload and entity join/leave.</li>
  * </ul>
  *
- * <p>Two limits are stated rather than hidden. There are no players, so no map is rendered to a viewer
- * and no tracker sends packets: the profiles drive the server-side half of those systems. Player join
- * and leave is approximated by chunk and entity lifecycle, which is the work the server does for a
- * joining player's world. Both facts are written into every report.
+ * <p>Two limits are stated rather than hidden. There are no players summoned by the stand itself, so
+ * the map profile drives the band through players that are connected to the run and refuses to start
+ * without them; a run where they are missing is invalid instead of quietly measuring an empty world.
+ * No tracker sends packets: the profiles drive the server-side half of those systems. Player join and
+ * leave is approximated by chunk and entity lifecycle, which is the work the server does for a joining
+ * player's world. Both facts are written into every report.
  *
  * <p>Scheduling is keyed off the sample index, never off wall-clock time: sample {@code n} always sends
  * the same commands, so a run that drifts still fires every beat, and two runs of one profile send the
@@ -51,11 +53,11 @@ enum LoadProfile {
         "entity AI and the pathfinder"
     ),
 
-    /** Filled maps sitting in item frames and in chest inventories. */
+    /** Maps held in the hands of connected players, with frames and chests around them. */
     MAPS(
         "maps",
-        "filled maps in item frames and in chests, with a slow container change",
-        "map block entities and container contents"
+        "maps in connected players' main hands, walked along a fixed circle, plus frames and chests",
+        "MapItem.update colour bands, map block entities and container contents"
     ),
 
     /** Many entities moving across chunk borders every sample. */
@@ -75,6 +77,17 @@ enum LoadProfile {
     private final String cli;
     private final String what;
     private final String loads;
+
+    /** Radius of the circle the map carriers walk, in blocks. */
+    private static final int CARRIER_RADIUS = 12;
+
+    /** Steps of that circle, one per sample. */
+    private static final int CARRIER_STEPS = 32;
+
+    /** Materials the map canvas is painted with; map colours are one id each. */
+    private static final String[] CANVAS_BLOCKS = {
+        "minecraft:stone", "minecraft:sand", "minecraft:dirt", "minecraft:grass_block"
+    };
 
     LoadProfile(final String cli, final String what, final String loads) {
         this.cli = cli;
@@ -152,7 +165,9 @@ enum LoadProfile {
                 for (int area = 0; area < spec.areas(); ++area) {
                     commands.addAll(mapFrames(spec, area));
                     commands.addAll(mapChests(spec, area));
+                    commands.addAll(mapCanvas(spec, area));
                 }
+                commands.addAll(mapCarriers(spec));
             }
             case TRACKING -> {
                 for (int area = 0; area < spec.areas(); ++area) {
@@ -191,7 +206,7 @@ enum LoadProfile {
         return switch (this) {
             case FARM -> refill(spec, step, sampleMillis);
             case PATHS -> List.of();
-            case MAPS -> rotateMap(spec, step, sampleMillis);
+            case MAPS -> mapBeat(spec, step, sampleMillis);
             case TRACKING -> walk(spec, step);
             case CHURN -> churn(spec, step, sampleMillis);
         };
@@ -209,20 +224,31 @@ enum LoadProfile {
     Expectation expectation(final LoadSpec spec) {
         final int areas = spec.areas();
         return switch (this) {
-            case FARM -> new Expectation(areas, 0, Integer.MAX_VALUE, 32 * areas, "hopper/furnace columns ticking");
+            case FARM -> new Expectation(
+                areas, 0, Integer.MAX_VALUE, 32 * areas, 0, "hopper/furnace columns ticking"
+            );
             case PATHS -> new Expectation(
                 areas,
                 Math.max(1, (spec.pathMobs() + 1) * areas * 3 / 4),
                 Integer.MAX_VALUE,
                 32 * areas,
+                0,
                 "husks and their prey alive and pathing"
             );
-            case MAPS -> new Expectation(areas, 0, Integer.MAX_VALUE, 32 * areas, "map frames and chests present");
+            case MAPS -> new Expectation(
+                areas,
+                0,
+                Integer.MAX_VALUE,
+                32 * areas,
+                Math.max(1, spec.mapCarriers()),
+                "map carriers holding a main-hand map, frames and chests present"
+            );
             case TRACKING -> new Expectation(
                 areas,
                 Math.max(1, spec.trackEntities() * areas * 3 / 4),
                 Integer.MAX_VALUE,
                 32 * areas,
+                0,
                 "walkers alive and moving"
             );
             case CHURN -> new Expectation(
@@ -230,6 +256,7 @@ enum LoadProfile {
                 Math.max(1, spec.churnEntities() * areas * 2 / 5),
                 spec.churnEntities() * areas * 5 / 4,
                 16 * areas,
+                0,
                 "mobs cycling with the areas"
             );
         };
@@ -242,16 +269,18 @@ enum LoadProfile {
      * @param regions  median region count of the measurement window, may be {@code NaN}
      * @param entities median entity count of the measurement window, may be {@code NaN}
      * @param chunks   median loaded chunk count of the measurement window, may be {@code NaN}
+     * @param players  median player count of the measurement window, may be {@code NaN}
      * @return one reason per failed bound, empty when the load is there
      */
     List<String> verify(
         final LoadSpec spec,
         final double regions,
         final double entities,
-        final double chunks
+        final double chunks,
+        final double players
     ) {
         final Expectation expectation = expectation(spec);
-        final List<String> reasons = new ArrayList<>(2);
+        final List<String> reasons = new ArrayList<>(3);
         if (!Double.isFinite(regions) || regions < expectation.minRegions()) {
             reasons.add("profile_load_absent: regions " + number(regions)
                 + " below " + expectation.minRegions());
@@ -259,6 +288,13 @@ enum LoadProfile {
         if (!Double.isFinite(chunks) || chunks < expectation.minChunks()) {
             reasons.add("profile_load_absent: chunks " + number(chunks)
                 + " below " + expectation.minChunks());
+        }
+        // players are load here: a map is only ticked from a main hand, so a run without carriers
+        // measures nothing and must say so instead of producing a clean series of an empty world
+        if (expectation.minPlayers() > 0
+            && (!Double.isFinite(players) || players < expectation.minPlayers())) {
+            reasons.add("profile_load_absent: players " + number(players)
+                + " below " + expectation.minPlayers());
         }
         if (expectation.minEntities() > 0) {
             if (!Double.isFinite(entities) || entities < expectation.minEntities()) {
@@ -411,8 +447,112 @@ enum LoadProfile {
         return List.copyOf(commands);
     }
 
-    private static List<String> rotateMap(final LoadSpec spec, final long step, final int sampleMillis) {
-        if (spec.mapChests() <= 0 || step % steps(30, sampleMillis) != 0L) {
+    /**
+     * Paints a fixed pattern under the carrier ring.
+     *
+     * <p>A map only recomputes the rest of its window when a pixel it just computed changed colour,
+     * and a superflat floor is one colour everywhere: without a pattern a moving carrier would refresh
+     * a single band per tick and the expensive branch would never run. The material of a block is a
+     * pure function of its coordinates, so two runs paint the same canvas and the same teleport changes
+     * the same pixels.
+     *
+     * @param spec load shape
+     * @param area area index
+     * @return block commands
+     */
+    private static List<String> mapCanvas(final LoadSpec spec, final int area) {
+        final int[] centre = spec.centre(area);
+        final int reach = CARRIER_RADIUS;
+        final List<String> commands = new ArrayList<>((2 * reach + 1) * (2 * reach + 1));
+        for (int dx = -reach; dx <= reach; ++dx) {
+            for (int dz = -reach; dz <= reach; ++dz) {
+                final int x = centre[0] + dx;
+                final int z = centre[1] + dz;
+                final String block = CANVAS_BLOCKS[Math.floorMod(x * 7 + z * 13, CANVAS_BLOCKS.length)];
+                commands.add("setblock " + x + ' ' + LoadSpec.SURFACE_Y + ' ' + z + ' ' + block);
+            }
+        }
+        return List.copyOf(commands);
+    }
+
+    /**
+     * Puts every connected player's map into the slot that actually ticks it.
+     *
+     * <p>Only {@code MAINHAND} reaches {@code MapItem.update}: the inventory tick passes that slot for
+     * the selected hotbar entry and {@code null} for everything else, and frames and chests never call
+     * update at all. The stack is moved, not minted - a map needs saved data, and only a player can
+     * create it - so the carrier brings a real map in its first hotbar slot and the profile relocates
+     * it. A profile without carriers is refused instead of running an undriven world.
+     *
+     * @param spec load shape
+     * @return carrier commands
+     * @throws IllegalArgumentException when the profile would drive no update at all
+     */
+    private static List<String> mapCarriers(final LoadSpec spec) {
+        if (spec.mapCarriers() <= 0) {
+            throw new IllegalArgumentException(
+                "the maps profile needs at least one map carrier: a map is only ticked from a player's "
+                    + "main hand, and maps in item frames or chests never reach MapItem.update"
+            );
+        }
+        // execute as each carrier so the source slot is that carrier's own inventory, not the console's;
+        // the selector carries the count, so the program and its hash change with the knob
+        return List.of("execute as " + carrierSelector(spec)
+            + " run item replace entity @s weapon.mainhand from entity @s hotbar.0");
+    }
+
+    /**
+     * Returns the selector of the carriers the profile drives.
+     *
+     * <p>The limit is the planned count: with more clients connected the extra ones are left alone, so
+     * the update count per tick is the number the budget claims instead of "however many showed up".
+     *
+     * @param spec load shape
+     * @return a player selector with a limit
+     */
+    private static String carrierSelector(final LoadSpec spec) {
+        return "@a[limit=" + spec.mapCarriers() + ']';
+    }
+
+    /**
+     * Returns the commands of one sample: the container beat and the carrier step.
+     *
+     * @param spec         load shape
+     * @param step         sample index inside the phase
+     * @param sampleMillis sampling interval
+     * @return commands of this sample
+     */
+    private static List<String> mapBeat(final LoadSpec spec, final long step, final int sampleMillis) {
+        if (spec.mapCarriers() <= 0) {
+            return rotateMap(spec, step, sampleMillis);
+        }
+        final List<String> commands = new ArrayList<>(2);
+        commands.addAll(rotateMap(spec, step, sampleMillis));
+        final int[] centre = spec.centre(0);
+        final int radius = Math.min(CARRIER_RADIUS, spec.ringRadius(CARRIER_RADIUS));
+        final double angle = 2.0d * Math.PI * (step % CARRIER_STEPS) / CARRIER_STEPS;
+        final int x = centre[0] + (int) Math.round(radius * Math.cos(angle));
+        final int z = centre[1] + (int) Math.round(radius * Math.sin(angle));
+        final int yaw = (int) Math.floorMod(Math.round(Math.toDegrees(angle)), 360L);
+        // every step moves at least one block on one axis, so the band under the carrier changes: radius
+        // 12 with 32 steps is a chord of 2.35 blocks and the smallest axis delta is 1.6 blocks
+        commands.add("tp " + carrierSelector(spec) + ' ' + x + ' ' + LoadSpec.GROUND_Y + ' ' + z + ' '
+            + yaw + " 0");
+        return List.copyOf(commands);
+    }
+
+    /**
+     * Returns what the band path must cost for this profile.
+     *
+     * @param spec         load shape
+     * @param sampleMillis sampling interval
+     * @return the counted budget, zero carriers for profiles that do not drive a hand map
+     */
+    MapBudget mapBudget(final LoadSpec spec, final int sampleMillis) {
+        return MapBudget.of(this == MAPS ? spec.mapCarriers() : 0, sampleMillis);
+    }
+
+    private static List<String> rotateMap(final LoadSpec spec, final long step, final int sampleMillis) {        if (spec.mapChests() <= 0 || step % steps(30, sampleMillis) != 0L) {
             return List.of();
         }
         final long round = step / steps(30, sampleMillis);
@@ -548,9 +688,17 @@ enum LoadProfile {
      * @param minEntities entities that must exist
      * @param maxEntities upper bound, or {@link Integer#MAX_VALUE} when the profile does not grow
      * @param minChunks   loaded chunks that must exist
+     * @param minPlayers  players that must be connected and driving a hand-held load
      * @param note        what the numbers mean
      */
-    record Expectation(int minRegions, int minEntities, int maxEntities, int minChunks, String note) {
+    record Expectation(
+        int minRegions,
+        int minEntities,
+        int maxEntities,
+        int minChunks,
+        int minPlayers,
+        String note
+    ) {
 
         /**
          * Serialises the expectation into the manifest, so the plan is auditable after the run.
@@ -563,6 +711,7 @@ enum LoadProfile {
             map.put("min_entities", this.minEntities);
             map.put("max_entities", this.maxEntities == Integer.MAX_VALUE ? -1 : this.maxEntities);
             map.put("min_chunks", this.minChunks);
+            map.put("min_players", this.minPlayers);
             map.put("note", this.note);
             return map;
         }

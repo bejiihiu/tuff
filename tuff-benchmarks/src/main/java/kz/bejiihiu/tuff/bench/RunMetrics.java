@@ -203,7 +203,9 @@ final class RunMetrics {
         }
         // a run of an empty world produces a beautiful tick series, so the profile has to prove that
         // the load it promises was actually there
-        reasons.addAll(options.profile.verify(options.loadSpec(), regionsMedian, entitiesMedian, chunksMedian));
+        reasons.addAll(options.profile.verify(
+            options.loadSpec(), regionsMedian, entitiesMedian, chunksMedian, Stats.median(players)
+        ));
         final boolean valid = reasons.isEmpty();
 
         return new RunSummary(

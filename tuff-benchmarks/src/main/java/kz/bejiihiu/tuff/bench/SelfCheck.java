@@ -50,6 +50,7 @@ final class SelfCheck {
         failures += check("paper-global scheduler edit", SelfCheck::paperGlobal);
         failures += check("scenario is deterministic", SelfCheck::scenarioDeterminism);
         failures += check("profile load is enforced", SelfCheck::profileLoad);
+        failures += check("map carrier drives updates", SelfCheck::mapCarrier);
         failures += check("manifest reproduces the arm", SelfCheck::armReproducible);
         failures += check("analysis with the new arms", SelfCheck::analysisWithNewArms);
         if (failures == 0) {
@@ -400,7 +401,7 @@ final class SelfCheck {
     }
 
     private static void scenarioDeterminism() {
-        final LoadSpec spec = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, "villager");
+        final LoadSpec spec = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, 4, "villager");
         final String first = Scenario.fingerprint(spec, LoadProfile.FARM, 10, 20, 1_000);
         require(
             first.equals(Scenario.fingerprint(spec, LoadProfile.FARM, 10, 20, 1_000)),
@@ -429,7 +430,7 @@ final class SelfCheck {
             programs.size() == LoadProfile.values().length,
             "each profile must be its own program, got " + programs.size() + " distinct programs"
         );
-        final LoadSpec more = new LoadSpec(2, 9, 1_000, 4, 4, 2, 1, 4, 4, "villager");
+        final LoadSpec more = new LoadSpec(2, 9, 1_000, 4, 4, 2, 1, 4, 4, 4, "villager");
         require(
             !first.equals(Scenario.fingerprint(more, LoadProfile.FARM, 10, 20, 1_000)),
             "a count change must change the program"
@@ -440,38 +441,115 @@ final class SelfCheck {
     }
 
     private static void profileLoad() {
-        final LoadSpec spec = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, "villager");
-        require(LoadProfile.FARM.verify(spec, 0.0d, 0.0d, 0.0d).size() >= 2, "an empty world must not pass");
+        final LoadSpec spec = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, 4, "villager");
+        require(LoadProfile.FARM.verify(spec, 0.0d, 0.0d, 0.0d, 0.0d).size() >= 2, "an empty world must not pass");
         require(
-            LoadProfile.FARM.verify(spec, 2.0d, 0.0d, 200.0d).isEmpty(),
-            "the planned farm must pass: " + LoadProfile.FARM.verify(spec, 2.0d, 0.0d, 200.0d)
+            LoadProfile.FARM.verify(spec, 2.0d, 0.0d, 200.0d, 0.0d).isEmpty(),
+            "the planned farm must pass: " + LoadProfile.FARM.verify(spec, 2.0d, 0.0d, 200.0d, 0.0d)
         );
         require(
             LoadProfile.TRACKING
-                .verify(spec, 2.0d, spec.trackEntities() * spec.areas(), 200.0d)
+                .verify(spec, 2.0d, spec.trackEntities() * spec.areas(), 200.0d, 0.0d)
                 .isEmpty(),
             "the planned walkers must pass"
         );
         require(
-            LoadProfile.TRACKING.verify(spec, 2.0d, 0.0d, 200.0d).size() == 1,
+            LoadProfile.TRACKING.verify(spec, 2.0d, 0.0d, 200.0d, 0.0d).size() == 1,
             "missing walkers must be one reason"
         );
         require(
             LoadProfile.CHURN
-                .verify(spec, 2.0d, spec.churnEntities() * spec.areas() * 3, 200.0d)
+                .verify(spec, 2.0d, spec.churnEntities() * spec.areas() * 3, 200.0d, 0.0d)
                 .size() == 1,
             "churn must refuse more mobs than it ever summons"
         );
         require(
-            LoadProfile.CHURN.verify(spec, 2.0d, spec.churnEntities() * spec.areas(), 200.0d).isEmpty(),
+            LoadProfile.CHURN.verify(spec, 2.0d, spec.churnEntities() * spec.areas(), 200.0d, 0.0d).isEmpty(),
             "churn must accept its own mob count"
         );
         require(
-            !LoadProfile.PATHS.verify(spec, Double.NaN, Double.NaN, Double.NaN).isEmpty(),
+            !LoadProfile.PATHS.verify(spec, Double.NaN, Double.NaN, Double.NaN, Double.NaN).isEmpty(),
             "an unreadable sample must not pass as load"
         );
     }
 
+    /**
+     * Proves the maps profile drives {@code MapItem.update} on its own program.
+     *
+     * <p>Frames and chests are the load the wave-0 profile had, and they never reach the band: a frame
+     * refresh is decorations only and a chest is not ticked at all. The check therefore refuses a
+     * program without a main-hand map, and counts what the accepted program must cost.
+     */
+    private static void mapCarrier() {
+        final LoadSpec framesOnly = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 0, 4, 4, "villager");
+        require(framesOnly.mapFrames() > 0, "the refused shape still has frames, otherwise it proves nothing");
+        try {
+            LoadProfile.MAPS.setup(framesOnly);
+            throw new AssertionError("maps without carriers must be refused: frames never tick a map");
+        } catch (final IllegalArgumentException expected) {
+            require(expected.getMessage().contains("carrier"), "the refusal must name the carrier");
+        }
+
+        final LoadSpec carriers = new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 4, 4, 4, "villager");
+        final List<String> setup = LoadProfile.MAPS.setup(carriers);
+        require(
+            setup.stream().anyMatch(command -> command.contains("weapon.mainhand")),
+            "setup must put a map in a main hand: " + setup
+        );
+        require(
+            LoadProfile.MAPS.periodic(carriers, 7L, 5_000).stream().anyMatch(
+                command -> command.startsWith("tp @a[limit=")
+            ),
+            "a sample must move the carriers: " + LoadProfile.MAPS.periodic(carriers, 7L, 5_000)
+        );
+        final List<String> program = Scenario.program(carriers, LoadProfile.MAPS, 10, 10, 5_000);
+        require(
+            program.stream().anyMatch(command -> command.contains("weapon.mainhand")),
+            "the hashed program must contain the main-hand command"
+        );
+        require(
+            program.stream().anyMatch(command -> command.startsWith("tp @a[limit=")),
+            "the hashed program must contain the carrier steps"
+        );
+
+        final MapBudget budget = LoadProfile.MAPS.mapBudget(carriers, 5_000);
+        require(budget.updatesPerTick() == 4, "four carriers are four update calls per tick");
+        require(budget.ticksPerSample() == 100, "a five second sample is a hundred ticks");
+        require(budget.rotationUpdatesPerCarrier() == 99L, "all but the step tick compute one band");
+        require(budget.cascadeUpdatesPerCarrier() == 1L, "the step tick falls through the whole window");
+        require(
+            budget.pixelsPerSample() == 4L * (99L * 1_024L + 16_384L),
+            "pixels per sample, got " + budget.pixelsPerSample()
+        );
+        require(budget.bandsPerSample() == 4L * (99L + 16L), "bands per sample, got " + budget.bandsPerSample());
+        require(budget.updatesIn(1_800, 5_000) == 4L * 100L * 360L, "updates in a full measurement window");
+        require(
+            budget.updatesPerTick() > 0 && budget.pixelsPerSample() > 0,
+            "a maps run with zero update calls must never be a valid plan"
+        );
+        final MapBudget five = LoadProfile.MAPS.mapBudget(
+            new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 5, 4, 4, "villager"),
+            5_000
+        );
+        require(five.updatesPerTick() == 5, "the carrier count is the controllable knob");
+        require(LoadProfile.MAPS.expectation(carriers).minPlayers() == 4, "the run must expect its carriers");
+        require(
+            LoadProfile.MAPS.verify(carriers, 2.0d, 0.0d, 200.0d, 0.0d).size() == 1,
+            "a maps run without connected carriers must be one reason"
+        );
+        require(
+            LoadProfile.MAPS.verify(carriers, 2.0d, 0.0d, 200.0d, 4.0d).isEmpty(),
+            "the planned maps load must pass"
+        );
+        require(
+            !Scenario.fingerprint(carriers, LoadProfile.MAPS, 10, 10, 5_000)
+                .equals(Scenario.fingerprint(
+                    new LoadSpec(2, 9, 1_000, 3, 4, 2, 1, 5, 4, 4, "villager"),
+                    LoadProfile.MAPS, 10, 10, 5_000
+                )),
+            "one more carrier must change the program hash"
+        );
+    }
     private static void armReproducible() {
         require(Arm.reproducible("KAIROS", "KAIROS", 2, 6), "a Kairos plan reproduces");
         require(Arm.reproducible("KAIROS", "KAIROS", 2, 2), "a Kairos fund may sit on its floor");

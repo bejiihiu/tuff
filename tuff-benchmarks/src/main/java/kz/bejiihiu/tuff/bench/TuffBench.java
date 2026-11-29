@@ -76,6 +76,9 @@ public final class TuffBench {
         System.out.println("profile: " + options.profile.cli() + " - " + options.profile.what());
         System.out.println("loads: " + options.profile.loads());
         System.out.println("expectation: " + options.profile.expectation(spec).toMap());
+        if (options.profile == LoadProfile.MAPS) {
+            System.out.println("map budget: " + options.profile.mapBudget(spec, options.sampleMillis).toMap());
+        }
         System.out.println("program sha256: " + options.scenarioSha256());
         System.out.println("commands: " + program.size());
         for (final String command : program) {

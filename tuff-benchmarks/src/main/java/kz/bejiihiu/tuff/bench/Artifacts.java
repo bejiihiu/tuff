@@ -340,9 +340,10 @@ final class Artifacts {
             out.append("- This run has no per-tick source, so the primary metric is the sampled aggregate: "
                 + "`min TPS < 19.5` or a 50 ms tick over a five second window.\n");
         }
-        out.append("- No client bots are used: regions come from force-loaded areas, so packets and players are "
-            + "absent. A map is never rendered to a viewer and no tracker sends updates, so the run measures "
-            + "the server-side half of both.\n");
+        out.append("- No client bots are started by the stand: regions come from force-loaded areas, so "
+            + "packets are absent and the only players are the carriers a `maps` run is given. A map is "
+            + "never rendered to a viewer and no tracker sends updates, so the run measures the server-side "
+            + "half of both; a `maps` run without its carriers is invalid, never silently empty.\n");
         out.append("- The compute lane cannot be loaded without a bench plugin; a profile that only produces "
             + "world work leaves it idle.\n");
         out.append("- The profile is checked against its plan (regions, entities, chunks); a run whose load did "

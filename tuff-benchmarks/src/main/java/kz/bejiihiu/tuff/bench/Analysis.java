@@ -814,9 +814,10 @@ final class Analysis {
             .append("verdict needs the same gate on every profile the change is claimed for.\n\n");
 
         out.append("## What this block does not measure\n\n");
-        out.append("- No client bots: regions come from force-loaded areas, so packets, players and their ")
-            .append("chunk load are absent. A map is never rendered to a viewer and no tracker sends ")
-            .append("updates; the profiles drive the server-side half of both.\n");
+        out.append("- No client bots are started by the stand: regions come from force-loaded areas, so ")
+            .append("packets are absent and the only players are the carriers a `maps` run is given. ")
+            .append("A map is never rendered to a viewer and no tracker sends updates; the profiles drive ")
+            .append("the server-side half of both, and a `maps` run without carriers is invalid.\n");
         out.append("- The compute lane cannot be loaded without a bench plugin, so a profile that only ")
             .append("produces world work leaves it idle.\n");
         out.append("- Nothing here says anything about Folia upstream; the baseline is this build with ")

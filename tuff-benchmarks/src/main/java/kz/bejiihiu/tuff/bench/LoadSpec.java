@@ -22,6 +22,7 @@ import java.util.List;
  * @param pathMobs        husks per area, each repathing to an unreachable villager
  * @param mapFrames       item frames holding a filled map per area
  * @param mapChests       chests full of filled maps per area
+ * @param mapCarriers     players that must hold a map in the main hand, per run (not per area)
  * @param trackEntities   walkers per area, teleported along a fixed circle
  * @param churnEntities   mobs per area that the churn profile kills and respawns
  * @param churnEntityType entity id without the {@code minecraft:} namespace, used by churn
@@ -34,6 +35,7 @@ record LoadSpec(
     int pathMobs,
     int mapFrames,
     int mapChests,
+    int mapCarriers,
     int trackEntities,
     int churnEntities,
     String churnEntityType
@@ -69,6 +71,7 @@ record LoadSpec(
         require(pathMobs, 0, "pathMobs");
         require(mapFrames, 0, "mapFrames");
         require(mapChests, 0, "mapChests");
+        require(mapCarriers, 0, "mapCarriers");
         require(trackEntities, 0, "trackEntities");
         require(churnEntities, 0, "churnEntities");
         if (churnEntityType.isBlank()) {

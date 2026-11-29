@@ -54,6 +54,7 @@ final class Scenario {
         map.put("path_mobs", spec.pathMobs());
         map.put("map_frames", spec.mapFrames());
         map.put("map_chests", spec.mapChests());
+        map.put("map_carriers", spec.mapCarriers());
         map.put("track_entities", spec.trackEntities());
         map.put("churn_entities", spec.churnEntities());
         map.put("churn_entity_type", spec.churnEntityType());
@@ -61,6 +62,11 @@ final class Scenario {
         map.put("measure_s", measureSeconds);
         map.put("sample_ms", sampleMillis);
         map.put("expectation", profile.expectation(spec).toMap());
+        if (profile == LoadProfile.MAPS) {
+            // what the profile must make MapItem.update do, counted from the program: a run can compare
+            // its own tick series with this and a reader can check the claim without a profiler
+            map.put("map_budget", profile.mapBudget(spec, sampleMillis).toMap());
+        }
         map.put("program_sha256", fingerprint(spec, profile, warmupSeconds, measureSeconds, sampleMillis));
         map.put("program_commands", program(spec, profile, warmupSeconds, measureSeconds, sampleMillis).size());
         return map;

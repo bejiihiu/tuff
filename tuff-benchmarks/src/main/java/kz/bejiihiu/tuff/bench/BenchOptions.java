@@ -51,6 +51,7 @@ final class BenchOptions {
     int pathMobs = 32;
     int mapFrames = 12;
     int mapChests = 2;
+    int mapCarriers = 4;
     int trackEntities = 32;
     int churnEntities = 48;
     String churnEntityType = "villager";
@@ -84,6 +85,7 @@ final class BenchOptions {
             this.pathMobs,
             this.mapFrames,
             this.mapChests,
+            this.mapCarriers,
             this.trackEntities,
             this.churnEntities,
             this.churnEntityType
@@ -192,6 +194,9 @@ final class BenchOptions {
                 case "--map-chests" -> {
                     options.mapChests = integer(args, ++index, flag);
                 }
+                case "--map-carriers" -> {
+                    options.mapCarriers = integer(args, ++index, flag);
+                }
                 case "--track-entities" -> {
                     options.trackEntities = integer(args, ++index, flag);
                 }
@@ -264,6 +269,13 @@ final class BenchOptions {
         }
         if (this.blocks < 1) {
             throw new IllegalArgumentException("--blocks must be positive");
+        }
+        // the maps profile only exists to drive MapItem.update, and only a main-hand map does that:
+        // running it without carriers would measure a world where the band never runs
+        if (this.profile == LoadProfile.MAPS && this.mapCarriers < 1) {
+            throw new IllegalArgumentException(
+                "--map-carriers must be at least 1 for the maps profile: frames and chests never tick a map"
+            );
         }
         if (this.bootstrapSamples < 100) {
             throw new IllegalArgumentException("--bootstrap must be at least 100");

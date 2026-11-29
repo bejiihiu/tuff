@@ -123,7 +123,7 @@ final class TemplateBuilder {
                 throw new IOException("template boot did not reach 'Done ('; see " + bootLog);
             }
             final LoadSpec geometry = new LoadSpec(
-                4, options.areaChunks, options.areaStep, 1, 0, 0, 0, 0, 0, options.churnEntityType
+                4, options.areaChunks, options.areaStep, 1, 0, 0, 0, 0, 0, 0, options.churnEntityType
             );
             try (BufferedWriter console = new BufferedWriter(
                 new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8)
