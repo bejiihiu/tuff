@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 import kz.bejiihiu.tuff.threads.PoolSpec;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.UnifiedThreadManager;
+import kz.bejiihiu.tuff.threads.internal.impl.budget.ProbePoolSizes;
 import kz.bejiihiu.tuff.threads.internal.impl.controller.ResourceControllerImpl;
 import kz.bejiihiu.tuff.threads.internal.impl.events.MetricsEventSink;
 import kz.bejiihiu.tuff.threads.internal.impl.factory.ThreadFactoryProviderImpl;
@@ -18,6 +19,7 @@ import kz.bejiihiu.tuff.threads.internal.impl.pools.PoolProbeRegistryImpl;
 import kz.bejiihiu.tuff.threads.internal.impl.registry.ThreadRegistryImpl;
 import kz.bejiihiu.tuff.threads.internal.spi.MonotonicClock;
 import kz.bejiihiu.tuff.threads.internal.spi.PoolProbe;
+import kz.bejiihiu.tuff.threads.internal.spi.PoolSizeSource;
 import kz.bejiihiu.tuff.threads.internal.spi.ThreadManagerRuntime;
 import kz.bejiihiu.tuff.threads.internal.spi.TopologyView;
 import org.jspecify.annotations.Nullable;
@@ -75,16 +77,19 @@ final class ThreadManagerRuntimeImpl implements ThreadManagerRuntime {
         this.pools = new ExecutionPoolRegistryImpl();
         this.registry = new ThreadRegistryImpl(sink);
         this.factory = new ThreadFactoryProviderImpl(this.pools, this.registry);
+        // before the controller: the ledger sizes its deductions from the probes the pool owners attach,
+        // so the probe registry has to exist first even though it is filled later than the controller
+        this.probes = new PoolProbeRegistryImpl(this.pools);
+        final PoolSizeSource sizes = new ProbePoolSizes(this.probes);
         this.controller = new ResourceControllerImpl(
             topology,
             this.pools,
             this.registry,
             settings.resources(),
-            DefaultPoolSpecs.deductions(settings),
+            () -> DefaultPoolSpecs.deductions(settings, sizes),
             clock,
             sink
         );
-        this.probes = new PoolProbeRegistryImpl(this.pools);
         this.sampler = new ResourceSampler(
             this.pools,
             this.registry,

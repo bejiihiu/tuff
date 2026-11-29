@@ -1,7 +1,10 @@
 package kz.bejiihiu.tuff.threads.internal.runtime;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
@@ -9,6 +12,7 @@ import kz.bejiihiu.tuff.threads.PoolSpec;
 import kz.bejiihiu.tuff.threads.ResourceBudget;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.internal.impl.budget.BudgetDeductions;
+import kz.bejiihiu.tuff.threads.internal.spi.PoolSizeSource;
 
 /**
  * The pool set a freshly started manager registers.
@@ -58,18 +62,62 @@ final class DefaultPoolSpecs {
     /**
      * Derives the thread counts already claimed outside the managed budget.
      *
-     * <p>Only the region count is known from this configuration model. Chunk and IO sizes live in the
-     * platform config that this module cannot read, so they stay at zero and the plan treats the
-     * remainder as if those lanes were not deducted yet - a known gap rather than an invented number.
+     * <p>The rule is "ask the lane, fall back to the file, report which one answered". A pool that is
+     * already running threads knows its own size, and the configuration does not: Folia's tick count
+     * lives in {@code paper-global.yml}, Moonrise's worker and IO counts live in a different file again,
+     * and {@code region-execution.threads: -1} hands the decision to the regionizer. So the live reading
+     * wins whenever a lane has one, and only a lane that cannot report yet - startup reaches this before
+     * the region scheduler exists - uses the configured number, with {@code -1} meaning "not configured,
+     * wait for the real count" rather than zero.
+     *
+     * <p>Lanes that deliberately do not deduct a thread each: netty event loops park in the selector and
+     * their default count is twice the core count, so charging a core per loop would deduct more than the
+     * machine has before chunk workers are even counted; the network pool keeps a guaranteed core through
+     * {@link PoolKind#NETWORK} in the planner instead. The virtual lane holds no platform core at all, and
+     * the chat, background and service pools are mostly idle and stay with Paper. Those exclusions are the
+     * reason the sum below is "threads that each own a core", not "every thread in the process".
      *
      * @param settings effective configuration
+     * @param sizes    live sizes of the pools that deduct, from their own probes
      * @return the deductions to hand to the controller
+     * @throws NullPointerException if a reference is {@code null}
      */
-    static BudgetDeductions deductions(final ThreadManagementSettings settings) {
+    static BudgetDeductions deductions(final ThreadManagementSettings settings, final PoolSizeSource sizes) {
+        Objects.requireNonNull(settings, "settings");
+        Objects.requireNonNull(sizes, "sizes");
+        final Set<PoolId> provisional = new LinkedHashSet<>(3);
         final int regionThreads = settings.regionExecution().threads() > 0
             ? settings.regionExecution().threads()
             : 0;
-        return new BudgetDeductions(regionThreads, 0, 0);
+        final int region = lane(sizes, PoolId.REGION_EXECUTION, regionThreads, provisional);
+        final int chunk = lane(sizes, PoolId.CHUNK_WORKER, 0, provisional);
+        final int io = lane(sizes, PoolId.CHUNK_IO, 0, provisional);
+        return new BudgetDeductions(region, chunk, io, provisional);
+    }
+
+    /**
+     * Resolves one lane: the live size when the pool reports one, the configured number otherwise.
+     *
+     * @param sizes       live sizes
+     * @param pool        lane to resolve
+     * @param configured  configured thread count, zero when there is no key for the lane
+     * @param provisional collector of the lanes that had to fall back
+     * @return threads to deduct for the lane, not negative
+     */
+    private static int lane(
+        final PoolSizeSource sizes,
+        final PoolId pool,
+        final int configured,
+        final Set<PoolId> provisional
+    ) {
+        final int live = sizes.threads(pool);
+        if (live > 0) {
+            return live;
+        }
+        // the pool cannot answer yet, so the file answers for it. -1 there means "nobody knows yet",
+        // which is why the lane stays provisional instead of turning into a silent zero
+        provisional.add(pool);
+        return Math.max(0, configured);
     }
 
     private static PoolSpec regionExecution(final ThreadManagementSettings settings) {

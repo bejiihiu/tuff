@@ -8,6 +8,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
 import kz.bejiihiu.tuff.threads.PoolSpec;
@@ -28,7 +29,9 @@ import kz.bejiihiu.tuff.threads.internal.spi.TopologyView;
  * <p>Lanes whose threads were already subtracted resolve their budget against their own thread count,
  * not against the ceiling: the region pool cannot hand out more leases than there are tick threads
  * running, and the same holds for chunk workers and chunk IO. Only network resolves against the ceiling,
- * because netty threads are not part of {@link BudgetDeductions} yet; that is a known gap, not a policy.
+ * because an event loop parked in the selector does not own a core and its loop count is twice the core
+ * count - deducting a core per loop would claim more than the machine has. The lane keeps one guaranteed
+ * core instead, through {@link #criticalReserve(List, BudgetDeductions)}.
  *
  * <p>Pools that share what is left (compute, service, virtual) resolve against {@code usable}. Their
  * declared caps can add up to more than {@code usable} - a hundred elastic pools with share {@code 1.0}
@@ -162,6 +165,12 @@ public final class BudgetPlanner {
         }
 
         final List<String> reasons = new ArrayList<>();
+        if (!this.deductions.settled()) {
+            reasons.add(
+                "deductions are provisional: " + describe(this.deductions.provisional())
+                    + " not measured yet, so the configured count is used until the pool reports its own"
+            );
+        }
         final int reservedTotal = requested.stream()
             .filter(budget -> !budget.critical())
             .mapToInt(PoolBudget::reservedCores)
@@ -180,13 +189,14 @@ public final class BudgetPlanner {
         final List<PoolBudget> budgets;
         if (sharedDemand > shared) {
             reasons.add(
-                "shared pool caps reach " + sharedDemand + " cores but only " + shared
-                    + " are usable; funding declared minimums first, then dividing the remainder"
+                "Σ caps of the shared pools reach " + sharedDemand + " cores, " + (sharedDemand - shared)
+                    + " above the " + shared + " usable; not one core above that is granted, the declared "
+                    + "minimums are funded first and the remainder is divided"
             );
-            budgets = divideUsable(requested, shared);
-        } else {
-            budgets = requested;
         }
+        // always divided, not only when the declared caps overshoot: two pools that each fit into the
+        // remainder on their own still do not fit together, and the division is what keeps the sum honest
+        budgets = divideUsable(requested, shared);
         for (final PoolBudget budget : budgets) {
             if (!budget.satisfied()) {
                 reasons.add(budget.degradedReason());
@@ -237,11 +247,12 @@ public final class BudgetPlanner {
      * Sums the guaranteed minimum of the critical lanes that is not already deducted as threads.
      *
      * <p>Region tick threads are subtracted from the headroom as threads, so only a declared minimum
-     * above that count needs cores of its own. Netty threads are not deducted anywhere yet, which makes
-     * the whole network minimum a reserve. The guarantee of one pool is the larger of its declared
-     * minimum and its declared reserve, because both are promises the pool already makes. Anything a
-     * critical pool asks for above its guarantee is best effort and is not held back from the others - a
-     * guarantee that grows with the request is not a guarantee.
+     * above that count needs cores of its own. Netty threads are not deducted at all - an event loop
+     * parked in the selector owns no core - which makes the whole network minimum a reserve. The
+     * guarantee of one pool is the larger of its declared minimum and its declared reserve, because both
+     * are promises the pool already makes. Anything a critical pool asks for above its guarantee is best
+     * effort and is not held back from the others - a guarantee that grows with the request is not a
+     * guarantee.
      *
      * @param specs      registered pools, in id order
      * @param deductions threads already claimed outside the managed budget
@@ -258,6 +269,16 @@ public final class BudgetPlanner {
             }
         }
         return reserve;
+    }
+
+    /**
+     * Names the lanes of a provisional deduction set for the plan's reason list.
+     *
+     * @param lanes lanes that had to use their configured fallback
+     * @return a sorted, comma separated list such as {@code "chunk-io, chunk-worker"}
+     */
+    private static String describe(final Set<PoolId> lanes) {
+        return lanes.stream().map(PoolId::value).sorted().collect(Collectors.joining(", "));
     }
 
     /**
@@ -314,7 +335,7 @@ public final class BudgetPlanner {
             case REGION_EXECUTION -> Math.max(1, this.deductions.regionThreads());
             case CHUNK -> Math.max(1, this.deductions.chunkThreads());
             case IO -> Math.max(1, this.deductions.ioThreads());
-            // netty threads are not deducted yet, so the ceiling is the only honest base for now
+            // an event loop parked in the selector owns no core, so the ceiling is its honest base
             case NETWORK -> ceiling;
             case COMPUTE, SERVICE, VIRTUAL -> Math.max(1, shared);
         };
@@ -327,10 +348,7 @@ public final class BudgetPlanner {
      * @return {@code true} for compute, service and virtual lanes
      */
     private static boolean sharesUsable(final PoolBudget budget) {
-        return switch (budget.kind()) {
-            case COMPUTE, SERVICE, VIRTUAL -> true;
-            case REGION_EXECUTION, CHUNK, IO, NETWORK -> false;
-        };
+        return budget.kind().sharesRemainder();
     }
 
     /**

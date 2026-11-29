@@ -12,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.ExecutionPoolRegistry;
 import kz.bejiihiu.tuff.threads.Lease;
@@ -73,6 +74,12 @@ import org.jspecify.annotations.Nullable;
  * with requests parked reports {@link DegradedReason#CRITICAL_POOL_PRESSURE}; the numbers are in
  * {@link #sheddingReport()}.
  *
+ * <p>The deductions are live, not configured. Region tick threads, chunk workers and chunk IO threads are
+ * read from the pools themselves through their probes, because they are the threads already running when
+ * the first lease is handed out. A lane that cannot report yet - the manager starts before the region
+ * scheduler exists - keeps its configured number and is marked provisional in the plan, and the first
+ * reading where every lane answers for itself is the one the ledger keeps.
+ *
  * <p>Load shedding is the temporary half of that protection and it is always evaluated. While a
  * critical pool has a live parked request and every non critical managed pool is at its capacity, the
  * controller withholds one core more from the non critical pools per cooldown period, lowest
@@ -111,7 +118,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     private final TopologyView topology;
     private final ExecutionPoolRegistry registry;
     private final ThreadManagementSettings.Resources resources;
-    private final BudgetDeductions deductions;
+    private final Supplier<BudgetDeductions> deductionSource;
     private final RegionThreadDetector regionThreads;
     private final ThreadEventSink events;
     private final MonotonicClock clock;
@@ -123,6 +130,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     private final List<Runnable> capacityListeners = new CopyOnWriteArrayList<>();
     private final AtomicLong uids = new AtomicLong();
     private volatile Ledger ledger;
+    private volatile BudgetDeductions deductions;
     private volatile Map<PoolId, Integer> shedShares = Map.of();
     private long sequence;
     private long shedVersion;
@@ -153,10 +161,40 @@ public final class ResourceControllerImpl implements ThreadResourceController {
         final MonotonicClock clock,
         final ThreadEventSink events
     ) {
+        this(topology, registry, threads, resources, () -> deductions, clock, events);
+    }
+
+    /**
+     * Builds the controller over a deduction source it can ask again.
+     *
+     * <p>The source is what makes the deductions honest. The manager is built before the region
+     * scheduler exists, so the first ledger can only use configured numbers; the pools answer for
+     * themselves a few seconds later, and the ledger takes the first reading where every lane reports
+     * its own size. That reading is final - pools do not resize after creation - so the source is never
+     * asked again once it settles, and the numbers never drift under a running engine.
+     *
+     * @param topology   processor topology to size against
+     * @param registry   pool registry, re-read whenever a spec changes
+     * @param threads    thread registry, used to recognise region tick threads
+     * @param resources  resource settings, providing the reserve and the global cap
+     * @param deductions source of the threads already claimed outside the managed budget
+     * @param clock      monotonic clock for grant and wait timestamps
+     * @param events     event sink for lease timeouts
+     * @throws NullPointerException if a reference is {@code null}
+     */
+    public ResourceControllerImpl(
+        final TopologyView topology,
+        final ExecutionPoolRegistry registry,
+        final ThreadRegistry threads,
+        final ThreadManagementSettings.Resources resources,
+        final Supplier<BudgetDeductions> deductions,
+        final MonotonicClock clock,
+        final ThreadEventSink events
+    ) {
         this.topology = Objects.requireNonNull(topology, "topology");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.resources = Objects.requireNonNull(resources, "resources");
-        this.deductions = Objects.requireNonNull(deductions, "deductions");
+        this.deductionSource = Objects.requireNonNull(deductions, "deductions");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.events = Objects.requireNonNull(events, "events");
         this.globalLimit = resources.maxConcurrentTasks();
@@ -164,12 +202,26 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             Objects.requireNonNull(threads, "threads"),
             RegionThreadDetector.byThreadName()
         );
+        this.deductions = Objects.requireNonNull(deductions.get(), "deductions.get()");
         this.installLedger(this.buildLedger(Map.of()));
     }
 
     @Override
     public int usableCores() {
+        this.settleDeductions();
         return this.ledger.plan().usableCores();
+    }
+
+    /**
+     * Returns the deductions the ledger is currently using.
+     *
+     * <p>Exposed so a report can print which lane was measured and which one is still on its configured
+     * fallback, instead of a bare thread count nobody can trace back to a pool.
+     *
+     * @return the deductions behind the current plan, never {@code null}
+     */
+    public BudgetDeductions deductions() {
+        return this.deductions;
     }
 
     @Override
@@ -394,6 +446,42 @@ public final class ResourceControllerImpl implements ThreadResourceController {
         } finally {
             this.lock.unlock();
         }
+    }
+
+    /**
+     * Takes the live deductions once the pools can report them.
+     *
+     * <p>The cheap path is a volatile read: a settled set never asks again. While a lane is still on its
+     * configured fallback the source is asked, and the ledger is rebuilt when the answer changed. Two
+     * reasons keep that out of the hot path: a lane settles the first time its pool reports a size, and
+     * a pool does not resize its threads after creation, so the answer stops changing on the second read.
+     *
+     * <p>A region tick thread is never asked - reading a pool there would put a thread walk inside a tick,
+     * which is what the sampler exists to avoid. The upgrade then lands on the sampler thread a second
+     * later, and the capacity listener resizes the engine; nothing is lost, only delayed by one sample.
+     */
+    private void settleDeductions() {
+        final BudgetDeductions current = this.deductions;
+        if (current.settled() || this.regionThreads.isRegionThread(Thread.currentThread())) {
+            return;
+        }
+        final BudgetDeductions next = this.deductionSource.get();
+        if (next.equals(current)) {
+            return;
+        }
+        this.lock.lock();
+        try {
+            if (next.equals(this.deductions)) {
+                return;
+            }
+            this.deductions = next;
+            this.installLedger(this.buildLedger(this.ledger.states()));
+        } finally {
+            this.lock.unlock();
+        }
+        // a budget that shrank because the machine is already busy has to reach the engine now, not on
+        // the next pressure sample
+        this.fireCapacityChanged();
     }
 
     /**

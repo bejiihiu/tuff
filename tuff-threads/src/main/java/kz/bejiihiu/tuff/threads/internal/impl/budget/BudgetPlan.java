@@ -24,6 +24,12 @@ import kz.bejiihiu.tuff.threads.PoolId;
  * {@link #usableCores()} floors at one so the contract stays satisfied; the plan reports itself
  * degraded, which is the part an operator needs to see.
  *
+ * <p>The caps of the managed pools may add up to more than {@code usable} - an elastic pool asks for the
+ * whole remainder by definition, and two of them ask for it twice. That is normal configuration, not an
+ * error, but it is never granted: the plan divides the remainder and refuses to hand out one core above
+ * it, and {@link #degradedReasons()} names the difference. The constructor enforces the post condition,
+ * so a plan that would grant more than it has cannot exist.
+ *
  * @param availableProcessors  processors the JVM may use, at least one
  * @param ceilingCores         threads the server as a whole should stay under, at least one
  * @param regionCores          tick threads already claimed by the region scheduler
@@ -86,6 +92,33 @@ public record BudgetPlan(
         Objects.requireNonNull(degradedReasons, "degradedReasons");
         pools = List.copyOf(pools);
         degradedReasons = List.copyOf(degradedReasons);
+        final int granted = sharedCapacity(pools);
+        if (granted > usableCores) {
+            throw new IllegalArgumentException(
+                "the ledger would grant " + granted + " cores to the managed pools, " + (granted - usableCores)
+                    + " above the " + usableCores + " usable; a plan never hands out a core it does not have"
+            );
+        }
+    }
+
+    /**
+     * Sums what the pools that share the remainder may actually lease.
+     *
+     * <p>Only the lanes that divide the remainder count: region, chunk and IO capacity is already inside
+     * the deductions and the network lane keeps its own guarantee, so including them here would reject a
+     * plan that is perfectly honest.
+     *
+     * @param pools per pool budgets
+     * @return cores granted to compute, service and virtual lanes
+     */
+    private static int sharedCapacity(final List<PoolBudget> pools) {
+        int capacity = 0;
+        for (final PoolBudget budget : pools) {
+            if (budget.kind().sharesRemainder()) {
+                capacity += budget.capacity();
+            }
+        }
+        return capacity;
     }
 
     /**
