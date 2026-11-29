@@ -31,7 +31,12 @@ import java.util.zip.ZipFile;
  * no tuff exception or error line, the Flight Recorder wrote its file, and the shutdown was clean.
  * A command that does not answer fails with the tail of the log, never with a bare timeout.
  *
- * <p>Run through Gradle ({@code ./gradlew :tuff-server:smokePaperclip}) or directly:
+ * <p>The vanilla server jar paperclip would download (~62 MB) is reused through a cache directory that
+ * outlives the throwaway server dir ({@code --cache-dir}, default {@code tuff-server/build/smoke-cache}).
+ * Paperclip hashes what it finds there against the jar's own lists, so a stale file is fetched again
+ * instead of trusted.
+ *
+ * <p>Run through Gradle ({@code ./gradlew smokePaperclip}) or directly:
  * {@code java tools/smoke/TuffSmoke.java --jar <paperclip.jar>}. Needs a JDK 25 and nothing else.
  */
 public final class TuffSmoke {
@@ -54,6 +59,11 @@ public final class TuffSmoke {
     private Path logFile;
 
     private Path serverDir;
+
+    private VanillaJar vanilla;
+
+    /** Size and mtime of a cache hit, so the run can prove it was not fetched again. */
+    private String cacheStamp;
 
     private TuffSmoke(final Options options) {
         this.options = options;
@@ -125,12 +135,15 @@ public final class TuffSmoke {
         final int port = freePort();
         this.say("port:       " + port);
         this.writeServerFiles(port);
-        this.seedVanillaJar(jar);
+        this.vanilla = this.prepareVanillaCache(jar);
 
         final List<String> command = List.of(
             this.options.java,
             "-Xms512M",
             "-Xmx2G",
+            // paperclip resolves cache/, libraries/ and versions/ under this directory and validates
+            // every file in it by sha256, so a reused jar is either right or replaced
+            "-DbundlerRepoDir=" + this.options.cacheDir.toAbsolutePath().normalize(),
             "-jar", jar.toString(),
             "--nogui"
         );
@@ -283,6 +296,15 @@ public final class TuffSmoke {
         }
         this.say("  ok  exit code 0");
 
+        if (this.vanilla != null && this.vanilla.cached()) {
+            final String stamp = stamp(this.vanilla.file());
+            if (!stamp.equals(this.cacheStamp)) {
+                throw new Failure("the cache was a hit, but " + this.vanilla.name() + " changed during the run ("
+                    + this.cacheStamp + " -> " + stamp + "): it was downloaded again");
+            }
+            this.say("  ok  the cached " + this.vanilla.name() + " was reused, not fetched again");
+        }
+
         final String log = this.readLog();
         for (final String pattern : script.expectStart()) {
             require(log, pattern, "start-up line /" + pattern + "/ is missing");
@@ -407,49 +429,91 @@ public final class TuffSmoke {
     }
 
     /**
-     * Copies a local vanilla server jar into the paperclip cache so the run needs no network.
+     * Resolves the paperclip cache, reuses the vanilla jar in it and seeds it when a seed is given.
      *
-     * <p>The jar names the file it wants in {@code META-INF/download-context}; the copy is only
-     * accepted when its sha256 is the one named there, so a wrong or stale jar cannot be slipped in.
+     * <p>Paperclip takes its base directory from the {@code bundlerRepoDir} system property and keeps
+     * what it fetches under {@code <base>/cache} (the vanilla server jar named by
+     * {@code META-INF/download-context}) and {@code <base>/libraries} plus {@code <base>/versions}
+     * (the unpacked and patched server). A directory that outlives the throwaway server dir is what
+     * makes the second run warm; every file it finds there is hashed against the jar's own lists
+     * first, so a stale or wrong file is thrown away and fetched again instead of used.
+     *
+     * @param jar the paperclip jar, source of the download context
+     * @return what the run will ask paperclip for
+     * @throws IOException when the context or the cache is not readable
      */
-    private void seedVanillaJar(final Path jar) throws IOException {
+    private VanillaJar prepareVanillaCache(final Path jar) throws IOException {
+        final DownloadContext context = downloadContext(jar);
+        final Path root = this.options.cacheDir.toAbsolutePath().normalize();
+        final Path target = root.resolve("cache").resolve(context.name());
+        Files.createDirectories(root);
+        final boolean cached = Files.isRegularFile(target) && sha256(target).equalsIgnoreCase(context.sha256());
+        this.say("cache:      " + root + (cached ? " (hit)" : " (miss)"));
+        if (cached) {
+            this.cacheStamp = stamp(target);
+            this.say("            " + context.name() + " is already in the cache, nothing to download");
+            if (this.options.seedCache != null) {
+                this.say("            --seed-cache not needed, the cached jar passed the sha256 check");
+            }
+        } else {
+            this.seedVanillaJar(context, target);
+        }
+        return new VanillaJar(context.name(), target, cached);
+    }
+
+    /**
+     * Copies a local vanilla server jar into the cache so the run needs no network.
+     *
+     * <p>The copy is only accepted when its sha256 is the one named in the jar's download context,
+     * so a wrong or stale jar cannot be slipped in.
+     *
+     * @param context what the jar asks for
+     * @param target  where paperclip looks for it
+     * @throws IOException when the seed cannot be read or copied
+     */
+    private void seedVanillaJar(final DownloadContext context, final Path target) throws IOException {
         if (this.options.seedCache == null) {
+            this.say("            paperclip will download it on the first start (or pass --seed-cache)");
             return;
         }
         final Path seed = this.options.seedCache.toAbsolutePath().normalize();
-        String name = null;
-        String hash = null;
+        final Path source = Files.isDirectory(seed) ? seed.resolve(context.name()) : seed;
+        if (!Files.isRegularFile(source)) {
+            throw new Failure("no vanilla jar to seed at " + source);
+        }
+        final String actual = sha256(source);
+        if (!actual.equalsIgnoreCase(context.sha256())) {
+            throw new Failure("the seed jar " + source + " has sha256 " + actual
+                + ", the jar wants " + context.sha256());
+        }
+        Files.createDirectories(target.getParent());
+        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+        this.say("seeded:     " + context.name() + " from " + source);
+    }
+
+    /**
+     * Reads {@code META-INF/download-context}: the sha256, the url and the file name of the vanilla
+     * server jar this paperclip build wants.
+     *
+     * @param jar the paperclip jar
+     * @return the parsed context
+     * @throws IOException when the jar cannot be opened
+     */
+    private static DownloadContext downloadContext(final Path jar) throws IOException {
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             final ZipEntry entry = zip.getEntry("META-INF/download-context");
             if (entry == null) {
-                throw new Failure("the jar has no META-INF/download-context, so there is nothing to seed");
+                throw new Failure("the jar has no META-INF/download-context, so there is no vanilla jar to cache");
             }
             final String context = new String(zip.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
             for (final String line : context.lines().toList()) {
                 final String[] fields = line.strip().split("\\t");
                 if (fields.length >= 3) {
-                    hash = fields[0];
-                    name = fields[2];
-                    break;
+                    return new DownloadContext(fields[0], fields[2]);
                 }
             }
         }
-        if (name == null || hash == null) {
-            throw new Failure("cannot read the download context of " + jar);
-        }
-        final Path source = Files.isDirectory(seed) ? seed.resolve(name) : seed;
-        if (!Files.isRegularFile(source)) {
-            throw new Failure("no vanilla jar to seed at " + source);
-        }
-        final String actual = sha256(source);
-        if (!actual.equalsIgnoreCase(hash)) {
-            throw new Failure("the seed jar " + source + " has sha256 " + actual
-                + ", the jar wants " + hash);
-        }
-        final Path target = this.serverDir.resolve("cache").resolve(name);
-        Files.createDirectories(target.getParent());
-        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
-        this.say("seeded:     " + name + " from " + source);
+        throw new Failure("cannot read the download context of " + jar);
     }
 
     private String readLog() throws IOException {
@@ -503,6 +567,11 @@ public final class TuffSmoke {
         } catch (final java.security.NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
+    }
+
+    /** Size and mtime of a file: a cache hit keeps both, a re-download rewrites them. */
+    private static String stamp(final Path file) throws IOException {
+        return Files.getLastModifiedTime(file).toMillis() + ":" + Files.size(file);
     }
 
     private static List<String> tail(final String log, final int lines) {
@@ -625,6 +694,25 @@ public final class TuffSmoke {
           scheduler: EDF
         """;
 
+    /**
+     * What the paperclip jar asks for in {@code META-INF/download-context}.
+     *
+     * @param sha256   hash the file has to have
+     * @param name     file name paperclip resolves under {@code <base>/cache}
+     */
+    private record DownloadContext(String sha256, String name) {
+    }
+
+    /**
+     * The vanilla server jar of this run, as found in or copied into the cache.
+     *
+     * @param name   file name paperclip looks for
+     * @param file   the cached file
+     * @param cached whether it was already there and passed the sha256 check
+     */
+    private record VanillaJar(String name, Path file, boolean cached) {
+    }
+
     /** One console command from the script, with the marker protocol already resolved. */
     private record Command(String line, String expected, boolean terminal) {
     }
@@ -717,6 +805,7 @@ public final class TuffSmoke {
         Path commands,
         Path artifactsDir,
         Path workRoot,
+        Path cacheDir,
         Path seedCache,
         String java,
         int timeoutSeconds,
@@ -734,10 +823,16 @@ public final class TuffSmoke {
               --artifacts <dir>           where server.log/threads.txt/run.txt go,
                                           default tuff-server/build/smoke
               --work <dir>                parent of the throwaway server dir, default the system temp
+              --cache-dir <dir>           persistent paperclip cache: the vanilla server jar, the
+                                          unpacked libraries and the patched server live here and are
+                                          reused by the next run (each file is sha256-checked against
+                                          the jar, a wrong one is fetched again). default
+                                          tuff-server/build/smoke-cache; point it at a temp dir for a
+                                          cold run
               --seed-cache <dir|file>     local vanilla server jar (or a directory holding it) copied
-                                          into the paperclip cache; its sha256 must match the jar's
-                                          download context. without it the jar downloads the vanilla
-                                          server jar on the first start in a fresh directory
+                                          into the cache when it is empty; its sha256 must match the
+                                          jar's download context. without it an empty cache downloads
+                                          the vanilla server jar on the first start
               --java <file>               java executable, default the one running this script
               --timeout-seconds <n>       start-up budget, default 300
               --command-timeout-seconds <n>  answer budget of one command, default 60
@@ -751,6 +846,7 @@ public final class TuffSmoke {
             Path commands = Path.of("tools", "smoke", "commands.txt");
             Path artifacts = Path.of("tuff-server", "build", "smoke");
             Path work = Path.of(System.getProperty("java.io.tmpdir"));
+            Path cache = Path.of("tuff-server", "build", "smoke-cache");
             Path seed = null;
             String java = Path.of(System.getProperty("java.home"), "bin",
                 isWindows() ? "java.exe" : "java").toString();
@@ -766,6 +862,7 @@ public final class TuffSmoke {
                     case "--commands" -> commands = Path.of(value(args, ++index, arg));
                     case "--artifacts" -> artifacts = Path.of(value(args, ++index, arg));
                     case "--work" -> work = Path.of(value(args, ++index, arg));
+                    case "--cache-dir" -> cache = Path.of(value(args, ++index, arg));
                     case "--seed-cache" -> seed = Path.of(value(args, ++index, arg));
                     case "--java" -> java = value(args, ++index, arg);
                     case "--timeout-seconds" -> timeout = number(value(args, ++index, arg), arg);
@@ -779,7 +876,7 @@ public final class TuffSmoke {
             if (jar == null) {
                 throw new IllegalArgumentException("--jar is required");
             }
-            return new Options(jar, commands, artifacts, work, seed, java,
+            return new Options(jar, commands, artifacts, work, cache, seed, java,
                 timeout, commandTimeout, exitTimeout, settle, keep);
         }
 

@@ -115,6 +115,25 @@ jobs:
           path: tuff-server/build/libs/tuff-paperclip-*.jar
           if-no-files-found: error
 
+      # paperclip resolves cache/ (the vanilla server jar) and the unpacked libraries/versions/ under
+      # -DbundlerRepoDir, and hashes every file it finds there against the jar's own lists. the smoke
+      # points that at tuff-server/build/smoke-cache, which is what makes a second run warm: it skips
+      # the ~62 MB download and does not trust a stale file either (a wrong hash is fetched again).
+      # keying the cache on the download context of the jar just built means a new minecraft/paper pin
+      # misses on purpose instead of restoring a jar the build no longer wants.
+      - name: Vanilla cache key
+        id: vanilla-cache
+        run: |
+          set -euo pipefail
+          jar=$(ls -t tuff-server/build/libs/tuff-paperclip-*.jar | head -n 1)
+          echo "key=$(unzip -p "$jar" META-INF/download-context | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the vanilla server jar
+        uses: actions/cache@v4
+        with:
+          path: tuff-server/build/smoke-cache
+          key: smoke-vanilla-${{ runner.os }}-${{ steps.vanilla-cache.outputs.key }}
+
       # the runtime smoke: start the jar that was just built in a throwaway directory, send the
       # console commands from tools/smoke/commands.txt and assert the answers. it is last on purpose
       # so a red smoke cannot stop the artifacts above from being uploaded.

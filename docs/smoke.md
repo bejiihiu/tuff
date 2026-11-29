@@ -1,13 +1,14 @@
 # Runtime smoke
 
-`./gradlew :tuff-server:smokePaperclip` starts the built paperclip jar once, in a throwaway
+`./gradlew smokePaperclip` starts the built paperclip jar once, in a throwaway
 directory, types a fixed list of console commands at it, and asserts what the log says. Everything
 else in this repository is a compile-time or unit-level check; this is the only one that runs a
 server, and it is what a wave gate should use before a jar is called shippable.
 
 The run is hermetic: a fresh directory, a free port, `online-mode` off, no players, no bots, no
 bstats (`bstats.plugin-id: 0`) and no updater traffic. One run does not depend on the previous one,
-and the directory is deleted at the end unless `-PkeepSmoke` is set.
+and the directory is deleted at the end unless `-PkeepSmoke` is set. The one thing that outlives a
+run is the vanilla jar cache described below, and it is hash-checked on every use.
 
 ## What it proves
 
@@ -51,7 +52,7 @@ and the directory is deleted at the end unless `-PkeepSmoke` is set.
 Gradle, the way CI does it:
 
 ```bash
-./gradlew :tuff-server:smokePaperclip
+./gradlew smokePaperclip
 ```
 
 `createPaperclipJar` is a dependency, so the jar is always the one from the current tree. Options:
@@ -76,7 +77,8 @@ java tools/smoke/TuffSmoke.java \
 | `--commands <file>` | command script, default `tools/smoke/commands.txt` |
 | `--artifacts <dir>` | `server.log`, `threads.txt`, `run.txt`, `generated/`; default `tuff-server/build/smoke` |
 | `--work <dir>` | parent of the throwaway server dir, default the system temp dir |
-| `--seed-cache <dir\|file>` | copy a local vanilla server jar into the paperclip cache (sha256 checked) |
+| `--cache-dir <dir>` | persistent paperclip cache, default `tuff-server/build/smoke-cache`; see below |
+| `--seed-cache <dir\|file>` | copy a local vanilla server jar into an empty cache (sha256 checked) |
 | `--java <file>` | java executable, default the one running the script |
 | `--timeout-seconds <n>` | start-up budget, default 300 |
 | `--command-timeout-seconds <n>` | budget for one command answer, default 60 |
@@ -87,6 +89,55 @@ java tools/smoke/TuffSmoke.java \
 Exit codes: `0` everything held, `1` an assertion failed, `2` the harness could not do the work
 (bad arguments, missing jar). A failure always ends with the last 100 lines of the server log and
 the path of the full log, never with a bare timeout.
+
+## The vanilla jar cache
+
+Paperclip does not carry the vanilla server jar. On the first start in a fresh directory it downloads
+`mojang_<version>.jar` (~62 MB) from `piston-data.mojang.com`, and it keeps that jar, the libraries it
+unpacked and the patched server under its base directory. The harness sets that base directory
+(`-DbundlerRepoDir`) to `--cache-dir`, which is outside the throwaway server directory, so a repeat run
+starts without any network access:
+
+| Path under `--cache-dir` | What it holds |
+| --- | --- |
+| `cache/mojang_<version>.jar` | the vanilla server jar, ~62 MB: the only download |
+| `libraries/**` | the libraries unpacked from the paperclip jar |
+| `versions/**` | the unpacked and patched server jar |
+
+A cold cache (directory missing or empty) prints `cache: ... (miss)`, downloads once, and takes the
+usual start-up time. Every later run prints `cache: ... (hit)`, fetches nothing, and is faster by
+roughly the download. The harness does not take the hit on trust: it records the size and mtime of the
+cached jar before the start and fails with `the cache was a hit, but ...: it was downloaded again` if
+either changed during the run.
+
+Invalidation is paperclip's own and it is hash based, not time based. The jar names the file, its url
+and its sha256 in `META-INF/download-context`; every file under the cache directory is hashed against
+the jar's own lists before it is used (`cache/mojang_<version>.jar` against the download context,
+`libraries/**` and `versions/**` against `libraries.list` and `versions.list`). A file with the wrong
+hash is deleted and fetched or extracted again, so a stale, truncated or swapped jar can never be
+served, and an old cache directory never has to be cleaned by hand. A minecraft or paper bump changes
+the file name and the hash, so the first run after the bump is a miss and pays one download.
+
+The default location is under `tuff-server/build/`, so `clean` removes it as well: the run after a
+`clean` is a cold one. That is the only way it goes cold on its own.
+
+CI caches exactly that directory with `actions/cache`, keyed by the sha256 from the download context of
+the jar that was just built:
+
+```bash
+unzip -p tuff-server/build/libs/tuff-paperclip-*.jar META-INF/download-context | cut -f1
+```
+
+A minecraft or paper bump produces a different hash, so the run lands on a fresh key and pays one
+download instead of restoring a jar the build no longer wants. The workflow step is in
+`.github/workflows/build.yml` (`Restore the vanilla server jar`).
+
+Nothing else is shared between runs: the world, `server.properties`, the config files and the log stay
+in the throwaway directory, one per run, and the cache directory holds no state of the server.
+
+On a machine that cannot reach Mojang, `--seed-cache <dir|file>` copies a local jar into the cache
+before the start and refuses it unless its sha256 matches the download context. It is only consulted
+when the cache has no valid jar; a warm cache ignores it and says so.
 
 ## Artifacts
 
@@ -140,19 +191,28 @@ These lines are expected and are deliberately not failures:
 
 Two facts about the artifact:
 
-- the paperclip jar downloads the vanilla server jar (~62 MB) from Mojang the first time it starts in
-  a fresh directory; every other library is already inside the jar. `--seed-cache` exists for
-  machines without that access and for repeat runs: it copies a local jar and refuses it unless its
-  sha256 matches the hash in the jar's own `META-INF/download-context`.
+- the paperclip jar downloads the vanilla server jar (~62 MB) from Mojang the first time it starts
+  against an empty cache directory; every other library is already inside the jar. The cache and its
+  invalidation are described above.
 - `_version: 31` in the generated `config/paper-global.yml` is the schema version of the paper build
   this repository pins. It has to move together with an upstream schema bump, otherwise paper runs
   its migration transformations over a file that does not contain the keys they expect.
 
 ## Cost
 
-One green run on the developer machine (Windows 11, 16 cores, Temurin 25) measured **47.2 s** of wall
-clock: 40.9 s of start-up (paperclip unpacks the jar and applies the patch, then a flat world is
-generated), 3.3 s for the eight commands, 0.8 s for the stop. Start-up is the noisy part - with other
-builds running on the same box it measured 34-43 s - and it is what `--timeout-seconds` exists for. On
-a 4 core CI runner expect around a minute; the step has a 25 minute slot, the harness itself fails at
-300 s of start-up instead of hanging.
+Measured on the developer machine (Windows 11, 16 cores, Temurin 25), two runs of the same tree:
+
+| Phase | Cold (empty cache) | Warm (cache hit) |
+| --- | --- | --- |
+| start-up, including the download when cold | 49.9 s | 33.5 s |
+| eight commands | 3.3 s | 3.4 s |
+| thread dump | ~0.2 s | ~0.2 s |
+| `stop` and exit | 0.5 s | 1.0 s |
+| **whole run** | **56.2 s** | **40.0 s** |
+
+The download is the ~12 s difference; the rest of start-up is paperclip unpacking the jar, applying the
+patch and generating a flat world, and that part stays. Both numbers were taken with another build on
+the same box, which is why start-up wanders between 33 and 50 s across runs - it is what
+`--timeout-seconds` exists for. On a 4 core CI runner expect a minute or a bit more for the first run
+on a new download context and the warm cost after that; the step has a 25 minute slot, and the harness
+itself fails at 300 s of start-up instead of hanging.
