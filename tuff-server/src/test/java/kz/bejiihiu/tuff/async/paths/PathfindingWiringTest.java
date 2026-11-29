@@ -20,6 +20,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.chunk.ChunkSource;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
@@ -101,7 +102,7 @@ class PathfindingWiringTest {
         when(this.level.registryAccess()).thenReturn(RegistryHelper.registryAccess());
         // an inline search builds a region view over the chunk source; nothing is loaded there, so it
         // reads air everywhere and finds no path, which is all a fallback gate needs to observe
-        final net.minecraft.world.level.chunk.ChunkSource chunkSource = mock(net.minecraft.world.level.chunk.ChunkSource.class);
+        final ChunkSource chunkSource = mock(ChunkSource.class);
         when(this.level.getChunkSource()).thenReturn(chunkSource);
 
         this.mob = mock(Mob.class);
