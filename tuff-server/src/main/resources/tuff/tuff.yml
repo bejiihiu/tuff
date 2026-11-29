@@ -11,6 +11,8 @@
 # limit, a window, a threshold or a weight. The only booleans left are diagnostics (JFR recording) and
 # metric detail. The region scheduler is not chosen here either - paper-global.yml owns
 # threaded-regions.scheduler, and this file only carries the limits of the fund that scheduler runs.
+# The one exception is bstats.plugin-id at the very bottom: that is a network consent, not a feature
+# switch, and it stays off until an operator sets it.
 #
 # Values marked "-1" mean "let the server work it out". Durations are written in the unit named in the
 # key. Keys you leave out keep their default, unknown keys are reported in the console and ignored, and
@@ -303,3 +305,11 @@ async-compute:
   # The whole stop waits at most five seconds (or grace + 1 s, whichever is smaller), so a large
   # value here cannot stall the restart forever.
   shutdown-grace-seconds: 5
+
+# bStats is the only section that talks to the network. It stays off until you name a service: put
+# the numeric id of the Tuff page (https://bstats.org/what-is-my-plugin-id) here and the server sends
+# one anonymous submission every thirty minutes. 0 means nothing leaves the machine - no request, no
+# thread, no plugins/bStats folder. A value that is not a whole number is reported once and treated
+# as 0. The shared plugins/bStats/config.yml opt-out still applies when an id is set.
+bstats:
+  plugin-id: 0

@@ -19,7 +19,7 @@ On top of that, Tuff ships:
 
 - its own server identity (`Brand-Name: Tuff`, `Brand-Id: kz.bejiihiu:tuff`, `tuff-bundler` / `tuff-paperclip` jars);
 - an update checker that talks to [our GitHub releases](https://github.com/bejiihiu/tuff/releases) instead of PaperMC's fill API;
-- bStats submissions disabled by default (Folia's page is not ours). Opt in with `-Dtuff.bstats=true` if you really want them;
+- bStats reporting disabled by default and pointed at Tuff's own service id, never another server's page. Set `bstats.plugin-id` in `config/tuff.yml` to enable it - see [`docs/bstats.md`](docs/bstats.md);
 - a home for new systems in the `kz.bejiihiu.tuff` package. That code lives in `tuff-server/src/main/java`, outside of the patch stack,
   so it never gets in the way of upstream updates.
 
