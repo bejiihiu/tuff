@@ -114,3 +114,21 @@ jobs:
           name: tuff-paperclip
           path: tuff-server/build/libs/tuff-paperclip-*.jar
           if-no-files-found: error
+
+      # the runtime smoke: start the jar that was just built in a throwaway directory, send the
+      # console commands from tools/smoke/commands.txt and assert the answers. it is last on purpose
+      # so a red smoke cannot stop the artifacts above from being uploaded.
+      - name: Runtime smoke
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          ./gradlew smokePaperclip --stacktrace
+
+      # a red smoke is only useful with its log (and the config that produced it)
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-run
+          path: tuff-server/build/smoke
+          if-no-files-found: ignore

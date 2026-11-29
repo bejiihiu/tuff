@@ -164,6 +164,43 @@ tasks.register("coverageReport") {
     }
 }
 
+// one runtime check for a wave gate: start the built jar in a throwaway directory, send the
+// scripted console commands from tools/smoke/commands.txt and assert what the log says. the script
+// file owns the commands and the expectations, this task only passes the paths. see docs/smoke.md.
+// (it lives in the root build because tuff-server/build.gradle.kts is generated from its patch)
+tasks.register<Exec>("smokePaperclip") {
+    group = "verification"
+    description = "Starts the paperclip jar once and asserts the scripted console answers."
+    dependsOn(":tuff-server:createPaperclipJar")
+
+    val launcher = javaToolchains.launcherFor {
+        languageVersion.set(JavaLanguageVersion.of(25))
+    }
+    val smokeJava = launcher.get().executablePath.asFile.absolutePath
+    val smokeSource = layout.projectDirectory.file("tools/smoke/TuffSmoke.java").asFile.absolutePath
+    val smokeCommands = layout.projectDirectory.file("tools/smoke/commands.txt").asFile.absolutePath
+    val smokeArtifacts = layout.projectDirectory.dir("tuff-server/build/smoke").asFile.absolutePath
+    val smokeLibs = layout.projectDirectory.dir("tuff-server/build/libs").asFile
+    val keepSmoke = providers.gradleProperty("keepSmoke").isPresent
+    val smokeTimeout = providers.gradleProperty("smokeTimeoutSeconds").orNull
+
+    executable = smokeJava
+    doFirst {
+        // the jar name carries the version and, on a release build, the build number, so the newest
+        // match is the one :tuff-server:createPaperclipJar just wrote
+        val jar = smokeLibs.listFiles { file -> file.name.startsWith("tuff-paperclip-") && file.name.endsWith(".jar") }
+            ?.maxByOrNull { it.lastModified() }
+            ?: throw GradleException("no tuff-paperclip-*.jar in $smokeLibs")
+        args(smokeSource, "--jar", jar.absolutePath, "--commands", smokeCommands, "--artifacts", smokeArtifacts)
+        if (keepSmoke) {
+            args("--keep")
+        }
+        if (smokeTimeout != null) {
+            args("--timeout-seconds", smokeTimeout)
+        }
+    }
+}
+
 tasks.register("printMinecraftVersion") {
     doLast {
         println(providers.gradleProperty("mcVersion").get().trim())
