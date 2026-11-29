@@ -47,6 +47,8 @@ class PathfindingMetricsTest {
         assertTrue(lines.get(0).contains("3 inline (2 cross region, 1 oversize)"), lines.get(0));
         assertTrue(lines.get(1).contains("p50 0.100 ms"), lines.get(1));
         assertTrue(lines.get(1).contains("p95 0.300 ms"), lines.get(1));
+        assertTrue(lines.get(1).contains("500 us capturing"), lines.get(1));
+        assertTrue(lines.get(1).contains("2000 us applying"), lines.get(1));
         assertTrue(lines.get(1).contains("4 KiB captured"), lines.get(1));
     }
 

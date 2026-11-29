@@ -102,14 +102,15 @@ switch.
 
 ```
   pathfinding: N submitted, N applied, N stale dropped, N deduped, N superseded, N inline (N cross region, ...)
-    search p50 X ms / p95 Y ms over N search(es), N us on the region for snapshots and applies, N section(s) copied / N reused, N KiB captured
+    search p50 X ms / p95 Y ms over N search(es), N us capturing / N applying on the region, N section(s) copied / N reused, N KiB captured
 ```
 
 `submitted` counts the searches handed to the pool, `applied` the ones the region installed, `deduped` the
 calls answered by a search already in flight for the same target, `superseded` the searches dropped because
 the navigation wanted something else, `stale dropped` the results that no longer described the navigation,
-and the inline block breaks the region searches down by reason. `us on the region` is the time spent copying
-sections and installing results, which is what used to be the whole search.
+and the inline block breaks the region searches down by reason. `us capturing` is the time spent copying
+sections and reading the mob, `us applying` the time spent validating and installing a result; together they
+are what used to be the whole search.
 
 One thing an operator should know: the `path_finding` entry of the region profiler no longer covers an
 offloaded search, because the search does not happen on that thread. The time is in this block instead.

@@ -357,6 +357,10 @@ class PathfindingWiringTest {
         }
         System.out.println("[tuff-paths] pipeline parity: " + compared + " cases, " + found
             + " with a path, " + (failures.length() == 0 ? "0 mismatch(es)" : failures.toString()));
+        for (final String line : PathfindingSync.reportLines()) {
+            // what an operator sees in /tuff compute consumers, on two hundred real searches
+            System.out.println("[tuff-paths] " + line);
+        }
         assertTrue(failures.length() == 0, "the installed path must be the synchronous one: " + failures);
         assertTrue(found > 0, "the gate must actually find paths");
     }

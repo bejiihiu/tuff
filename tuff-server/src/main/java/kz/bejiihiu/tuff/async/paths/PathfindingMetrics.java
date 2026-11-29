@@ -34,6 +34,7 @@ public final class PathfindingMetrics {
     private final LongAdder staleDrops = new LongAdder();
     private final LongAdder failed = new LongAdder();
     private final LongAdder capturedNanos = new LongAdder();
+    private final LongAdder appliedNanos = new LongAdder();
     private final LongAdder sectionsCopied = new LongAdder();
     private final LongAdder sectionsReused = new LongAdder();
     private final LongAdder capturedBytes = new LongAdder();
@@ -66,7 +67,7 @@ public final class PathfindingMetrics {
      */
     void apply(final long regionNanos) {
         this.applied.increment();
-        this.capturedNanos.add(regionNanos);
+        this.appliedNanos.add(regionNanos);
     }
 
     /**
@@ -165,6 +166,7 @@ public final class PathfindingMetrics {
             this.staleDrops.sum(),
             this.failed.sum(),
             this.capturedNanos.sum(),
+            this.appliedNanos.sum(),
             this.sectionsCopied.sum(),
             this.sectionsReused.sum(),
             this.capturedBytes.sum(),
@@ -254,7 +256,8 @@ public final class PathfindingMetrics {
      * @param superseded     searches replaced by a newer request of the same navigation
      * @param staleDrops     computed searches dropped because they no longer described the navigation
      * @param failed         searches the pool could not compute
-     * @param capturedNanos  time the regions spent snapshotting and applying
+     * @param capturedNanos  time the regions spent copying sections
+     * @param appliedNanos   time the regions spent validating and installing
      * @param sectionsCopied sections copied into snapshots
      * @param sectionsReused sections taken from the cache
      * @param capturedBytes  estimated size of the copied sections
@@ -271,6 +274,7 @@ public final class PathfindingMetrics {
         long staleDrops,
         long failed,
         long capturedNanos,
+        long appliedNanos,
         long sectionsCopied,
         long sectionsReused,
         long capturedBytes,
@@ -295,7 +299,7 @@ public final class PathfindingMetrics {
                     + this.superseded + " superseded, " + inlineTotal + " inline (" + this.describeInline() + ")",
                 "    search p50 " + this.millis(this.percentile(50)) + " / p95 " + this.millis(this.percentile(95))
                     + " over " + this.searches + " search(es), " + this.capturedNanos / 1000L
-                    + " us on the region for snapshots and applies, " + this.sectionsCopied
+                    + " us capturing / " + this.appliedNanos / 1000L + " us applying on the region, " + this.sectionsCopied
                     + " section(s) copied / " + this.sectionsReused + " reused, "
                     + this.capturedBytes / 1024L + " KiB captured" + (this.failed == 0L ? "" : ", " + this.failed + " failed")
             );
