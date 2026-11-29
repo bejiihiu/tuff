@@ -18,6 +18,7 @@ include("tuff-checkstyle")
 include("tuff-compute")
 include("tuff-threads")
 include("tuff-benchmarks")
+include("tuff-parity")
 
 gradle.lifecycle.beforeProject {
     val mcVersion = providers.gradleProperty("mcVersion").get().trim()
