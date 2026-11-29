@@ -6,10 +6,10 @@
  * decides how many cores to yield and when to take them back, using the region summary the thread
  * sampler already measures - never a tick report read from a region thread.
  *
- * <p>The feature is off by default. It is a policy, not a scheduler: it only changes the processor
+ * <p>It always runs. It is a policy, not a scheduler: it only changes the processor
  * budget of the compute pool through the adapter, and it never touches Folia's tick threads, order or
- * ownership. With the pool unmanaged the decisions are still logged and reported, but nothing is
- * applied.
+ * ownership. The compute pool is always managed, so a decision always reaches a budget sink; the
+ * report names what happened (`APPLIED`, `FIXED_POOL` or `UNBOUND`) instead of pretending.
  *
  * <p>The split is deliberate: {@link kz.bejiihiu.tuff.threads.pressure.TickPressureController} is a
  * pure state machine with hysteresis, a deadband, a cooldown and a ceiling, and
