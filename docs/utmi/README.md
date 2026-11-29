@@ -50,8 +50,9 @@ not execution.
 - The compute engine registers `compute` and `compute-virtual` at L1 first; the compute adapter
   re-registers them at L4 and L2 once the engine hands its threads and budget over. That ordering is
   visible in `/tuff threads` for the moment between the two, and it is the honest state, not a mode.
-- The CPU ledger is computed once from the processor topology, the configured reserve and the
-  deductions, and re-derived whenever the registered pool set changes. It reports itself degraded when
+- The CPU ledger is computed from the processor topology, the configured reserve and the live
+  deductions, and re-derived when the registered pool set changes or when the pool sizes settle after
+  startup. It reports itself degraded when
   the arithmetic cannot cover what the pools declared.
 - A thread factory, a lease controller and the registry are implemented and covered by tests: naming,
   daemon flag, group, handler, per-pool accounting, permits, idempotent release, waking waiters on
@@ -125,7 +126,8 @@ The compute engine is one of the pools, not a second centre:
   workers from the provider and its processor budget from the resource controller. The engine's own
   `SchedulerMetrics` remains the source of truth for task counters, queue depth and throughput.
 - Sizing has one source: a managed compute pool reads `ThreadResourceController`; there is no second
-  arithmetic path for it. UTMI computes its own ledger with configured deductions.
+  arithmetic path for it. UTMI computes its own ledger from live pool sizes, and `StandaloneThreadBudget`
+  evaluates the same planner when the layer did not start.
 - Region relief is a compute consumer, not a tenth pool. The relief reserve is part of the compute
   pool's worker floor (`min-threads + reserved-cores`), so an adaptive shrink or keep-alive retirement
   cannot take it away, and the engine refuses to run fewer workers than its floor under tick pressure.

@@ -25,9 +25,9 @@ A running server prints something like this. The shape is fixed;
 counts such as threads and unknown threads vary with the JVM and the load:
 
 ```
-Tuff thread layer: running
+Tuff thread layer: running, some pools managed
   cores: 10 usable after the reserve, 1 reserved; 4 registered thread(s) (peak 4)
-  reserve: 1 core(s) held for the critical lanes; load shedding DORMANT (no critical pool can lease capacity)
+  reserve: 1 core(s) held for the critical lanes; load shedding active but dormant: no critical pool can lease capacity (region and network are at most L2), so the trigger cannot fire
   sample: taken 412 ms ago
   pools: 9 registered
     background        L1  alive 3  active 1  idle 2  cpu 0%
@@ -41,17 +41,20 @@ Tuff thread layer: running
       regions 1 / avg MSPT 0.5 ms / min TPS 20.0 / lag 0% (0 of 1)
       ticks: 5s max 1.1 ms, 15s avg 0.8 ms max 32.5 ms; entities 0 / players 0 / chunks 25
     service           L2  alive 1  active 0  idle 0  cpu 0%
-  pressure: normal, reserve 0 of 2 core(s)
+  pressure: normal, reserve 0 of 2 core(s), budget 9 applied of 9 pool core(s), 9 usable; lag 0%, min TPS 20.0, max MSPT 1.2 ms (CALM_EXIT)
   scheduler: edf - no fund telemetry (Kairos only)
-  degraded: OBSERVE_ONLY, SCHEDULER_LIMITATION
+  degraded: OBSERVE_ONLY
+  limitation: SCHEDULER_LIMITATION (the region scheduler cannot resize its thread arrays)
   unknown threads: 32
   settings: reserve 1 core(s), region scheduler edf, region threads unknown; changes take effect after a restart
 ```
 
 How to read it:
 
-- **`Tuff thread layer: running`** is the manager state. A layer that failed to start says so and points
-  at the `Tuff/Threads` logger; there is no configuration that leaves the layer out.
+- **`Tuff thread layer: running, some pools managed`** is the manager state. A layer that failed to start
+  says so and points at the `Tuff/Threads` logger; there is no configuration that leaves the layer out.
+  "Some pools managed" is deliberate: the refresher's own pool is L2 because the manager creates that
+  thread, and calling the whole layer "managed" would claim Folia's tick threads are.
 - **`cores: N usable after the reserve, R reserved`** is the snapshot's `usableCores`, which is the
   budget ledger's `usable`: `floor(processors × 0.8)` minus the deducted lanes, the effective reserve and
   the critical reserve, floored at one. `R` is the configured reserve before that floor. The raw
@@ -60,10 +63,10 @@ How to read it:
   against.
 - **`reserve:`** is the critical reserve and the load shedding state in one line. The reserve is the part
   of the budget the non critical pools may never lease, whatever they declare; it is already subtracted
-  from `cores:`. The shedding state is the controller's own summary: `DORMANT` (the policy is evaluated
-  but no critical pool can lease capacity), `ARMED` (pressure present, nothing withheld yet) or
-  `SHEDDING` with the cores withheld and the pool they came from. A pool can hold fewer permits than its
-  spec says for exactly these two reasons, and
+  from `cores:`. The shedding state is the controller's own summary: `load shedding active but dormant`
+  (the policy is evaluated but no critical pool can lease capacity, so the trigger cannot fire), `load
+  shedding on, nothing withheld` or `load shedding withholding N core(s) from …` with the pools the cores
+  came from. A pool can hold fewer permits than its spec says for exactly these two reasons, and
   `degraded:` names them (`CRITICAL_POOL_PRESSURE`, `LOAD_SHEDDING`).
 - **`sample: taken ... ago`** is the age of the cached sample the refresher published. The command never
   measures; a value of `unknown` means no sample exists yet and the summary is the `warming up` line.
@@ -90,13 +93,13 @@ How to read it:
   absent; that is zero regions, not a failed read. Force a region with `forceload add 0 0` (or join a
   player) to see them. A region that exists but has not ticked yet still counts, with `unknown`
   measurements.
-- **`degraded:`** is the union of reasons from every pool and the manager. `OBSERVE_ONLY` comes from
-  the pools the layer cannot take over (`chat`, `background`, `service`); it is a statement of coverage,
-  not a failure. The region pool contributes
-  `SCHEDULER_LIMITATION` under EDF, while the pools still at L1 keep
-  `OBSERVE_ONLY` in the union. Only
-  reasons such as `BUDGET_EXHAUSTED`, `SCHEDULER_LIMITATION`, `CONFIG_CONFLICT`,
-  `CRITICAL_POOL_PRESSURE` or `THREAD_CREATION_FAILED` move the manager state to `DEGRADED`.
+- **`degraded:`** is the union of reasons from every pool and the manager, minus the reasons that are a
+  physical limit. `OBSERVE_ONLY` comes from the pools the layer cannot take over (`chat`, `background`,
+  `service`); it is a statement of coverage, not a failure. Under EDF the region pool contributes
+  `SCHEDULER_LIMITATION`, which is printed on its own `limitation:` line because an unresizable scheduler
+  is the platform working as designed, not a fault. Only reasons such as `BUDGET_EXHAUSTED`,
+  `CONFIG_CONFLICT`, `CRITICAL_POOL_PRESSURE` or `THREAD_CREATION_FAILED` move the manager state to
+  `DEGRADED`.
   `CRITICAL_POOL_PRESSURE` means a critical pool is at its capacity with requests parked, or its
   declared minimum only fits by overcommitting; `LOAD_SHEDDING` means the capacity of that non critical
   pool is temporarily below its budget on purpose. The second is the policy working, and it always
@@ -109,13 +112,16 @@ How to read it:
   scheduler and the configured region thread count (`unknown` when the config says "auto"). Every key of
   the section needs a restart.
 - **`pressure:`** is the compute pool's tick pressure decision. It prints the
-  state (`normal` or `yielding`), the reserve against its ceiling, the budget
-  against the ledger's usable cores, and the signal the decision was made from: lag share, slowest
-  region TPS, worst tick and the reason (`LAG_ENTER`, `LAG_STEP_UP`, `CALM_STEP_DOWN`, `CALM_EXIT`,
-  `CEILING_REACHED`). `waiting for a region reading` means no pass has seen a
-  region summary yet, which is normal on a server with no loaded regions. The reserve is applied to the
-  managed compute pool's budget; the numbers are printed either way.
-- **`scheduler:`** is the region scheduler and, under Kairos, its fund in one line: fixed or elastic,
+  state (`normal` or `yielding`), the reserve against its ceiling, what the decision did to the pool
+  (`budget N applied of M pool core(s)`, `not applied: the pool runs a fixed worker count`, or `not
+  applied: no managed compute pool is bound`), the budget against the ledger's usable cores, and the
+  signal the decision was made from: lag share, slowest region TPS, worst tick and the reason
+  (`STARTUP`, `SIGNAL_UNAVAILABLE`, `LAG_ENTER`, `LAG_STEP_UP`, `CALM_STEP_DOWN`, `CALM_EXIT`,
+  `CEILING_REACHED`). `waiting for a region
+  reading` means no pass has seen a region summary yet, which is normal on a server with no loaded
+  regions. The reserve is applied to the managed compute pool's budget; the numbers are printed either
+  way.
+- **`scheduler:`** is the region scheduler and, under Kairos, its elastic fund in one line:
   `live/max` with the floor and target, queued ticks, overdue ticks, the supervisor state and the fund
   status. Under EDF or `WORK_STEALING` it says `no fund telemetry (Kairos only)`: those schedulers have
   no fund, supervisor or readable wait queue, and a made-up number would be worse than the sentence.

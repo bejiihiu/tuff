@@ -50,7 +50,7 @@ only read it.
 
 | Not included | What it means for you |
 | --- | --- |
-| Built-in consumers | No server subsystem submits to the pool. The `consumers.chunk-generation`, `consumers.pathfinding` and `consumers.ai-computation` sections are **limits** for ids that a plugin or a subsystem uses; nothing runs under those ids on a stock server |
+| Built-in consumers | `container-sync` is the one consumer the server registers itself; it appears on the first tick of the first open menu and takes at most half the pool (see [Container slot sync](container-sync.md)). The `consumers.chunk-generation`, `consumers.pathfinding` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
 | Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
 
 `/tuff` reports the engine state and controls its JFR recording.
@@ -84,7 +84,8 @@ works from the console and from players.
 | Form | Shows |
 | --- | --- |
 | `/tuff`, `/tuff compute`, `/tuff status` | Engine summary: state, platform and virtual lane lines, queue, task counters, throughput, wait/execution averages, CPU, startup settings |
-| `/tuff compute consumers` | Per-consumer policy, active/queued tasks, counters and latency |
+| `/tuff compute consumers` | Per-consumer policy, active/queued tasks, counters and latency, plus the relief, container and trigger blocks |
+| `/tuff compute tasks [n]` | Running tasks and the slowest recent completions |
 | `/tuff compute reload`, `/tuff reload` | Re-reads `config/tuff.yml`, applies consumer policies, lists deferred keys and validation problems |
 | `/tuff compute jfr start\|stop\|dump` | Controls a JFR recording with the `tuff.compute` events |
 
@@ -111,6 +112,10 @@ See [Operations § Command](operations.md#command) for output details and JFR li
 - [Region relief](region-relief.md) — the offload path an overloaded region can use, its completion
   contract, the per-region overrun trigger and unit API, the `region-relief` consumer and the reserve that
   sits in the pool's worker floor.
+- [Container slot sync](container-sync.md) — how the per-tick menu comparison and packet assembly move to a
+  worker, when the region runs the vanilla path instead, and the counters.
+- [Recipe lookup cache](recipe-cache.md) — the bounded per-manager cache behind furnace, brewing and
+  campfire lookups, its invalidation and its counters.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.
 - [Operations](operations.md) — command, logs, metrics, JFR recordings, benchmarks, tuning, known limitations.
 - [Benchmarks](benchmarks.md) — JMH numbers for the submission path, dispatch, strategies, cancellation,

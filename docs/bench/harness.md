@@ -21,7 +21,7 @@ block. The plan is written to `plan.json` before the first run, so it cannot be 
 the data. A finished and valid run is skipped on resume; `--force` redoes everything.
 
 ```bash
-TuffBench suite --jar <paperclip.jar> --blocks 10 --arms A,A2,B,C
+TuffBench suite --jar <paperclip.jar> --profile farm --blocks 10
 ```
 
 ### `analyze`
@@ -41,11 +41,22 @@ the patch-set hash, so a new jar rebuilds it and a rerun reuses it. Downloaded l
 rebuild, which keeps the second build cheap and lets an offline machine reuse an existing cache.
 `--rebuild` forces the world to be generated again.
 
+### `plan`
+
+Prints the scenario of a profile without starting a server: the profile, what it loads, the expectation,
+the program's SHA-256, the command count and the command list.
+
+```bash
+TuffBench plan --profile tracking
+```
+
 ### `self-check`
 
 Exercises the pure parts of the harness with known inputs: JSON round trip and malformed input
-rejection, percentile/median/deviation, bootstrap determinism, guardrail classification and the console
-sample parser. It starts no server and is the cheapest check after a change to the analyzer.
+rejection, percentile/median/deviation, bootstrap determinism, guardrail classification, the console
+sample parser, the arm design, the generated `tuff.yml` against the shipped schema, the `paper-global.yml`
+edit, scenario determinism, profile load enforcement, manifest arm reconstruction and the analysis with
+the current arms. It starts no server and is the cheapest check after a change to the analyzer.
 
 ```bash
 TuffBench self-check
@@ -55,33 +66,37 @@ TuffBench self-check
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--arm A\|A2\|B\|C` | `A` | arm of a single run |
-| `--arms A,A2,B,C` | all four | arms of a block |
-| `--baseline A` | `A` | baseline arm for the comparison |
-| `--profile steady\|churn\|burst\|idle-compute` | `steady` | load shape |
-| `--threads N` | `2` | region thread floor (`threaded-regions.threads`) |
-| `--max-threads N` | `6` | Kairos ceiling for arm `C` |
+| `--arm EDF\|EDF2\|KAIROS\|KAIROS2` | `EDF` | arm of a single run |
+| `--arms EDF,EDF2,KAIROS,KAIROS2` | all four | arms of a block |
+| `--profile farm\|paths\|maps\|tracking\|churn` | `farm` | load shape |
+| `--threads N` | `2` | region thread floor (`threaded-regions.threads`), also the Kairos floor |
+| `--max-threads N` | `6` | Kairos ceiling; must be above `--threads` for any Kairos arm |
 | `--warmup S` | `600` | warm-up seconds, excluded from every statistic |
 | `--measure S` | `1800` | measurement seconds |
-| `--sample MS` | `5000` | console sampling interval |
+| `--sample MS` | `5000` | console sampling interval, at least 200 ms |
 | `--areas N` | `4` | force-loaded areas, 1 to 4 |
 | `--area-chunks N` | `9` | side of one area in chunks |
 | `--area-step N` | `1000` | distance between area origins in chunks |
-| `--entities N` | `600` | entities summoned per area |
-| `--entity <id>` | `villager` | entity type |
+| `--farm-units N` | `8` | hopper/furnace columns per area |
+| `--path-mobs N` | `32` | husks pathfinding per area |
+| `--map-frames N` | `12` | filled maps in item frames per area |
+| `--map-chests N` | `2` | chests full of filled maps per area |
+| `--track-entities N` | `32` | walkers per area |
+| `--churn-entities N` | `48` | mobs per area that churn kills and respawns |
+| `--entity <id>` | `villager` | churn mob type |
 | `--heap 2G` | `2G` | `-Xms` and `-Xmx` of the server |
 | `--out <dir>` | `run/bench` | artifact root |
 | `--bench-id <id>` | derived | block identifier |
 | `--run-id <id>` | derived | run identifier |
 | `--port N` | `25670` | first server port; each run of a block gets its own |
 | `--blocks N` | `10` | runs per arm in a suite |
-| `--bootstrap N` | `10000` | bootstrap resamples |
+| `--bootstrap N` | `10000` | bootstrap resamples, at least 100 |
 | `--seed N` | `1337` | order and bootstrap seed |
 | `--margin-hard-miss M` | 1% of baseline | absolute non-inferiority margin for the primary metric |
 | `--margin-ratio R` | `0.02` | relative margin for the other metrics |
 | `--force` | off | redo finished runs |
 | `--rebuild` | off | regenerate the template world |
-| `--no-tick-jfr` | off | do not arm `region-execution.metrics.jfr` (or the Kairos fund switch); the run then has no per-tick source |
+| `--no-tick-jfr` | off | leave `region-execution.metrics.jfr` (and the Kairos fund switch) off; the run then has no per-tick source. `--no-kairos-jfr` is accepted as an alias |
 | `--jvm "<flags>"` | empty | extra JVM flags |
 
 Exit codes: `0` success and every run valid, `2` the harness could not do the work, `3` the work
@@ -92,11 +107,12 @@ finished but at least one run is invalid.
 1. Copy the template into `runs/<run-id>/` (libraries, versions and caches are hard linked where the
    file system allows it; the world is a real copy).
 2. Write `server.properties`, `eula.txt`, `config/tuff.yml` and patch the `threaded-regions` block of
-   `config/paper-global.yml` for the arm. Nothing else in the configuration differs between arms.
+   `config/paper-global.yml` for the arm — `scheduler`, `threads` and `grid-exponent`. Nothing else in
+   the configuration differs between arms; `config/tuff.yml` is byte identical for all of them.
 3. Start the real paperclip jar as a child process with GC logging and a JFR recording. The manifest is
    written before the process starts, so a crash still leaves an explanation.
-4. Wait for `Done (`, send the profile setup (game rules, force-loaded areas, entities), wait, bounded,
-   until the region aggregate reports the planned number of regions.
+4. Wait for `Done (`, send the profile setup (game rules, force-loaded areas, the profile's structures),
+   wait, bounded, until the region aggregate reports the planned number of regions.
 5. Warm-up: sample the console every `--sample` milliseconds, applying the profile's periodic work.
 6. Measurement: the same sampling, with the window boundaries recorded in the manifest.
 7. Send `stop`, wait up to two minutes, capture the exit code and the stop duration. A process that does
@@ -104,8 +120,8 @@ finished but at least one run is invalid.
 8. Parse the console and read the JFR recording for the measurement window, then run the guardrails.
 9. Extract `tuff.scheduler.Tick` and `tuff.scheduler.Fund` with the JDK's `jfr print --json`, filter them
    to the measurement window, write `ticks.csv` and `fund.csv` from them, and render the summary and the
-   report. Every arm arms the per-tick switch, so EDF, `WORK_STEALING` and Kairos all produce rows; an
-   arm recorded with `--no-tick-jfr` keeps the fallback and says so.
+   report. Every arm arms the per-tick switch, so EDF and Kairos both produce rows; an arm recorded with
+   `--no-tick-jfr` keeps the fallback and says so.
 
 The console sampling sends one `say BENCH-SAMPLE <seq> <phase>` marker followed by `tuff scheduler` and
 `tuff threads`. The marker only delimits the answers of the two report commands; it does not influence
@@ -132,7 +148,7 @@ reconstruction, no period subtraction and no inexact rows. `lag_exact` remains i
 is always 1, so a reader of an older file still finds the column.
 
 Every scheduler arm emits the event: EDF, `WORK_STEALING` and Kairos all go through the same region
-handle seam. Arms A and its repeat A/A, B and C therefore all produce per-tick data. The analyzer
+handle seam. `EDF` and `EDF2`, `KAIROS` and `KAIROS2` therefore all produce per-tick data. The analyzer
 compares a pair of arms on the true metric whenever both produced ticks; the sampled aggregate is only
 used when a run was made with recording off or its recording could not be read, and every row of
 `summary.csv` carries a `source` column that names the definition used. A pair is never mixed.
@@ -160,6 +176,7 @@ used when a run was made with recording off or its recording could not be read, 
 Things the stand cannot observe, and says so in every report:
 
 - player and packet load: regions come from force-loaded areas, not from clients;
+- map rendering to a viewer and tracker packets: profiles `maps` and `tracking` measure the server half;
 - compute lane pressure: loading it needs a bench plugin.
 
 `heap_used_max_mb` is only available when a GC happened in the window, because the JVM emits heap
@@ -169,17 +186,19 @@ summary events at collections. A run without a GC reports `n/a`, not zero.
 
 Every run records in `manifest.json`:
 
+- the run id, arm, arm role, the arm plan (`arm`, `scheduler`, `role`, `threads`, `ceiling`, `tick_jfr`),
+  profile, scheduler, `scenario_sha256`, port, JVM flags and the full command line;
 - git head, branch, dirty flag and the changed files;
 - a SHA-256 over every `.patch` file that makes up the build, plus the file count;
 - the absolute jar path and its SHA-256;
 - JDK version, vendor, VM and `java.home`;
-- the exact JVM flag list and the full command line;
 - CPU model, logical cores, total memory, OS name, version and architecture, host tag;
-- SHA-256 of every configuration file the server read, plus a combined digest;
-- the load geometry, the profile, and the planned and actual measurement window boundaries.
+- SHA-256 of every configuration file the server read;
+- the mode (`smoke` below 300 s of measurement, otherwise `full`), the window boundaries, exit code, stop
+  time, sample count, validity, invalid reasons and guardrail evidence.
 
-The block directory stores the same values once in `env.json`, so a later reader does not have to open
-one run to learn what the block was.
+The block directory stores the same environment once in `env.json`, together with the arm matrix and the
+full load spec, so a later reader does not have to open one run to learn what the block was.
 
 ## Statistics
 
@@ -188,22 +207,22 @@ The analyzer groups valid runs by arm and follows the pre-registered method:
 - the unit of analysis is a run; ticks are never treated as independent samples;
 - the difference of arm means is bootstrapped with 10 000 resamples and reported with its 95%
   percentile interval;
-- the margin of a metric is `max(2 * sigma_A/A, policy delta)`, where `sigma_A/A` is the pooled run-to-run
-  standard deviation of the two baseline runs (`A` and `A2`) on that metric; the policy delta is 1% of the
-  baseline for the primary metric, 500 microseconds absolute for lag p99 and `--margin-ratio` for the
-  others;
+- the margin of a metric is `max(2 * sigma, policy delta)`, where `sigma` is the run-to-run standard
+  deviation pooled over every A/A pair whose source matches the comparison (`EDF` with `EDF2`, `KAIROS`
+  with `KAIROS2`); the policy delta is 1% of the baseline for the primary metric (or
+  `--margin-hard-miss`), 500 microseconds absolute for lag p99 and `--margin-ratio` for the others;
 - non-inferiority is `upper bound of (arm - baseline) < margin` for a lower-is-better metric and
   `lower bound > -margin` for a higher-is-better one; superiority is the same interval entirely below
   (or above) zero;
-- the noise band comes from the A/A pair. When both baseline runs produced per-tick rows the calibration
-  uses the true metric, otherwise it uses the fallback and the report names the source; the row carries
-  the source actually used;
-- a block with no `A2` has no noise band, and the report marks every verdict provisional;
+- the noise band comes from the A/A pairs. When both runs of a pair produced per-tick rows the calibration
+  uses the true metric, otherwise the fallback; the row carries the source actually used;
+- a block with no A/A pair has no noise band, and the report marks every verdict provisional;
 - a block with fewer than ten valid runs per arm is a pilot and the report says so.
 
-The report also evaluates the pre-registered gates: `G1` (the port is non-inferior to the baseline on
-the primary metric), `G2` (elasticity is a measurable improvement over the port) and `F1` (the port is
-worse than the baseline, which stops the project).
+The report also evaluates the pre-registered gates: `G1_treatment_non_inferior` (Kairos is not worse
+than EDF on the primary metric) and `F1_treatment_worse_than_baseline` (Kairos is measurably worse, which
+stops the project). The baseline is fixed at `EDF` and the treatment at `KAIROS`; there is no flag to
+swap them.
 
 ## Artifact schema
 
@@ -245,10 +264,11 @@ metric,arm,baseline,source,n_arm,n_baseline,arm_mean,baseline_mean,delta,delta_r
 ci_low,ci_high,margin,sigma,verdict
 ```
 
-`source` is `jfr_per_tick` or `sampled_region_aggregate_proxy` and belongs to the row, not to the block:
-the same metric can be true-sourced in one comparison and fallback-sourced in another. `verdict` is one
-of `better`, `non_inferior`, `worse`, `inconclusive`, `noise_band` (the A/A row) or
-`insufficient_data`.
+`source` names the definition behind the row: `jfr_per_tick` or `sampled_region_aggregate_proxy` for
+the primary metric, and `jfr_per_tick` or `sampled_region_aggregate` for the secondary ones. It belongs
+to the row, not to the block, so the same metric can be true-sourced in one comparison and
+fallback-sourced in another. `verdict` is one of `better`, `non_inferior`, `worse`, `inconclusive`,
+`noise_band` (the A/A row) or `insufficient_data`.
 
 ## Platform notes
 

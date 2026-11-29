@@ -85,12 +85,17 @@ ceiling = max-threads when set, otherwise max(min-threads, budget)
 ```
 
 The engine applies exactly this formula (`ComputeSettings.Workers#resolveThreadCount(budget)`) and never
-subtracts region, chunk or IO threads itself. The budget is computed on the server side by
-`ComputeThreadBudget`:
+subtracts region, chunk or IO threads itself. The budget is the compute lane's capacity in the thread
+layer's ledger, which is built from live pool sizes:
 
 ```
-budget = max(1, floor(cores * 0.8) - regionThreads - chunkWorkers - ioThreads - 4)
+usable = max(1, floor(cores * 0.8) - region - chunk - io - reserve - critical)
 ```
+
+Region, chunk worker and chunk IO are deducted at their live size; the network pool is not deducted at all
+(an idle event loop holds no core) and contributes one guaranteed core through the critical reserve; the
+virtual lane holds no platform core. When the thread layer did not start, `StandaloneThreadBudget` evaluates
+the same planner over the same pool set, so the number does not change with the layer's health.
 
 Examples with `min-threads: 2`, `max-threads: -1`:
 
@@ -102,8 +107,8 @@ Examples with `min-threads: 2`, `max-threads: -1`:
 | 16 | 15 | 16 |
 | 32 | 31 | 32 |
 
-The budget is normally well below the core count, because the regioniser, chunk workers, IO threads and a
-network reserve already own part of the machine. The server resolves it with `ComputeThreadBudget` and
+The budget is normally well below the core count, because the regioniser, chunk workers and IO threads have
+already been deducted and part of the machine is kept for GC, JIT and the kernel. The server resolves it and
 applies it through `AsyncComputeScheduler#applyProcessorBudget(int)`; until that call, an engine uses
 `Runtime.availableProcessors()` as the budget. Do not read the table above as "cores"; it is the budget.
 

@@ -217,6 +217,10 @@ usable   = max(1, rawUsable)     # printed as `cores:` by /tuff threads
 shared   = max(0, rawUsable)     # what compute, service and virtual may divide
 ```
 
+The three deducted counts are the live sizes of their pools, read from the same probe pass the command
+prints; `regionThreads` falls back to `region-execution.threads` only while the scheduler cannot answer,
+where `-1` means "not known yet" rather than zero.
+
 `criticalReserve` is the part of the critical lanes' guaranteed minimum that the thread deductions
 did not already cover: a region minimum above the configured deduction, plus the whole network
 minimum. It is always subtracted, and it can take `shared` to
@@ -230,8 +234,9 @@ zero while `usable` stays at one for the arithmetic.
 - `usable` is floored at one so the arithmetic stays total, but `rawUsable` keeps the true number.
   When the subtraction reaches zero or below, the plan reports itself degraded and names every term.
 - Pools whose threads were already deducted resolve against their own population (a lease for a tick
-  is only useful while a tick thread exists). `NETWORK` resolves against the ceiling because netty
-  threads are not part of the deductions yet. `COMPUTE`, `SERVICE` and `VIRTUAL` share `usable`.
+  is only useful while a tick thread exists). `NETWORK` resolves against the ceiling because its event
+  loops hold no core per thread and its guarantee is the critical reserve. `COMPUTE`, `SERVICE` and
+  `VIRTUAL` share `usable`.
 - Shared caps that add up to more than `usable` are divided proportionally, largest remainder first,
   id order as the tie breaker. The plan says so instead of handing every elastic pool a full
   `usable`.
@@ -243,17 +248,26 @@ zero while `usable` stays at one for the arithmetic.
   and the overshoot is reported as an overcommit, because taking tick threads or event loops away is
   worse than oversubscribing by a core.
 
-Two limits of the current build are worth stating plainly:
+Two properties of the current build are worth stating plainly:
 
-1. **Deductions are incomplete.** Only the region count is known from `thread-management`: it comes
-   from `region-execution.threads` and is zero when that key is `-1`. Chunk worker and IO counts are
-   passed as zero because this module cannot read `paper-global.yml`. The ledger is therefore
-   optimistic on any server that runs chunk threads, and it models the configured region size, not
-   the live one.
-2. **The ledger sizes exactly one pool.** Compute is the only pool whose capacity is derived from it:
-   the engine takes its worker count from
-   `ThreadResourceController` through the adapter and `ComputeThreadBudget` is not called. There is
-   one formula and one printed number at startup.
+1. **The deductions are live.** `region-execution` deducts the tick thread count the scheduler reports
+   (`region-execution.threads` is only the fallback while the scheduler does not exist, and `-1` means
+   "ask the scheduler" rather than zero). `chunk-worker` and `chunk-io` deduct the live worker and IO
+   thread counts from Moonrise. The numbers come from the same probe pass that `/tuff threads` prints, so
+   the ledger and the report cannot disagree. A lane that cannot report yet stays provisional and uses the
+   configured count; the ledger is rebuilt when a lane starts reporting its own size and stops changing once
+   every lane has settled.
+2. **The ledger sizes exactly one pool.** Compute is the only pool whose capacity is derived from it: the
+   engine takes its worker count from the ledger through the adapter, or from `StandaloneThreadBudget`
+   when the layer did not start. There is one formula and one printed number at startup.
+
+Three lanes are deliberately not deducted, and the reason is the same each time: they do not hold a core
+per thread. `network` event loops park in the selector and their default count is twice the core count, so
+charging one core per loop would eat the machine before chunk workers are counted; the network pool's
+guarantee is one core in the critical reserve instead. `compute-virtual` runs virtual threads, which hold
+no platform core (its single pump is in the lane's own declaration). `chat`, `background` and `service`
+are Paper-owned pools that are idle most of the time; deducting the background pool's parallelism would
+zero a budget that the machine still has.
 
 There is exactly one `usable` number. `ThreadResourceController.usableCores()` returns the plan's
 `usable`, the snapshot publishes that same value, and `/tuff threads` prints it on its `cores:`
@@ -374,5 +388,4 @@ not UTMI's.
 - [Configuration](configuration.md) — the section, defaults and restart behaviour.
 - [Observability](observability.md) — the command, the snapshot, JFR and the honest limits of tick
   metrics on a regionised server.
-- [Compute architecture](../compute/architecture.md) — the pool that reaches L4 when its management
-  switch is on.
+- [Compute architecture](../compute/architecture.md) — the pool that reaches L4 through the thread layer.

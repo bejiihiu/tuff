@@ -39,9 +39,12 @@ untouched. Our own patches are appended after Folia's:
 | --- | --- | --- |
 | `tuff-server/paper-patches/features/0008-Tuff-rebrand.patch` | Paper server | brand fallback, bStats reporting wired to `config/tuff.yml` (see [bstats.md](bstats.md)), `TuffVersionFetcher` behind `/version` (see [update-checker.md](update-checker.md)) |
 | `tuff-server/paper-patches/features/0009-Tuff-bootstrap-the-compute-engine-and-its-command.patch` | Paper server | `CraftServer` bootstrap, `/tuff` in `PaperCommands` |
+| `tuff-server/paper-patches/features/0010-Tuff-keep-the-item-sanitizer-usable-without-a-server.patch` | Paper server | the item sanitizer keeps working before a server instance exists |
 | `tuff-server/minecraft-patches/features/0015-Tuff-drive-the-compute-engine-lifecycle.patch` | NMS | budget after region init, stop before the world save |
-| `tuff-server/minecraft-patches/features/0016-Tuff-account-region-tick-bodies.patch` | NMS | one call in Folia's region thread factory: the tick body is wrapped for accounting |
+| `tuff-server/minecraft-patches/features/0016-Tuff-hook-region-ticks-for-accounting-and-Kairos.patch` | NMS | one call in Folia's region thread factory: the tick body is wrapped for accounting, and the scheduler seam is exposed to Kairos |
 | `tuff-server/minecraft-patches/features/0017-Tuff-check-updates-from-our-own-releases.patch` | NMS | the startup update line asks Tuff's GitHub releases instead of PaperMC's Folia build API |
+| `tuff-server/minecraft-patches/features/0018-Tuff-bound-the-recipe-lookup-cache.patch` | NMS | the `CachedCheck` factory returns the bounded shared cache (see [recipe-cache.md](compute/recipe-cache.md)) |
+| `tuff-server/minecraft-patches/features/0019-Tuff-compute-the-container-slot-diff-off-the-region.patch` | NMS | menu broadcasts capture on the region and compare/encode on a compute worker (see [container-sync.md](compute/container-sync.md)) |
 
 ## Before you start
 
@@ -263,11 +266,13 @@ Useful minimum in `server.properties`: `online-mode=false`, `level-type=flat`, `
 Expect, in this order:
 
 ```
+[Tuff/Threads] Tuff thread management running: <P> pool(s) registered
+[Tuff/Threads] Tuff compute pressure: a region below <t> TPS (or <p>% of regions lagging) yields up to <n> core(s) ...
 [Tuff/ComputeConfig] Created the default compute configuration at ...
 [Tuff/ComputeConfig] Compute configuration loaded from ...
-[Tuff/Compute] Tuff compute enabled: <N> worker(s) (...)
+[Tuff/Compute] Tuff compute enabled: <N> worker(s) (requested <R>, processor budget <B>, source <S>), queue capacity <C>, scheduling <T>
 [io.papermc.paper.threadedregions.TickRegions] Initialised EDF Folia scheduler with initial <N> target thread(s)
-[Tuff/Compute] Tuff compute: processor budget <B> of <C> (<r> region, <k> chunk, <i> IO threads)
+[Tuff/Compute] Tuff compute: processor budget <B> of <C> (source <S>, ledger cores ...)
 Done (...)! For help, type "help"
 ```
 

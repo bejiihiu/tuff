@@ -88,8 +88,14 @@ They do not silence `/version`; `tuff.disableVersionCheck` does.
 ## Tests
 
 The decision table and the HTTP handling are covered without a network: a fake transport returns
-scripted 200/403/404 answers, timeouts and garbage json.
+scripted 200/403/404 answers, timeouts and garbage json. The classes live in the server test source set
+and are selected by its suite classes.
 
 ```bash
-./gradlew :tuff-server:test --tests "*update*"
+./gradlew :tuff-server:test
 ```
+
+There is no working way to filter a single suite from the command line here: the test task
+registers only `**/**TestSuite.class`, and Gradle's `--tests` pattern does not select a JUnit Platform
+Suite, so it reports "no tests found" even with a fully qualified name. Run the module, or narrow the
+classes with a temporary init script.

@@ -15,8 +15,8 @@ logger. There is no periodic "pool status" log line — use the metrics API or J
 | `Tuff/ComputeConfig` | WARN | `These compute settings take effect after a restart: …` | Changed keys the live pool cannot adopt |
 | `Tuff/ComputeConfig` | WARN | `Compute configuration was not reloaded, the scheduler keeps its previous settings` | The file could not be parsed at all |
 | `Tuff/ComputeConfig` | ERROR | `Failed to apply the compute configuration to the scheduler` | The apply hook threw; the snapshot stays published |
-| `Tuff/Compute` | INFO | `Tuff compute enabled: N worker(s) (processor budget B), queue capacity C, scheduling S` | Engine created and installed before plugins |
-| `Tuff/Compute` | INFO | `Tuff compute: processor budget B of C (R region, K chunk, I IO threads)` | Real budget applied after region startup |
+| `Tuff/Compute` | INFO | `Tuff compute enabled: <sizing> (requested R, processor budget B, source S), queue capacity C, scheduling T` | Engine created and installed before plugins |
+| `Tuff/Compute` | INFO | `Tuff compute: processor budget B of C (source S, ledger …)` or `(R region, K chunk, I IO threads, source ledger)` | Real budget applied after region startup |
 | `Tuff/Compute` | INFO | `Tuff compute: fixed worker count N, the server processor budget of B is not applied` | Explicit `workers.threads`; the budget is ignored |
 | `Tuff/Compute` | INFO | `Tuff compute: applied new consumer policies to …` | Live reload changed registered consumers |
 | `Tuff/Compute` | INFO | `Tuff compute stopped in N ms` | Graceful stop completed before the world save |
@@ -47,7 +47,8 @@ the subcommands.
 | Invocation | Action |
 | --- | --- |
 | `/tuff`, `/tuff compute`, `/tuff status` | Summary |
-| `/tuff compute consumers` | Per-consumer breakdown |
+| `/tuff compute consumers` | Per-consumer breakdown, the relief block, the container slot diff counters and the relief trigger |
+| `/tuff compute tasks [n]` | Running tasks and the slowest recent completions |
 | `/tuff compute reload`, `/tuff reload` | Re-read `config/tuff.yml` |
 | `/tuff compute jfr start\|stop\|dump` | Flight Recorder control |
 
@@ -61,7 +62,9 @@ percentiles, so the command shows averages and longest values only.
 `consumers` prints, for every registered consumer, its policy (concurrency limit, weight, queue
 bound, overflow policy, max wait), active/limit and queued/bound, the same counters, and wait/execution
 averages. Below the table it prints the region relief block (in-flight/limit, reserve, requests,
-accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time).
+accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time), then the
+container slot diff counters (captures, applied, inline fallbacks, stale, rejected, failed, packets and
+bytes assembled off the region).
 
 After the relief block it prints the overrun trigger: the registered work units, the
 regions it tracks, the open windows, the entered/exited/abandoned windows, overrun and calm bodies,
@@ -319,7 +322,9 @@ These are deliberate, with the technical reason:
 - **`queue.overflow-policy` is a default, not an override.** It applies to the `default` consumer and to
   consumers registered on the fly; `consumers.<id>.overflow-policy` and an explicit `registerConsumer`
   policy take precedence for their ids.
-- **No built-in consumers.** No server subsystem submits to the pool in this build. The three consumer
+- **One built-in consumer.** `container-sync` is registered by the server on the first tick of the first
+  open menu; it exists because vanilla compares every slot of every open menu every tick. No other server
+  subsystem submits to the pool in this build. The three consumer
   sections in the template are limits for ids a plugin may use; a plugin must submit under its own id. The
   chunk system in
   particular stays on its own ordered-stream executors — see [Chunk system](chunk-system.md) for why its
@@ -346,8 +351,8 @@ These are deliberate, with the technical reason:
 - **Per-poll cost grows with the consumer count.** Selection is `O(consumers × log(entries per consumer))`.
   Use a stable consumer id per subsystem, never one per request.
 - **Automatic sizing trusts the platform budget.** The engine only applies `Workers.resolveThreadCount`;
-  the quality of the number depends on the region, chunk and IO thread counts the server reports to
-  `ComputeThreadBudget`, and on the bootstrap calling `applyProcessorBudget(int)`. A direct engine
+  the quality of the number depends on the live region, chunk worker and IO thread counts the thread
+  layer's ledger reads, and on the bootstrap calling `applyProcessorBudget(int)`. A direct engine
   construction falls back to `Runtime.availableProcessors()`.
 - **Shutdown does not wait for running work forever.** Queued work is cancelled immediately. Running tasks
   get the grace period; when it expires the scheduler terminates and the tasks keep running, with their

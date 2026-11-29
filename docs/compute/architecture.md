@@ -22,8 +22,8 @@ flowchart LR
 
 One engine owns exactly one queue, one worker pool and one metrics collector. Consumers are just ids with
 policies; they do not own threads. The engine registers the `default` consumer and every configured
-override at start, but it never registers a consumer on behalf of a subsystem: nothing submits
-under those ids until a plugin does.
+override at start. The only server-side submitter is the container slot diff, which registers
+`container-sync` on the first tick of the first open menu; every other id waits for a plugin.
 
 | Component | Responsibility | Source |
 | --- | --- | --- |
@@ -344,18 +344,41 @@ workers = clamp(max(min-threads, budget - 1), 1, ceiling)
 ceiling = max-threads when set, otherwise max(min-threads, budget)
 ```
 
-`budget` is the number of processors the platform grants the compute pool, not the raw core count. The
-server computes it with `ComputeThreadBudget`:
+`budget` is the number of processors the platform grants the compute pool, not the raw core count. There is
+one budget planner and two ways to reach it, never two formulas:
+
+- while the thread layer runs, `ComputeUtmiAdapter#processors()` answers with the compute lane's capacity
+  from the resource controller's ledger;
+- when the thread layer did not start, `StandaloneThreadBudget.processors(...)` builds the same ledger —
+  same `BudgetPlanner`, same pool set, same settings — and answers the compute lane. A failed layer is the
+  only case that uses it; no configuration selects it.
+
+The ledger is built from live pool sizes and subtracts only the lanes that own a platform core:
 
 ```
-budget = max(1, floor(cores * 0.8) - regionThreads - chunkWorkers - ioThreads - 4)
+ceiling  = max(1, floor(cores * 0.8))
+usable   = ceiling - region - chunk - io - reserve - critical
 ```
 
-The engine never subtracts region, chunk or IO threads itself; doing both would leave the pool with far
-fewer workers than the administrator asked for. The server resolves the budget and applies it with
-`AsyncComputeScheduler#applyProcessorBudget(int)` once the region scheduler is up; the engine resizes the
-pool, its concurrency gate and the quota capacity (platform workers plus lane permits) on that call. Before
-the first call — and in a direct construction — `Runtime.availableProcessors()` is used as the budget.
+| Lane | Deducted | Why |
+| --- | --- | --- |
+| `region-execution` | live tick threads | Each tick thread owns a core and is already running before the compute pool sizes itself |
+| `chunk-worker` | live workers | Generation and maintenance are CPU-bound |
+| `chunk-io` | live IO threads | Compression and writes run on a core |
+| `network` | no | An event loop parks in the selector and holds no core; its guarantee is one core inside the critical reserve |
+| `compute-virtual` | no | Virtual threads hold no platform core; the lane's single pump is in its own declaration |
+| `chat`, `background`, `service` | no | Paper-owned pools that are idle most of the time |
+
+The critical reserve is the part of the critical lanes' guaranteed minimum that the deductions did not
+already cover — today the network minimum, because region threads are already deducted. It is subtracted on
+top of `reserve` and never handed to a shared pool.
+
+The engine never subtracts region, chunk or IO threads itself; doing both would charge a lane twice and
+leave the pool with far fewer workers than the administrator asked for. The server applies the resolved
+number with `AsyncComputeScheduler#applyProcessorBudget(int)` once the region scheduler is up; the engine
+resizes the pool, its concurrency gate and the quota capacity (platform workers plus lane permits) on that
+call. Before the first call — and in a direct construction — `Runtime.availableProcessors()` is used as the
+budget.
 
 **Adaptive controller** (only with `threads: -1`): once per
 `max(sample-window, 1 s)` it aggregates the last finished tasks in the window and computes average queue
@@ -384,13 +407,14 @@ The server owns the engine through `ComputeBootstrap`, which has three hooks:
 | When | What happens |
 | --- | --- |
 | End of the `CraftServer` constructor, before plugins are enabled | `ComputeBootstrap.start()` reads `config/tuff.yml`, creates the scheduler with a conservative processor budget, starts it and publishes it through `TuffCompute.install` |
-| Right after `RegionizedServer.init()` | `ComputeBootstrap.applyRegionBudget()` reads the region, chunk worker and IO thread counts, computes the real budget with `ComputeThreadBudget` and calls `applyProcessorBudget` |
+| Right after `RegionizedServer.init()` | `ComputeBootstrap.applyRegionBudget()` reads the live region, chunk worker and IO thread counts, resolves the real budget through the thread layer's ledger (or `StandaloneThreadBudget` when the layer did not start) and calls `applyProcessorBudget` |
 | During `MinecraftServer#stopServer()`, after plugins are disabled and their async tasks finished, before the world save | `ComputeBootstrap.stop()` stops an active JFR recording, uninstalls the scheduler, calls `shutdown(grace)` and waits up to `min(grace + 1 s, 5 s)` for `TERMINATED`, so a `/restart` with its roughly ten second budget still reaches the world save |
 
-The startup budget cannot know the region threads yet, so it is `max(1, floor(cores * 0.8) - 4)`. Once
-the regions exist, the pool is resized against what the rest of the server actually owns. A fixed
-`workers.threads` count is never resized; the bootstrap logs that the budget was not applied. `/reload` does
-not rebuild the engine.
+The startup budget cannot know the region threads yet, so it is the same ledger evaluated with no
+deductions, floored at the engine's floor (`min-threads` plus the relief reserve). Once the regions exist,
+the pool is resized against what the rest of the
+server actually owns. A fixed `workers.threads` count is never resized; the bootstrap logs that the budget
+was not applied. `/reload` does not rebuild the engine.
 
 A startup failure is logged under `Tuff/Compute` and leaves the server running without an engine (`FAILED`);
 `/tuff` reports that state and `TuffCompute.scheduler()` stays empty. The engine is not re-created by

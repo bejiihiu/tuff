@@ -8,10 +8,10 @@ your machine, the page says which command or log line produces it instead of gue
 
 Two rules frame everything else:
 
-- **The compute pool takes its budget from one source: the thread layer's ledger.** The compute
-  engine's own `ComputeThreadBudget` arithmetic is not evaluated on a running server; the adapter
-  answers with the compute pool's budget from the ledger, after load shedding and the tick-pressure
-  reserve. They share the 80% rule and nothing else. See
+- **The compute pool takes its budget from one source: the thread layer's ledger.** `ComputeUtmiAdapter`
+  answers with the compute pool's capacity from the ledger, after load shedding and the tick-pressure
+  reserve. When the thread layer did not start, `StandaloneThreadBudget` evaluates the same planner over
+  the same pool set; there is no second arithmetic and no fixed reserve constant. See
   [Architecture § Budget model](architecture.md#budget-model).
 - **A preset is a set of decisions, not a performance claim.** No preset here says "this is faster".
   Thread counts and budgets are arithmetic and can be checked exactly; throughput and tick time can
@@ -56,10 +56,10 @@ budget     = max(relief floor, poolBudget)                   # relief floor = mi
                                                              # (+1 while threads: -1)
 ```
 
-The ledger does **not** subtract chunk worker, chunk IO or netty threads
-(it cannot read the platform configuration), so `usable` is optimistic on a server that runs chunk
-threads. Set `async-compute.workers.max-threads` to the number you actually want, so the ceiling caps
-what the ledger hands over.
+The ledger subtracts the live region, chunk worker and chunk IO thread counts, so `usable` is the headroom
+the machine actually has left; the network pool is not deducted thread by thread (an idle event loop holds
+no core) and keeps one guaranteed core in the critical reserve. `workers.max-threads` still caps what the
+ledger hands over, which is how you protect tick time from a compute burst.
 
 ### The worker count
 
@@ -81,7 +81,7 @@ Three consequences an operator needs before choosing numbers:
   `budget - 1`; a ceiling above the budget never binds. A ceiling in a preset is a guard, not capacity,
   and [Compute tuning](../compute/tuning.md) uses it that way.
 - **A fixed count is the oversubscription knob.** `threads: N` is sized once, at startup, against the
-  provisional startup budget (`max(1, floor(cores * 0.8) - 4)`), and
+  provisional startup budget (the same ledger with no deductions yet), and
   then never re-budgeted: `applyRegionBudget` sees a fixed count, logs `fixed worker count N, the
   server processor budget is not applied` and returns. The live region/chunk/IO deduction does not
   reach it; with `max-threads: -1` the startup budget is its ceiling, and an explicit `max-threads` at
@@ -90,7 +90,7 @@ Three consequences an operator needs before choosing numbers:
 
 ### The thread layer's ledger
 
-`BudgetPlanner` computes one ledger at start:
+`BudgetPlanner` builds one ledger and rebuilds it as the live pool sizes settle:
 
 ```
 ceiling      = max(1, floor(availableProcessors * 0.8))
@@ -100,26 +100,28 @@ usable       = max(1, rawUsable)       # the number /tuff threads prints on `cor
 shared       = max(0, rawUsable)       # what the compute/service/virtual pools may divide
 ```
 
-- `regionThreads` comes only from `region-execution.threads`; `-1` means zero. `chunkThreads` and
-  `ioThreads` are always zero in this build, and netty is not subtracted at all.
+- `regionThreads`, `chunkThreads` and `ioThreads` are the live sizes of those pools, read from the same
+  probe pass `/tuff threads` prints. `region-execution.threads` is only the fallback while the scheduler
+  cannot report a count, and `-1` there means "not known yet" rather than zero. Network, virtual and the
+  Paper service pools are not deducted: an idle event loop or virtual thread holds no core.
 - `criticalReserve` covers the critical lanes' guaranteed minimum that the deductions did not pay
-  for: a region minimum above the configured deduction, plus the whole network minimum. It is always
+  for: a region minimum above the live deduction, plus the whole network minimum. It is always
   applied.
 - `usable` is floored at one so the arithmetic stays total; `shared` may be zero, and a shared pool
   then gets zero permits instead of an invented core.
 
-With the shipped `reserve-cores: 1`, no managed critical lane and `region-execution.threads` set to
-Folia's count, the printed `cores:` value is:
+With the shipped `reserve-cores: 1`, no managed critical lane and a server whose chunk and IO pools have
+no threads yet, the printed `cores:` value is:
 
 | Cores | 4 | 8 | 16 | 24 | 32 | 64 |
 | --- | --- | --- | --- | --- | --- | --- |
 | Tick threads (Folia auto) | 1 | 1 | 2 | 3 | 4 | 8 |
-| `usable` with `region-execution.threads` equal to it | 1 | 4 | 9 | 15 | 20 | 42 |
+| `usable` with the live region deduction | 1 | 4 | 9 | 15 | 20 | 42 |
 
-This is arithmetic, not a measurement: it is `floor(cores * 0.8)` minus the two numbers in the table
-minus the one-core reserve. If you leave `region-execution.threads: -1`, the second row is zero and
-`usable` is higher by the tick thread count - which is exactly the optimism the configuration page
-warns about.
+This is arithmetic, not a measurement: it is `floor(cores * 0.8)` minus the tick threads and the one-core
+reserve. A running server usually deducts more, because the chunk worker and IO pools report their own
+threads; `usable` is then lower by exactly those counts. `/tuff threads` prints the live `cores:` and
+`/tuff scheduler budget` prints every term.
 
 ### Threads a preset actually creates
 
@@ -217,7 +219,7 @@ async-compute:
   workers:
     threads: -1
     min-threads: 2
-    max-threads: 4      # the ledger is optimistic, so cap the pool explicitly
+    max-threads: 4      # keep compute from taking cores the hub needs
   lanes:
     virtual:
       spill-wait-millis: 250
@@ -230,15 +232,16 @@ What changes:
   it runs, at no extra thread. Folia still creates, names, groups and schedules the threads, and the
   snapshot reports `SCHEDULER_LIMITATION` because EDF cannot be resized.
 - The platform pool runs at L4: its workers come from the
-  provider and its budget from the ledger. The explicit `max-threads: 4` is the cap that keeps the
-  ledger's missing chunk/IO/netty deductions from inflating the pool.
+  provider and its budget from the ledger. The explicit `max-threads: 4` is the cap that keeps a
+  compute burst from taking cores the hub's tick threads need.
 - Tick pressure lowers that budget by one core per decision while regions lag, never below the pool
   floor (`min-threads` plus the relief reserve), and returns it
   after three calm samples and the five-second cooldown.
 
 What it costs: workers, janitor, sampler, lane pump, adaptive timer and
 the one thread-layer sampler. On 16 cores the ledger reports nine usable
-cores with two tick threads deducted, which is why the explicit cap matters. Tick pressure is the only
+cores with two tick threads deducted and no chunk or IO threads reporting yet, which is why the explicit
+cap matters. Tick pressure is the only
 part of this preset that changes a live pool.
 
 Verify: `/tuff threads` should show `region-execution L2`, the region lines
@@ -288,11 +291,12 @@ budget the ceiling); the spill triggers are high, so `NORMAL` work stays on plat
 virtual threads; adaptive concurrency can move the limit between the floor and the worker ceiling; JFR
 records the engine's events.
 
-What it costs: on 32 cores the ledger reports 20 usable with four tick threads deducted; automatic
+What it costs: on 32 cores the ledger reports 20 usable with four tick threads deducted and no chunk or
+IO threads reporting yet; automatic
 sizing starts at `min(max-threads, usable - 1)`, so the pool starts at 19 workers. Add the
 janitor, the metrics sampler, the lane pump, the adaptive timer and the thread-layer sampler for 24
-threads created by these two subsystems, plus Folia's four tick threads. The chunk and IO counts are
-whatever your server reports, not this table.
+threads created by these two subsystems, plus Folia's four tick threads. A server with live chunk workers
+and IO threads deducts those too, so `usable` and the worker count are lower by that many cores.
 
 Verify: `/tuff` prints the live worker count and the requested and applied budget; `/tuff threads`
 prints `compute L4 alive N` and the pool's CPU share. Use `/tuff` for queue depth, rejects and wait
@@ -353,7 +357,7 @@ There are two kinds of verification, and they answer different questions.
 
 These are facts, not measurements, and they need no baseline:
 
-- **Startup log.** `Tuff thread management enabled: 9 pool(s) registered, ...`; the per-pool L2 line;
+- **Startup log.** `Tuff thread management running: N pool(s) registered` and the region-pool L2 line;
   the compute budget line with its region, chunk and IO terms; the one-line tick pressure policy.
 - **`/tuff threads`.** `cores: N usable after the reserve, R reserved` is the ledger's `usable`; the
   `reserve:` line is the critical reserve and the shedding state; each pool line is the registered
@@ -403,9 +407,10 @@ runs from one developer machine and say so; they are not a capacity plan for you
 - **Only compute is sized by the ledger.** `region-execution`, `chunk-worker`, `chunk-io`, `network`,
   `chat` and `background` are not sized from it; the `chunk-worker`, `chunk-io` and `network` specs
   claim L2, which is a registration level, not accounting.
-- **The ledger is optimistic.** Chunk worker and IO threads are passed as zero and netty is not
-  subtracted, so `usable` is larger than the machine's real headroom on any server with those pools.
-  An explicit `async-compute.workers.max-threads` is the cap for that.
+- **The ledger is live, not optimistic.** Region threads, chunk workers and chunk IO are deducted at the
+  size their pools report, so `usable` tracks the machine. The network pool is not deducted thread by
+  thread; its guarantee is one core in the critical reserve. `async-compute.workers.max-threads` is still
+  the cap you choose for tick headroom.
 - **EDF cannot be resized.** A tick thread count change is a restart. Only work stealing and the
   Kairos fund have a live path.
 - **Load shedding is dormant.** Its trigger needs a critical pool at L3 or deeper; region execution

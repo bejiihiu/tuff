@@ -162,9 +162,10 @@ are about how much it may take from everybody else on their behalf.
   not a shedding target.
 - **Shedding is dormant in this build.** Its trigger is a parked lease request from a critical pool,
   and only a pool at L3 or deeper can call `acquire`. Region execution and network stop at L2 here, so
-  `/tuff threads` prints the state as `DORMANT: no critical pool can lease capacity` instead of claiming
-  an active protection. The policy itself is always evaluated: the critical reserve still applies and the
-  relief reserve still holds its workers; the dynamic half waits for a managed critical lane.
+  `/tuff threads` prints the state as `load shedding active but dormant: no critical pool can lease
+  capacity` instead of claiming an active protection. The policy itself is always evaluated: the critical
+  reserve still applies and the relief reserve still holds its workers; the dynamic half waits for a
+  managed critical lane.
 - **The relief reserve is a second, separate reservation.** The compute pool keeps `reserved-cores` for
   relief work. The reserve is part of the pool's worker floor: `min-threads + reserved-cores` is the
   minimum the pool keeps alive, so keep-alive retirement and an adaptive shrink cannot take it away, and

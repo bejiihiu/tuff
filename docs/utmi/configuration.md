@@ -68,7 +68,7 @@ thread-management:
 | --- | --- | --- | --- | --- |
 | `resources.reserve-cores` | integer, ≥ 0 | `1` | restart | Processors never handed to managed pools, kept for GC, JIT, the kernel and unexpected work. The budget floors the effective reserve at one core; zero is legal but risky on small machines |
 | `resources.max-concurrent-tasks` | integer, `-1` or ≥ 1 | `-1` | restart | Global cap on concurrently leased tasks across pools. critical pools (`region-execution`, `network`) bypass it by policy; `-1` disables the cap and leaves only per-pool permits |
-| `region-execution.threads` | integer, `-1` or ≥ 1 | `-1` | restart | Tick thread count used by the pool spec and the budget deduction. It is **not** the number Folia runs and not the fund's floor: Folia reads `threaded-regions.threads` from `paper-global.yml` (or its own auto formula), and the Kairos fund takes its floor from that same started count. `-1` leaves the deduction at zero |
+| `region-execution.threads` | integer, `-1` or ≥ 1 | `-1` | restart | Fallback tick thread count for the budget deduction while the region scheduler cannot report one. The ledger normally deducts the live count the scheduler exposes, and `-1` means "ask the scheduler", not zero. It is **not** the number Folia runs and not the fund's floor: Folia reads `threaded-regions.threads` from `paper-global.yml` (or its own auto formula), and the Kairos fund takes its floor from that same started count |
 | `region-execution.metrics.jfr` | boolean | `false` | restart | Record every executed region tick body as `tuff.scheduler.Tick`, whatever scheduler runs it. Off costs one volatile read per tick; the event is one per tick per region plus the global tick, so turn it on for a measurement run |
 | `region-execution.kairos.max-threads` | integer, `-1` or ≥ 1 | `-1` | restart | Ceiling of the fund. `-1` uses the thread layer's budget while it runs, otherwise Folia's `floor(cores × 0.8)` rule. An explicit value always wins |
 | `region-execution.kairos.keep-alive-seconds` | integer, ≥ 1 | `30` | restart | How long a runner must sit idle above the floor before it may be retired |
@@ -104,7 +104,7 @@ This list matters more than the table above, because a few fields look like leve
 
 | You change | What actually happens |
 | --- | --- |
-| `region-execution.threads` | The registered pool spec and the budget deduction change. Folia's tick thread count does not: it comes from `paper-global.yml: threaded-regions.threads`, and under EDF it cannot change without a restart anyway |
+| `region-execution.threads` | The registered pool spec and the fallback deduction change. Once the region scheduler reports its own count, the live deduction wins. Folia's tick thread count does not change: it comes from `paper-global.yml: threaded-regions.threads`, and under EDF it cannot change without a restart anyway |
 | `region-execution.kairos.*` while the scheduler is EDF or work stealing | Nothing. The keys are read when the Kairos fund is constructed, and it is only constructed when `paper-global.yml` selects `kairos` |
 | `async-compute.tick-pressure.*` | The thresholds of the pressure controller change. The controller itself always runs; its decisions are applied to the compute pool's budget through `applyProcessorBudget`, the same single writer the startup budget uses |
 | `metrics.per-pool: false` | Pool entries disappear from the snapshot and `/tuff threads`. Degradation reasons are still collected at the top level; measurement continues |
@@ -137,17 +137,18 @@ restart-only or do less than their name suggests.
 
 Two numbers cover almost every server.
 
-**Region size in the model.** Tell the ledger how many tick threads Folia actually runs, so its
-deduction matches reality:
+**Region size in the model.** The ledger deducts the tick thread count Folia runs; it reads that from the
+scheduler once the scheduler exists. `region-execution.threads` is only the fallback for the window before
+that, and keeping it equal to the started count makes the first ledger honest too:
 
 ```yaml
 thread-management:
   region-execution:
-    threads: 4        # keep equal to paper-global.yml threaded-regions.threads
+    threads: 4        # fallback until the scheduler reports its own count
 ```
 
-The ledger now subtracts four tick threads instead of zero. Folia still decides how many threads it
-creates; this only makes the accounting and the printed budget honest.
+The live deduction always wins. Folia still decides how many threads it creates; this key only describes
+that number to the ledger before the scheduler can answer.
 
 **Reserve.** `resources.reserve-cores` is the number of processors the managed pools never see. Keep it
 at `1` unless the machine is small enough that the reserve starves the compute pool, in which case `0`
@@ -212,8 +213,9 @@ because the alternative is a permit the machine does not have. The same number i
 `/tuff threads` as the `reserve:` line and carried by the snapshot's `shedding.criticalReserveCores`.
 
 The reserve is not a new sizing knob: it is derived from specs the pools already declare, so there is no
-second ledger to keep in sync. Its weak spot is documented rather than hidden: netty threads are not
-deducted from the ceiling yet, so a managed network pool's capacity above its minimum is best effort.
+second ledger to keep in sync. The network pool is deliberately not deducted thread by thread - an event
+loop parks in the selector and its default count is twice the core count - so its guarantee lives in this
+reserve instead, and a managed network pool's capacity above its one-core minimum is best effort.
 
 **Shedding is the temporary half and is always evaluated.** Its trigger is a
 combination, not a single number: a critical pool has a live parked request **and** every non critical

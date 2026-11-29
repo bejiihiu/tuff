@@ -11,13 +11,14 @@ for the live numbers. Change one value at a time and keep a baseline.
 
 ### Platform workers
 
-The platform lane is the CPU pool. `workers.threads: -1` sizes it from the processor budget the server
-computes after its own threads exist (`ComputeThreadBudget`). A fixed `threads` value is sized once, at
-startup, against the provisional startup budget (the same 80% rule minus the fixed network reserve) and
-is then left alone; the live region, chunk and IO deduction is only applied to automatic sizing.
+The platform lane is the CPU pool. `workers.threads: -1` sizes it from the processor budget the thread
+layer's ledger hands the pool after its own threads exist. A fixed `threads` value is sized once, at startup,
+against the provisional startup budget (the same ledger with no deductions yet) and is then left alone; the
+live region, chunk and IO deduction is only applied to automatic sizing.
 
-- Leave `threads: -1` unless you have measured a problem. The budget already subtracts region, chunk, IO
-  threads and a network reserve.
+- Leave `threads: -1` unless you have measured a problem. The budget is already net of the live region
+  tick threads, chunk workers, chunk IO threads and the reserve; the network pool is not deducted, because
+  an idle event loop holds no core.
 - `max-threads` is the hard ceiling for growth and for adaptive concurrency. With `threads: -1` the count
   starts at `budget - 1`, so a ceiling above the budget never binds; leaving it at `-1` makes the budget
   the ceiling. Set it below the budget when tick time must be protected from compute bursts.
@@ -71,9 +72,8 @@ an already registered consumer, together with `queue.overflow-policy` where it f
 
 ### Small VPS or home server (2–4 cores)
 
-The budget is one processor on this size: `floor(cores × 0.8)` minus the region thread and the fixed
-network reserve leaves nothing, and the result floors at one. Protect the tick thread and let IO work
-use the lane.
+The budget is one processor on this size: `floor(cores × 0.8)` minus the one tick thread and the reserve
+leaves nothing, and the result floors at one. Protect the tick thread and let IO work use the lane.
 
 ```yaml
 async-compute:
@@ -194,9 +194,9 @@ consumer.
 
 ### Pre-generated world vs generation on the fly
 
-The budget is computed from allocated region, chunk and IO threads, not from how busy they are, so
-pre-generating does not enlarge the compute budget by itself. It does free CPU time, which is what you can
-spend on the pool.
+The budget is computed from the threads the region, chunk and IO pools hold, not from how busy they are,
+so pre-generating does not enlarge the compute budget by itself. It does free CPU time, which is what you
+can spend on the pool.
 
 - **Pre-generated:** the large-server preset above is a safe starting point. `max-threads` can sit at the
   budget ceiling and the adaptive controller can find the live limit.

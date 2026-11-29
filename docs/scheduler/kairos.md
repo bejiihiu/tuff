@@ -83,7 +83,8 @@ it has no effect.
   while the refresher keeps the other passes). A tick always wins: the pass checks the deadline before
   the slice and the job's cancellation flag reads the runner state, so a granted tick stops both at
   the next check. If idle work adds more than `max-added-lag-millis` to a body it disables itself
-  until the region is stable again, and `max-share-percent` caps the work per second.
+  until the region is stable again, and `max-share-percent` caps the work per second. Both sources are
+  active from the first tick; there is no key that turns the path on.
 - **A tick tends to come back to the same thread** (`affinity`). With `local-queue-size` above 0 a
   runner keeps the regions it just ticked in a bounded private queue instead of the one shared queue,
   so their thread locals and caches stay warm. The shared queue is still consulted, and an earlier
@@ -107,8 +108,9 @@ it has no effect.
   server that manages 12 TPS uses 166 ms instead of the fixed 100 ms that made the detector blind
   below 20 TPS; a healthy 20 TPS server keeps exactly the old number. Warnings are limited to one per
   ten seconds, suppressed passes are counted and reported in the next line, and the same moment is
-  emitted as the `tuff.scheduler.QueuedOverdue` JFR event. A fixed fund has no supervisor and
-  therefore no such warning; `/tuff scheduler` still counts the overdue ticks for it.
+  emitted as the `tuff.scheduler.QueuedOverdue` JFR event. A fund whose ceiling equals its floor has
+  nothing for the supervisor to grow into, so it reports `OFF` and writes no such warning;
+  `/tuff scheduler` still counts the overdue ticks.
 - **Shrink only ever touches a parked thread.** A runner that holds a permit (waiting for its
   deadline or executing a tick) is never retired, so `markNotTicking` always runs. A thread is
   retired when it has been idle for at least the surplus grace (1 s) while the demand is lower, or
@@ -156,7 +158,7 @@ reported in the startup log and replaced by the stock behaviour instead of crash
 ## What the logs say
 
 ```
-[Tuff/Kairos] Kairos: elastic fund min 2, max 4 (kairos.max-threads 4), keep-alive 30s, spawn rate 10/s; catch-up 3 tick(s)/50 ms, affinity queue 4 (steal 3 ms), lease timeout 100 ms
+[Tuff/Kairos] Kairos: elastic fund min 2, max 4 (utmi budget (usable cores plus the deducted region threads)), keep-alive 30s, spawn rate 10/s; catch-up 4 tick(s)/50 ms, affinity queue 256 (steal 3 ms), lease timeout off, idle work mid-tick + utmi jobs, slice 1 ms, lag budget 5 ms, share 25%
 [Tuff/Kairos] Kairos: fund reached its ceiling of 4 tick thread(s) under load
 [Tuff/Kairos] Kairos: fund is back to its floor of 2 tick thread(s)
 [Tuff/Kairos] Kairos: lease wait above the 100 ms timeout: 3 of 812 grant(s) timed out, longest queued 240 ms, longest parked 41 ms, fund 4/4; the tick body is never blocked
@@ -202,12 +204,12 @@ The shape is fixed, the numbers are whatever the server is doing:
 
 ```
 Tuff scheduler: Kairos (experimental) - status: ok
-  fund: min 2, live 3, target 4, max 11; ceiling source: utmi budget (usable cores plus the deducted region threads)
+  fund: min 2, live 3, target 4, max 11 (elastic); ceiling source: utmi budget (usable cores plus the deducted region threads)
   queue: 1 queued, 2 awaiting, 0 executing (3 scheduled); tick wait avg 40.0 ms, max 104.0 ms; overdue 1 (threshold 166 ms, oldest 180 ms); warnings 2 (1 suppressed)
   supervisor: running; last decision grow (2 -> 3, target 4)
   fund events: spawned 1, retired 0
   ticks: executed 9120, affinity hits 214, misses 3, steals 3, catch-up 7 burst(s) / 12 tick(s)
-  idle work: 214 jobs, 37 mid-tick passes, 2 preemptions, 912 ms spent, 12% of idle, worst added lag 3 ms
+  idle work: on (mid-tick on, utmi jobs on); 214 job(s), 37 mid-tick pass(es), 2 preemption(s), 912 ms spent, 12.0% of idle, added lag max 3 ms; self-protection: none
   leases: 812 measured, wait max queued 24 ms / parked 4 ms, 3 over the 100 ms timeout
   degraded: none
 ```
@@ -225,7 +227,7 @@ Tuff scheduler: Kairos (experimental) - status: ok
   same handle may be scheduled again rather than answering "already scheduled" from an entry no queue
   can see.
 - `overdue` counts waiting ticks in the shared queue **and** in runner backlogs, so affinity cannot
-  hide a tick from the detector. `threshold` is two observed periods with a 100 ms floor: `100 ms` on
+  hide a tick from the detector. `threshold` is twice the observed period, clamped at 50 ms: `100 ms` on
   a healthy 20 TPS server, `166 ms` at 12 TPS.
 - `ticks` is the performance pair plus the catch-up counters: `executed` is the number of bodies
   started since the process began (or since the last reset), `affinity hits` are ticks handed back to
@@ -234,14 +236,14 @@ Tuff scheduler: Kairos (experimental) - status: ok
   `catch-up bursts / tick(s)` are the bursts started and the extra bodies they ran. Under a fund with
   affinity turned off, `hits` and `misses` stay at zero because locality never applied.
 - `warnings` on the queue line counts queued-overdue warnings written and the passes the ten second
-  quiet window swallowed. A fixed fund has no supervisor and therefore no warnings; its `overdue`
-  gauge is still filled by the command's own walk.
+  quiet window swallowed. A fund with no headroom reports `OFF`, has no supervisor and therefore no
+  warnings; its `overdue` gauge is still filled by the command's own walk.
 - `leases` is the permit accounting: grants measured, the worst wait before a permit existed, the
   worst wait after it existed, and the timeouts when a timeout is configured.
 - `idle work` names the sources and what they did: jobs and mid-tick passes taken, preemptions, wall
   clock spent, its share of measured idle time, the worst lateness a body suffered because of it, and
   whether the self-protection turned it off. A server where no source has anything to do reports the
-  counters at zero, and a disabled path (self-protection active) says so instead of showing zeros that
+  counters at zero, and a paused path (self-protection active) says so instead of showing zeros that
   look like a measurement.
 - `last decision` is `grow`, `shrink` or `idle` with the before, after and target of the last pass.
 - `supervisor` is `RUNNING` while the daemon makes passes, `NOT_STARTED` before the scheduler starts it,
@@ -260,7 +262,7 @@ stealing says `no fund telemetry (Kairos only)`.
 ```
 Tuff scheduler: leases (recent permit waits)
   grants: 812 measured, 3 over the 100 ms timeout; worst queued 240 ms, worst parked 41 ms
-  worst waits: top 5 of 16 recent sample(s)
+  worst waits: top 3 of 12 recent sample(s)
     #1 region 3, tick 4811: queued 240 ms, parked 41 ms, age 1.2 s ago
     #2 region 11, tick 4802: queued 118 ms, parked 22 ms, age 1.3 s ago
     #3 region unknown, tick 4790: queued 90 ms, parked 1 ms, age 1.4 s ago
@@ -421,10 +423,11 @@ same miss next to free headroom is a slow tick.
 
 - **Oversubscription is bounded by the ledger, not by taste.** With the thread layer running, the
   ceiling is the controller's usable cores plus the region threads it already deducted for this lane;
-  that number is already net of chunk, IO and the reserve, and the reserve is not removed twice. With
-  the thread layer off the fallback is the documented 80% rule, which does not subtract chunk and IO,
-  so `max-threads` remains the honest knob there. On a machine where the budget gives no headroom the
-  fund stays at its floor and says `NO_HEADROOM`; that is a configuration fact, not a crash.
+  that number is already net of chunk, IO and the reserve, and the reserve is not removed twice. If the
+  thread layer did not start, the ceiling comes from `StandaloneThreadBudget`, which evaluates the same
+  ledger over the same pool set, so the number does not change with the layer's health. On a machine
+  where the budget gives no headroom the fund stays at its floor, reports `OFF` and says `NO_HEADROOM`;
+  that is a configuration fact, not a crash.
 - **These are OS threads.** Every extra tick thread is a parked platform thread when idle. The fund
   exists to remove queueing, not to keep the process small.
 - **Shutdown is the gate.** A retired-but-alive thread that is not joined would let a save race a
