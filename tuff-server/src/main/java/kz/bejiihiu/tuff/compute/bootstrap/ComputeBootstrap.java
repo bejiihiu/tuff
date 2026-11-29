@@ -18,6 +18,7 @@ import kz.bejiihiu.tuff.compute.config.ConfigDiff;
 import kz.bejiihiu.tuff.compute.config.ConfigLoadResult;
 import kz.bejiihiu.tuff.compute.config.TuffComputeConfig;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
+import kz.bejiihiu.tuff.compute.relief.api.ReliefApiBootstrap;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
@@ -279,6 +280,8 @@ public final class ComputeBootstrap {
         // first, before the numbers it would report on start disappearing
         BstatsBootstrap.stop();
         ComputeJfr.shutdown();
+        // relief first: plugins must stop submitting before the engine they submit to goes away
+        ReliefApiBootstrap.stop();
         TuffCompute.uninstall();
 
         try {
@@ -480,6 +483,12 @@ public final class ComputeBootstrap {
                     workers.threads(), budget, workers.maxThreads() == -1 ? "auto" : workers.maxThreads(), resolved, resolved);
             }
             startReliefTrigger();
+            try {
+                ReliefApiBootstrap.start(guarded);
+            } catch (final Throwable ex) {
+                // the relief API is additive: a failure to publish it must not cost the engine
+                LOGGER.warn("Could not publish the plugin relief API; plugins fall back to their own path", ex);
+            }
 
         } catch (final Throwable ex) {
             status = ComputeStatus.failed();
