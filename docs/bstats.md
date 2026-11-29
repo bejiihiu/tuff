@@ -71,6 +71,9 @@ Never sent: player names or uuids, IP addresses, chat, world names, plugin lists
 - The timer runs on one daemon thread, the request is bounded by a 10 second timeout, and the
   response body is read to a fixed cap. Starting reporting never delays the boot, and the daemon
   thread cannot hold up the shutdown.
+- Server stop closes the reporter once: the wait between submissions is interrupted and nothing is
+  sent afterwards. The timer is not reused, so the in-process `/restart` path builds a fresh one and
+  one process never ends up with two reporting threads.
 - If the network is down, DNS is broken or bStats answers with an error, the submission is dropped
   and (when `logFailedRequests: true` is set in `plugins/bStats/config.yml`) logged once. No
   exception reaches the server, and nothing is retried before the next window.

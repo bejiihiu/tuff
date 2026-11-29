@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import kz.bejiihiu.tuff.api.compute.TuffCompute;
+import kz.bejiihiu.tuff.bstats.BstatsBootstrap;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.RegionRelief;
@@ -274,6 +275,9 @@ public final class ComputeBootstrap {
      * a stuck task cannot break the shutdown.
      */
     public static void stop() {
+        // the reporting timer is network egress and borrows a thread from the layer below: it goes
+        // first, before the numbers it would report on start disappearing
+        BstatsBootstrap.stop();
         ComputeJfr.shutdown();
         TuffCompute.uninstall();
 
@@ -476,6 +480,7 @@ public final class ComputeBootstrap {
                     workers.threads(), budget, workers.maxThreads() == -1 ? "auto" : workers.maxThreads(), resolved, resolved);
             }
             startReliefTrigger();
+
         } catch (final Throwable ex) {
             status = ComputeStatus.failed();
             LOGGER.error("The Tuff compute engine failed to start; the server runs without it", ex);

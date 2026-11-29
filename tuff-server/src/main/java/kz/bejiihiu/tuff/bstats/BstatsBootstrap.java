@@ -56,12 +56,73 @@ public final class BstatsBootstrap {
             return;
         }
         try {
-            start(TUFF_CONFIG, BSTATS_CONFIG, HttpBstatsTransport::new, BstatsBootstrap::detectProfile,
+            startOnce(TUFF_CONFIG, BSTATS_CONFIG, HttpBstatsTransport::new, BstatsBootstrap::detectProfile,
                 () -> Bukkit.getOnlinePlayers().size(), Bukkit::getOnlineMode, BstatsBootstrap::serverRunning,
-                ThreadsBootstrap::serviceThread, LOGGER::warn).ifPresent(started -> reporter = started);
+                ThreadsBootstrap::serviceThread, LOGGER::warn);
         } catch (final RuntimeException ex) {
             LOGGER.warn("bStats reporting could not be started; nothing is sent", ex);
         }
+    }
+
+    /**
+     * Stops reporting and releases the timer.
+     *
+     * <p>Called from the server shutdown hook, before the thread layer the timer borrowed from goes
+     * away. The reporter is cleared under the same lock that {@link #start()} holds, so the call is
+     * idempotent and a later start builds a fresh timer - which is what the in-process
+     * {@code /restart} path needs.
+     */
+    public static synchronized void stop() {
+        final BstatsReporter current = reporter;
+        reporter = null;
+        if (current != null) {
+            current.close();
+        }
+    }
+
+    /**
+     * Returns the reporter this process holds right now.
+     *
+     * <p>Package private: the lifecycle test drives {@link #startOnce} and {@link #stop} and has to see
+     * the same field production reads.
+     *
+     * @return the running reporter, or {@code null} when reporting is off or stopped
+     */
+    static @Nullable BstatsReporter running() {
+        return reporter;
+    }
+
+    /**
+     * Starts and remembers the reporter, refusing a second one while the first is running.
+     *
+     * <p>This is the production lifecycle: one timer per process, cleared by {@link #stop()}. The plain
+     * {@link #start(Path, Path, Supplier, Supplier, IntSupplier, BooleanSupplier, BooleanSupplier,
+     * BstatsThreads, Consumer)} below stays side effect free so a test can build several reporters.
+     *
+     * @param tuffConfig    the Tuff configuration file
+     * @param bstatsConfig  the shared bStats configuration file
+     * @param transports    builds the transport
+     * @param profile       build and machine facts for the payload
+     * @param players       players online at submission time
+     * @param onlineMode    whether the server authenticates players
+     * @param serverRunning whether a submission still makes sense
+     * @param threads       the timer thread source
+     * @param warnings      where a rejected id or a failed submission is reported
+     * @return the running reporter, or empty when nothing was started
+     */
+    static synchronized Optional<BstatsReporter> startOnce(
+        final Path tuffConfig, final Path bstatsConfig,
+        final Supplier<BstatsTransport> transports,
+        final Supplier<BstatsPayload.Profile> profile,
+        final IntSupplier players, final BooleanSupplier onlineMode,
+        final BooleanSupplier serverRunning, final BstatsThreads threads,
+        final Consumer<String> warnings
+    ) {
+        final Optional<BstatsReporter> started = start(
+            tuffConfig, bstatsConfig, transports, profile, players, onlineMode, serverRunning, threads, warnings
+        );
+        started.ifPresent(created -> reporter = created);
+        return started;
     }
 
     /**

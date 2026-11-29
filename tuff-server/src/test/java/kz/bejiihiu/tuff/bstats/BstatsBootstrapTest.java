@@ -18,6 +18,8 @@ import org.jspecify.annotations.Nullable;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -102,15 +104,98 @@ class BstatsBootstrapTest {
     void aRefusedTimerLeavesReportingOffWithOneLine() throws IOException {
         final Path tuff = this.writeTuff("bstats:\n  plugin-id: 19904\n");
         this.threads.refuse();
+        final FakeBstatsTransport transport = FakeBstatsTransport.capturing();
 
-        final BstatsReporter reporter = this.start(tuff, FakeBstatsTransport::capturing).orElseThrow();
+        final BstatsReporter reporter = this.start(tuff, () -> transport).orElseThrow();
         try {
             assertEquals(1, this.threads.created(), "the seam was asked once");
             assertEquals(1, this.warnings.size(), "a missing thread layer is one line, not a loop");
             assertTrue(this.warnings.getFirst().contains("service thread"));
+            reporter.submit();
+            assertEquals(0, transport.submissions(),
+                "no thread, no schedule: the reporter has to disable submission, not just skip the timer");
         } finally {
             reporter.close();
         }
+    }
+
+    @Test
+    void theShutdownHookStopsTheOneTimerAndIsIdempotent() throws IOException, InterruptedException {
+        final Path tuff = this.writeTuff("bstats:\n  plugin-id: 19904\n");
+
+        assertTrue(BstatsBootstrap.running() == null, "nothing is running before the start");
+        final BstatsReporter started = BstatsBootstrap.startOnce(
+            tuff,
+            this.directory.resolve("bStats").resolve("config.yml"),
+            FakeBstatsTransport::capturing,
+            () -> PROFILE,
+            () -> 3,
+            () -> true,
+            () -> true,
+            this.threads,
+            this.warnings::add
+        ).orElseThrow();
+        final Thread timer = this.threads.last();
+        assertNotNull(timer, "the start must have armed a timer");
+        assertSame(started, BstatsBootstrap.running());
+
+        BstatsBootstrap.stop();
+        timer.join(2_000L);
+        assertFalse(timer.isAlive(), "the shutdown hook has to end the timer, not leave it sleeping");
+        assertTrue(BstatsBootstrap.running() == null, "the stopped reporter is not published any more");
+
+        BstatsBootstrap.stop();
+        BstatsBootstrap.stop();
+        assertEquals(1, this.threads.created(), "a second stop must not build or touch anything");
+    }
+
+    @Test
+    void aRestartAfterStopGetsAFreshTimerAndLeavesNoThreadBehind() throws IOException, InterruptedException {
+        final Path tuff = this.writeTuff("bstats:\n  plugin-id: 19904\n");
+
+        final BstatsReporter first = this.startOnce(tuff).orElseThrow();
+        final Thread firstTimer = this.threads.last();
+        BstatsBootstrap.stop();
+        firstTimer.join(2_000L);
+        assertFalse(firstTimer.isAlive(), "the stopped timer is gone before the next one starts");
+
+        final BstatsReporter second = this.startOnce(tuff).orElseThrow();
+        try {
+            assertNotSame(first, second, "a restart builds a fresh reporter, not a resurrected one");
+            assertEquals(2, this.threads.created(), "one timer per start, none reused");
+            assertEquals(1, this.threadsAliveWithTheTimerName(), "exactly one reporting thread survives the restart");
+        } finally {
+            BstatsBootstrap.stop();
+        }
+        this.threads.last().join(2_000L);
+        assertEquals(0, this.threadsAliveWithTheTimerName(), "the stop after the restart leaves no timer behind");
+    }
+
+    private Optional<BstatsReporter> startOnce(final Path tuff) {
+        return BstatsBootstrap.startOnce(
+            tuff,
+            this.directory.resolve("bStats").resolve("config.yml"),
+            FakeBstatsTransport::capturing,
+            () -> PROFILE,
+            () -> 3,
+            () -> true,
+            () -> true,
+            this.threads,
+            this.warnings::add
+        );
+    }
+
+    private int threadsAliveWithTheTimerName() {
+        final ThreadGroup root = Thread.currentThread().getThreadGroup();
+        final Thread[] buffer = new Thread[Math.max(16, root.activeCount() * 2)];
+        final int count = root.enumerate(buffer, true);
+        int alive = 0;
+        for (int index = 0; index < count; index++) {
+            if (buffer[index].isAlive() && BstatsReporter.THREAD_NAME.equals(buffer[index].getName())) {
+                alive++;
+            }
+        }
+        return alive;
     }
 
     @Test

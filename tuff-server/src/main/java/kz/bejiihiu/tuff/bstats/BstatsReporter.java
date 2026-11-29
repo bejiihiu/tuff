@@ -74,6 +74,9 @@ final class BstatsReporter implements AutoCloseable {
     void start() {
         final Thread created = this.threads.create(THREAD_NAME, this::loop, this.failure);
         if (created == null) {
+            // no accounted thread means no schedule at all, so the reporter disables itself: a caller
+            // that keeps the instance cannot submit by hand either
+            this.closed = true;
             this.problemOnce("thread", "Could not start Tuff bStats reporting: the thread layer has no service thread");
             return;
         }
@@ -97,6 +100,13 @@ final class BstatsReporter implements AutoCloseable {
         }
     }
 
+    /**
+     * Stops the timer for good.
+     *
+     * <p>Idempotent: the flag is the only state that matters, so a second close (the shutdown hook
+     * followed by a {@code /restart}, for example) is a no-op. After this call {@link #submit()} never
+     * sends anything again.
+     */
     @Override
     public void close() {
         this.closed = true;
