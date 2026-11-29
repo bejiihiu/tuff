@@ -23,11 +23,12 @@ import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 
 /**
- * Overhead of the fairness machinery: strategy and priority aging.
+ * Overhead of the fairness machinery: the dispatch strategy.
  *
  * <p>Same shape as the depth benchmark - ten thousand queued tasks, four consumers, one worker and a
- * timed drain - but here the dispatch strategy changes. Aging uses a one millisecond interval so the
- * backlog really ages during a drain instead of the code path being cold.
+ * timed drain - but here the dispatch strategy changes. Priority aging is unconditional in the
+ * engine, with a one millisecond step, so the backlog really ages during a drain instead of the code
+ * path being cold; there is no aging-off arm any more.
  *
  * <p>One invocation is one full drain; the operations-per-invocation annotation makes the reported
  * score the cost of one task in the drain.
@@ -51,10 +52,6 @@ public class SelectionStrategyBenchmark {
     @Param({"FIFO", "PRIORITY", "WEIGHTED_FAIR"})
     private ComputeSettings.Scheduling.Strategy strategy;
 
-    /** Whether priority aging is enabled. */
-    @Param({"false", "true"})
-    private boolean aging;
-
     private AsyncComputeScheduler scheduler;
     private DrainFixture.Filled filled;
 
@@ -68,10 +65,7 @@ public class SelectionStrategyBenchmark {
             65536,
             OverflowPolicy.REJECT,
             this.strategy,
-            this.aging,
-            Duration.ofMillis(1L),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         ));
         this.scheduler.start();
         DrainFixture.registerConsumers(this.scheduler, CONSUMERS);

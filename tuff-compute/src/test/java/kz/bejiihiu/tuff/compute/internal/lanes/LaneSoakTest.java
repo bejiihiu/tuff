@@ -57,7 +57,7 @@ class LaneSoakTest {
             .fixedWorkers(3)
             .capacity(96)
             .overflow(OverflowPolicy.DROP_OLDEST)
-            .virtualLane(true, true, 4, millis(20L), 4)
+            .virtualLane(4, millis(20L), 4)
             .grace(Duration.ofSeconds(10L));
         final AsyncComputeScheduler compute = start(settings, ComputeClock.system());
         compute.registerConsumer(ComputeConsumer.of("bulk", bounded(2, 24, OverflowPolicy.DROP_OLDEST)));
@@ -235,7 +235,7 @@ class LaneSoakTest {
                 final SettingsBuilder settings = SettingsBuilder.of("soak-cycle-" + cycle++)
                     .fixedWorkers(2)
                     .capacity(64)
-                    .virtualLane(true, true, 2, millis(10L), 2)
+                    .virtualLane(2, millis(10L), 2)
                     .grace(Duration.ofSeconds(2L));
                 final String prefix = settings.prefix();
                 prefixes.add(prefix);

@@ -67,7 +67,7 @@ class KairosLeaseWaitTest {
     @Test
     void aTimeoutWarnsOncePerQuietWindow() throws Exception {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        KairosGate.arm(true, new KairosTuning(true, 2, 5_000, 50, 20L));
+        KairosGate.arm(new KairosTuning(2, 5_000, 50, 20L));
         KairosGate.kernel(new KairosKernel(1, 0, 0, 3, 100));
         final KairosScheduler elastic = this.scheduler = new KairosScheduler(
             1,
@@ -126,7 +126,7 @@ class KairosLeaseWaitTest {
     }
 
     private KairosScheduler fund(final KairosKernel kernel, final boolean elastic) {
-        KairosGate.arm(true, new KairosTuning(elastic, 2, 100, 50, 20L));
+        KairosGate.arm(new KairosTuning(2, 100, 50, 20L));
         KairosGate.kernel(kernel);
         return this.scheduler = new KairosScheduler(
             1, this.threads, tick -> ((FakeTick) tick).deadline(), KairosTickControl.none()

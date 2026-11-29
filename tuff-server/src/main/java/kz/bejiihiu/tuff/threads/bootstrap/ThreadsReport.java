@@ -14,14 +14,15 @@ import kz.bejiihiu.tuff.threads.SheddingReport;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.kairos.KairosSnapshot;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureController;
+import kz.bejiihiu.tuff.threads.pressure.TickPressureMonitor;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureSnapshot;
 import org.jspecify.annotations.Nullable;
 
 /**
  * Turns the thread layer's status into the lines {@code /tuff threads} prints.
  *
- * <p>Plain text and free of server state, so every branch - disabled, failed, running, no snapshot yet -
- * can be tested without a server. The command adds colour; this class owns the wording.
+ * <p>Plain text and free of server state, so every branch - failed, running, no snapshot yet - can be
+ * tested without a server. The command adds colour; this class owns the wording.
  *
  * <p>Coverage is printed as the registered integration level, not as a promise: {@code L1} means observed
  * only, and the summary's degraded reasons say why a pool is not managed. Queue depth is left out on
@@ -47,23 +48,35 @@ public final class ThreadsReport {
      */
     public static List<String> overview(final ThreadsStatus status) {
         return switch (status.state()) {
-            case NOT_INITIALISED -> List.of(
-                "The Tuff thread layer has not been initialized yet."
-            );
-            case DISABLED -> disabled();
-            case FAILED -> List.of(
-                "The Tuff thread layer failed to start; the server is running without it.",
-                INDENT + "The cause is in the server log, look for the \"Tuff/Threads\" logger."
-            );
+            case NOT_INITIALISED -> notRunning(status, "The Tuff thread layer has not been initialized yet.");
+            case FAILED -> notRunning(status,
+                "The Tuff thread layer failed to start; the server is running without it.");
             case RUNNING -> running(status);
         };
     }
 
-    private static List<String> disabled() {
-        return List.of(
-            "Tuff thread management is disabled in config/tuff.yml (thread-management.enabled: false).",
-            INDENT + "Set it to true and restart the server to observe the server thread pools."
-        );
+    /**
+     * Builds the report of a layer that is not running, keeping the Kairos fund visible.
+     *
+     * <p>Kairos does not depend on the thread layer: it keeps its own tick fund and its own supervisor.
+     * A failed or not-yet-started layer therefore still has to show the fund, otherwise the operator
+     * loses the one view of the scheduler that is actually running.
+     *
+     * @param status   current bootstrap status
+     * @param headline one sentence about the layer itself
+     * @return the report lines
+     */
+    private static List<String> notRunning(final ThreadsStatus status, final String headline) {
+        final List<String> lines = new ArrayList<>(3);
+        lines.add(headline);
+        if (status.state() == ThreadsStatus.State.FAILED) {
+            lines.add(INDENT + "The cause is in the server log, look for the \"Tuff/Threads\" logger.");
+        }
+        final @Nullable KairosSnapshot kairos = status.kairos();
+        if (kairos != null) {
+            lines.add(INDENT + describeKairos(kairos));
+        }
+        return List.copyOf(lines);
     }
 
     private static List<String> running(final ThreadsStatus status) {
@@ -83,12 +96,11 @@ public final class ThreadsReport {
         // the header is the configuration's statement, not the measured coverage: the refresher's
         // service pool is L2 because the manager creates that thread, and calling that "managed" would
         // tell an operator that Folia's region ticks are managed when they are not
-        lines.add("Tuff thread layer: " + (settings.anyManagementEnabled() ? "running, some pools managed"
-            : "running, all pools observed only"));
+        lines.add("Tuff thread layer: running, some pools managed");
         lines.add(INDENT + "cores: " + snapshot.usableCores() + " usable after the reserve, "
             + snapshot.reservedCores() + " reserved; " + snapshot.totalThreads()
             + " registered thread(s) (peak " + snapshot.peakThreads() + ')');
-        lines.add(INDENT + "reserve: " + describeShedding(snapshot.shedding(), settings));
+        lines.add(INDENT + "reserve: " + describeShedding(snapshot.shedding()));
         lines.add(INDENT + "sample: taken " + describeAge(status.sampleAgeMillis()));
         lines.add(INDENT + "pools: " + snapshot.pools().size() + " registered");
 
@@ -98,9 +110,7 @@ public final class ThreadsReport {
             lines.addAll(describeRegions(pool));
         }
         if (snapshot.pools().isEmpty()) {
-            if (!status.metricsEnabled()) {
-                lines.add(INDENT + INDENT + "the pool list is unavailable while metrics are disabled");
-            } else if (!settings.metrics().perPool()) {
+            if (!settings.metrics().perPool()) {
                 lines.add(INDENT + INDENT + "the pool list is off (thread-management.metrics.per-pool: false); "
                     + "the totals and the thread list are still published");
             } else {
@@ -108,17 +118,14 @@ public final class ThreadsReport {
             }
         }
 
-        if (!status.metricsEnabled()) {
-            lines.add(INDENT + "metrics: disabled (thread-management.metrics.enabled: false); pool counters and "
-                + "the thread list are not collected");
-        }
-        lines.add(INDENT + describePressure(status, settings));
+        lines.add(INDENT + describePressure(status));
         lines.add(INDENT + describeScheduler(status, settings));
-        lines.add(INDENT + "degraded: " + (status.metricsEnabled()
-            ? describeReasons(snapshot.degradedReasons())
-            : "unknown (metrics are disabled)"));
-        lines.add(INDENT + "unknown threads: "
-            + describeUnregistered(status.unregisteredThreads(), status.metricsEnabled()));
+        lines.add(INDENT + "degraded: " + describeReasons(snapshot.degradedReasons()));
+        final List<String> limitations = describeLimitations(snapshot.degradedReasons());
+        if (!limitations.isEmpty()) {
+            lines.add(INDENT + "limitation: " + String.join("; ", limitations));
+        }
+        lines.add(INDENT + "unknown threads: " + describeUnregistered(status.unregisteredThreads()));
         lines.add(INDENT + "settings: reserve " + settings.resources().reserveCores() + " core(s), region scheduler "
             + formatScheduler(settings.regionExecution().scheduler())
             + ", region threads " + describeCount(settings.regionExecution().threads())
@@ -194,12 +201,7 @@ public final class ThreadsReport {
     private static String describeScheduler(final ThreadsStatus status, final ThreadManagementSettings settings) {
         final @Nullable KairosSnapshot kairos = status.kairos();
         if (kairos != null) {
-            return "scheduler: kairos - " + (kairos.elastic() ? "elastic" : "fixed") + " fund "
-                + kairos.liveThreads() + '/' + kairos.maxThreads() + " live/max (min " + kairos.minThreads()
-                + ", target " + kairos.targetThreads() + "), queued " + kairos.queuedTicks()
-                + ", overdue " + kairos.overdueTicks() + ", supervisor "
-                + kairos.supervisor().name().toLowerCase(Locale.ROOT) + ", status "
-                + kairos.status().name().toLowerCase(Locale.ROOT);
+            return describeKairos(kairos);
         }
         final ThreadManagementSettings.RegionScheduler configured = settings.regionExecution().scheduler();
         if (configured == ThreadManagementSettings.RegionScheduler.KAIROS) {
@@ -209,28 +211,45 @@ public final class ThreadsReport {
     }
 
     /**
-     * Describes the compute pool's tick pressure decision.
+     * Condenses a Kairos snapshot into the one scheduler line this report prints.
      *
-     * <p>One line, always printed while the layer runs: "disabled" is information too, and an operator
-     * who wonders why the compute pool never yields needs to see that the switch is off without
-     * reading the file. The line carries the decision's reason so a reserve that sits at its ceiling
-     * does not look like a stuck controller.
-     *
-     * @param status   current status
-     * @param settings effective settings
+     * @param kairos fund snapshot, never {@code null}
      * @return the line, without the leading indent
      */
-    private static String describePressure(final ThreadsStatus status, final ThreadManagementSettings settings) {
-        if (!settings.tickPressure().enabled()) {
-            return "pressure: disabled (thread-management.async-compute.tick-pressure.enabled: false)";
-        }
+    private static String describeKairos(final KairosSnapshot kairos) {
+        return "scheduler: kairos - elastic fund "
+            + kairos.liveThreads() + '/' + kairos.maxThreads() + " live/max (min " + kairos.minThreads()
+            + ", target " + kairos.targetThreads() + "), queued " + kairos.queuedTicks()
+            + ", overdue " + kairos.overdueTicks() + ", supervisor "
+            + kairos.supervisor().name().toLowerCase(Locale.ROOT) + ", status "
+            + kairos.status().name().toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Describes the compute pool's tick pressure decision.
+     *
+     * <p>One line, always printed while the layer runs. The line carries the decision's reason so a
+     * reserve that sits at its ceiling does not look like a stuck controller, and it says what
+     * actually happened to the reserve: a fixed worker count or an unbound pool is named as such
+     * instead of borrowing the word "applied".
+     *
+     * @param status current status
+     * @return the line, without the leading indent
+     */
+    private static String describePressure(final ThreadsStatus status) {
         final @Nullable TickPressureSnapshot pressure = status.pressure();
-        if (pressure == null || !pressure.signal().measured()) {
-            return "pressure: enabled, waiting for a region reading";
+        if (pressure == null) {
+            return "pressure: enabled, no pass happened yet";
         }
-        return "pressure: " + (pressure.state() == TickPressureController.State.PRESSURE ? "yielding" : "normal")
+        if (!pressure.signal().measured()) {
+            return "pressure: enabled, waiting for a region reading"
+                + (pressure.application() == TickPressureSnapshot.Application.UNBOUND
+                    ? "; no managed compute pool is bound" : "");
+        }
+        final String state = pressure.state() == TickPressureController.State.PRESSURE ? "yielding" : "normal";
+        return "pressure: " + state
             + ", reserve " + pressure.reserve() + " of " + pressure.maxReserve() + " core(s)"
-            + ", budget " + pressure.appliedBudget() + " applied of " + pressure.poolBudget() + " pool core(s)"
+            + ", " + TickPressureMonitor.describeApplication(pressure)
             + ", " + pressure.usableCores() + " usable"
             + "; lag " + Math.round(pressure.signal().lagFraction() * 100.0d) + '%'
             + ", min TPS " + describeTps(pressure.signal().minimumTps())
@@ -241,23 +260,13 @@ public final class ThreadsReport {
     /**
      * Describes the critical reserve and the load shedding state in one line.
      *
-     * <p>The controller's report already spells out the numbers and the pools, so it is printed as is
-     * while the policy is on. With the policy off the line still explains the reserve, because a pool
-     * smaller than its configuration is the question an operator asks first, and "off" is part of the
-     * answer.
+     * <p>The controller's report already spells out the numbers, the pools and why it is dormant, so it
+     * is printed as is.
      *
      * @param shedding report carried by the snapshot
-     * @param settings effective settings, the source of the switch
      * @return the line body
      */
-    private static String describeShedding(
-        final SheddingReport shedding,
-        final ThreadManagementSettings settings
-    ) {
-        final String held = shedding.criticalReserveCores() + " core(s) held for the critical lanes";
-        if (!settings.resources().loadShedding()) {
-            return held + "; load shedding off (thread-management.resources.load-shedding: false)";
-        }
+    private static String describeShedding(final SheddingReport shedding) {
         return shedding.summary();
     }
 
@@ -277,13 +286,8 @@ public final class ThreadsReport {
         return count < 0 ? "unknown" : Integer.toString(count);
     }
 
-    private static String describeUnregistered(final int count, final boolean metricsEnabled) {
-        if (count >= 0) {
-            return Integer.toString(count);
-        }
-        return metricsEnabled
-            ? "n/a (no sample yet)"
-            : "n/a (metrics collection is disabled)";
+    private static String describeUnregistered(final int count) {
+        return count >= 0 ? Integer.toString(count) : "n/a (no sample yet)";
     }
 
     private static String describeAge(final long millis) {
@@ -297,15 +301,37 @@ public final class ThreadsReport {
     }
 
     private static String describeReasons(final Collection<DegradedReason> reasons) {
-        if (reasons.isEmpty()) {
-            return "none";
-        }
         final List<String> names = new ArrayList<>(reasons.size());
         for (final DegradedReason reason : reasons) {
-            names.add(reason.name());
+            if (reason != DegradedReason.SCHEDULER_LIMITATION) {
+                names.add(reason.name());
+            }
+        }
+        if (names.isEmpty()) {
+            return "none";
         }
         names.sort(null);
         return String.join(", ", names);
+    }
+
+    /**
+     * Names the reasons that are a physical limit rather than a fault.
+     *
+     * <p>The region pool is managed at L2, but EDF cannot resize its thread arrays. That is not a
+     * degradation: the server works exactly as designed, so the report prints it on its own limitation
+     * line and keeps {@code degraded} for actual faults.
+     *
+     * @param reasons reasons of the thread layer snapshot
+     * @return the limitation bodies, empty when there is none
+     */
+    private static List<String> describeLimitations(final Collection<DegradedReason> reasons) {
+        final List<String> limits = new ArrayList<>(1);
+        for (final DegradedReason reason : reasons) {
+            if (reason == DegradedReason.SCHEDULER_LIMITATION) {
+                limits.add(reason.name() + " (the region scheduler cannot resize its thread arrays)");
+            }
+        }
+        return List.copyOf(limits);
     }
 
     private static String formatScheduler(final ThreadManagementSettings.RegionScheduler scheduler) {

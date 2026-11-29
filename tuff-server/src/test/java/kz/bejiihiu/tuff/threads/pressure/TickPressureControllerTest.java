@@ -23,7 +23,7 @@ class TickPressureControllerTest {
 
     @Test
     void laggingRegionsTakeOneCoreAndTheReasonSaysWhy() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         final TickPressureController.Decision decision = controller.evaluate(lagging(), 2, 0L);
 
         assertTrue(decision.changed());
@@ -33,20 +33,8 @@ class TickPressureControllerTest {
     }
 
     @Test
-    void aDisabledPolicyNeverMovesTheReserve() {
-        final TickPressureController controller = new TickPressureController(policy(false));
-
-        for (int second = 0; second < 30; second++) {
-            final TickPressureController.Decision decision = controller.evaluate(lagging(), 2, second * SECOND);
-            assertFalse(decision.changed());
-            assertEquals(TickPressureController.Reason.DISABLED, decision.reason());
-        }
-        assertEquals(0, controller.reserve());
-    }
-
-    @Test
     void anUnmeasuredSignalKeepsTheCurrentReserve() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 2, 0L);
 
         final TickPressureController.Decision decision = controller.evaluate(TickSignal.unknown(), 2, 10 * SECOND);
@@ -58,7 +46,7 @@ class TickPressureControllerTest {
 
     @Test
     void theCooldownBlocksASecondStep() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 2, 0L);
 
         final TickPressureController.Decision early = controller.evaluate(lagging(), 2, 2 * SECOND);
@@ -73,7 +61,7 @@ class TickPressureControllerTest {
 
     @Test
     void theReserveStopsAtTheOwnersCeiling() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 1, 0L);
 
         final TickPressureController.Decision pinned =
@@ -86,7 +74,7 @@ class TickPressureControllerTest {
 
     @Test
     void aCeilingOfZeroNeverEntersPressure() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
 
         final TickPressureController.Decision decision = controller.evaluate(lagging(), 0, 0L);
 
@@ -98,7 +86,7 @@ class TickPressureControllerTest {
 
     @Test
     void theHysteresisBandMovesNothing() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 2, 0L);
 
         // lag 0 % but the slowest region is 19.2: not lagging (>= 19.0), not calm (< 19.5)
@@ -110,7 +98,7 @@ class TickPressureControllerTest {
 
     @Test
     void calmRegionsReleaseTheReserveAfterTheWindowsAndTheCooldown() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 2, 0L);
 
         for (int second = 1; second <= 4; second++) {
@@ -127,7 +115,7 @@ class TickPressureControllerTest {
 
     @Test
     void oneLaggingSampleResetsTheCalmWindows() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 2, 0L);
 
         controller.evaluate(calm(), 2, 1 * SECOND);
@@ -143,7 +131,7 @@ class TickPressureControllerTest {
 
     @Test
     void aSawtoothSignalCannotResizeThePoolEverySecond() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
 
         long changed = 0L;
         for (int second = 0; second < 40; second++) {
@@ -162,7 +150,7 @@ class TickPressureControllerTest {
 
     @Test
     void aShrinkingCeilingIsHonouredImmediately() {
-        final TickPressureController controller = new TickPressureController(policy(true));
+        final TickPressureController controller = new TickPressureController(policy());
         controller.evaluate(lagging(), 2, 0L);
         controller.evaluate(lagging(), 2, 5 * SECOND);
         assertEquals(2, controller.reserve());
@@ -186,7 +174,7 @@ class TickPressureControllerTest {
         return new TickSignal(true, 4, lagFraction, minimumTps, 12.0d);
     }
 
-    private static ThreadManagementSettings.AsyncCompute.TickPressure policy(final boolean enabled) {
-        return new ThreadManagementSettings.AsyncCompute.TickPressure(enabled, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
+    private static ThreadManagementSettings.AsyncCompute.TickPressure policy() {
+        return new ThreadManagementSettings.AsyncCompute.TickPressure(0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
     }
 }

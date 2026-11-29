@@ -32,14 +32,14 @@ class EngineQuotaCapacityTest {
     private static final int LANE_PERMITS = 4;
 
     @Test
-    void capacityAddsTheVirtualLanePermitsAndFollowsThePool() throws Exception {
+    void capacityAddsTheVirtualLanePermits() throws Exception {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
-            .virtualLane(true, true, LANE_PERMITS, millis(50L), 64)
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .virtualLane(LANE_PERMITS, millis(50L), 64)
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .grace(Duration.ofSeconds(1))
             .build();
-        final ComputeEngineImpl engine = engine(built, new EngineTestSupport.FakeClock(), 2);
+        final ComputeEngineImpl engine = engine(built, new EngineTestSupport.FakeClock(), 3);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
         final CountDownLatch twoRunning = new CountDownLatch(2);
         final CountDownLatch release = new CountDownLatch(1);
@@ -53,8 +53,8 @@ class EngineQuotaCapacityTest {
                     return 1;
                 }));
             }
-            assertTrue(twoRunning.await(10L, TimeUnit.SECONDS));
-            assertEventually("the grown pool and its capacity move together", Duration.ofSeconds(5), () ->
+            assertTrue(twoRunning.await(10L, TimeUnit.SECONDS), "a three processor budget starts two workers");
+            assertEventually("the pool and its capacity move together", Duration.ofSeconds(5), () ->
                 engine.desiredWorkers() == 2 && engine.totalLimit() == engine.desiredWorkers() + LANE_PERMITS);
 
             release.countDown();
@@ -72,8 +72,8 @@ class EngineQuotaCapacityTest {
     void capacityIsRecomputedWhenThePlatformPoolShrinks() throws Exception {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
-            .virtualLane(true, true, LANE_PERMITS, millis(50L), 64)
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            .virtualLane(LANE_PERMITS, millis(50L), 64)
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .grace(Duration.ofSeconds(1))
             .build();
         final ComputeEngineImpl engine = engine(built, new EngineTestSupport.FakeClock(), 4);
@@ -119,10 +119,10 @@ class EngineQuotaCapacityTest {
     }
 
     @Test
-    void disabledLaneCapacityIsThePlatformOnly() {
+    void theLaneAlwaysAddsItsPermitsToTheCapacity() {
         final ComputeSettings built = settings()
             .fixedWorkers(2)
-            .noVirtualLane()
+            .defaultLane()
             .grace(Duration.ofSeconds(1))
             .build();
         final ComputeEngineImpl engine = engine(built, new EngineTestSupport.FakeClock(), 8);
@@ -130,7 +130,7 @@ class EngineQuotaCapacityTest {
         compute.start();
         try {
             assertEquals(2, engine.desiredWorkers());
-            assertEquals(2, engine.totalLimit(), "a disabled lane must not add capacity");
+            assertEquals(2 + 64, engine.totalLimit(), "the lane always exists, so it always adds its permits");
         } finally {
             compute.shutdown();
         }

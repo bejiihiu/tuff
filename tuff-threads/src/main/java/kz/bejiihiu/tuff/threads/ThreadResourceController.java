@@ -69,6 +69,19 @@ public interface ThreadResourceController {
     int criticalReserve();
 
     /**
+     * Returns the tick threads the ledger subtracted from the thread ceiling.
+     *
+     * <p>This is the resolved number, not the configured one: with
+     * {@code region-execution.threads: -1} the file says nothing, the scheduler answers later, and the
+     * ledger keeps whichever count arrived. A caller that wants to add the lane back - the tick fund's
+     * ceiling is exactly that - has to add what was deducted, because the configured {@code -1} would
+     * add zero and quietly take the whole lane away.
+     *
+     * @return the region threads inside the current ledger, at least zero
+     */
+    int regionCores();
+
+    /**
      * Returns how much of the budget is currently withheld from non critical pools.
      *
      * <p>Empty of shed cores in the normal case. When load shedding is configured and a critical pool's
@@ -145,6 +158,31 @@ public interface ThreadResourceController {
      *                               another blocking acquire
      */
     Lease acquire(LeaseRequest request);
+
+    /**
+     * Tries to take one unit of the global admission counter, without touching a pool's capacity.
+     *
+     * <p>This is the permit behind {@code resources.max-concurrent-tasks}: a worker that is about to
+     * run a task of a pool whose concurrency is already bounded by its owner (the compute engine's own
+     * gate) asks here instead of leasing CPU it does not need. The granted lease counts against the
+     * global cap exactly like {@link #acquire(LeaseRequest)} does, and against nothing else - it never
+     * consumes the pool's own permits, so a lane that runs blocking work on virtual threads cannot be
+     * serialised by a CPU budget it does not use.
+     *
+     * <p>Admission is a decision, never a wait: a request with a positive {@code maxWait} is rejected
+     * because the caller already owns a queue where the refused work belongs. A refusal is reported
+     * exactly like a capacity timeout, including the timeout event, so an operator can tell "the cap
+     * bit" from "nothing happened".
+     *
+     * @param request admission request
+     * @return the granted admission, never {@code null}
+     * @throws NullPointerException     if {@code request} is {@code null}
+     * @throws IllegalArgumentException if the request asks for a blocking wait
+     * @throws LeaseTimeoutException    if the global cap is reached right now
+     * @throws IllegalStateException    if the manager is not running or the pool is unknown or not
+     *                                  managed
+     */
+    Lease admit(LeaseRequest request);
 
     /**
      * Releases a lease.

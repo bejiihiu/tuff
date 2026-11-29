@@ -80,7 +80,7 @@ class EngineConsumerLimitReportTest {
     private ComputeEngineImpl startedEngine() {
         final ComputeSettings built = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
-            .virtualLane(true, true, LANE_PERMITS, millis(50L), 64)
+            .virtualLane(LANE_PERMITS, millis(50L), 64)
             .grace(Duration.ofSeconds(1))
             .build();
         return engine(built, new EngineTestSupport.FakeClock(), 8);

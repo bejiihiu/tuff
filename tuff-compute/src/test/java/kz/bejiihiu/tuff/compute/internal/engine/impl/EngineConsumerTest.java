@@ -34,7 +34,7 @@ class EngineConsumerTest {
     @Test
     void registrationIsIdempotentAndVisible() {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -56,7 +56,7 @@ class EngineConsumerTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(1).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -72,9 +72,9 @@ class EngineConsumerTest {
 
             assertTrue(compute.unregisterConsumer("doomed"));
             final ComputeCancelledException cancelledOne = cancellationOf(queuedOne);
-            assertEquals(ComputeCancelledException.Reason.CONSUMER_DISABLED, cancelledOne.reason());
+            assertEquals(ComputeCancelledException.Reason.CONSUMER_UNREGISTERED, cancelledOne.reason());
             assertEquals(
-                ComputeCancelledException.Reason.CONSUMER_DISABLED,
+                ComputeCancelledException.Reason.CONSUMER_UNREGISTERED,
                 cancellationOf(queuedTwo).reason()
             );
 
@@ -101,7 +101,7 @@ class EngineConsumerTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(1).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -122,7 +122,7 @@ class EngineConsumerTest {
             assertTrue(compute.unregisterConsumer("running"));
 
             final ComputeCancelledException cancelled = cancellationOf(queued);
-            assertEquals(ComputeCancelledException.Reason.CONSUMER_DISABLED, cancelled.reason());
+            assertEquals(ComputeCancelledException.Reason.CONSUMER_UNREGISTERED, cancelled.reason());
             final ComputeRejectedException unknown = assertThrows(
                 ComputeRejectedException.class,
                 () -> compute.submit("running", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> "late")
@@ -146,7 +146,7 @@ class EngineConsumerTest {
     @Test
     void reRegistrationAfterUnregisterStartsFresh() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -171,7 +171,7 @@ class EngineConsumerTest {
             settings()
                 .fixedWorkers(2)
                 .overrides(Map.of("configured", ConsumerPolicy.absolute(1)))
-                .noVirtualLane()
+                .defaultLane()
                 .build(),
             new EngineTestSupport.FakeClock()
         );

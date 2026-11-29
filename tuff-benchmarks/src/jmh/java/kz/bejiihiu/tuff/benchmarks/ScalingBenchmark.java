@@ -51,7 +51,7 @@ public class ScalingBenchmark {
     private int workers;
 
     /**
-     * Starts a fixed-size pool with metrics off.
+     * Starts a fixed-size pool.
      */
     @Setup
     public void setUp() {

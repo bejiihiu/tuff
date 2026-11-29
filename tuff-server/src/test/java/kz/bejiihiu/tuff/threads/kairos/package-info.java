@@ -1,5 +1,5 @@
 /**
- * Tests of the fixed fund scheduler and its opt in, driven with plain threads and fake ticks so they
+ * Tests of the elastic fund scheduler, driven with plain threads and fake ticks so they
  * need no server, no world and no Folia lifecycle.
  */
 @NullMarked

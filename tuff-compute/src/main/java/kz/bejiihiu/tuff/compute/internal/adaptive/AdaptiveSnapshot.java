@@ -11,7 +11,6 @@ import java.util.Objects;
  * limits are the numbers the last evaluation saw.
  *
  * @param capturedAt           wall clock instant of the snapshot
- * @param enabled              whether adaptive concurrency was enabled
  * @param currentLimit         limit in force when the snapshot was taken
  * @param desiredLimit         limit the controller would apply next
  * @param minLimit             configured minimum
@@ -23,7 +22,6 @@ import java.util.Objects;
  */
 public record AdaptiveSnapshot(
     Instant capturedAt,
-    boolean enabled,
     int currentLimit,
     int desiredLimit,
     int minLimit,

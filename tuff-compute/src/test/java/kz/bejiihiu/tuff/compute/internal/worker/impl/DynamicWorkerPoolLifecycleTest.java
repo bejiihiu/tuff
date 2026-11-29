@@ -28,7 +28,7 @@ class DynamicWorkerPoolLifecycleTest {
     @Test
     void startSpawnsTheConfiguredNumberOfWorkers() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("start");
-        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue(), false);
+        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue());
         final DynamicWorkerPool pool = pool(fixed(4, 1, 4, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
         assertEquals(0, pool.workerCount());
         pool.start();
@@ -48,7 +48,7 @@ class DynamicWorkerPoolLifecycleTest {
     @Test
     void startIsIdempotent() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("idempotent");
-        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue(), false);
+        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue());
         final DynamicWorkerPool pool = pool(fixed(3, 1, 3, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
         pool.start();
         pool.start();
@@ -70,7 +70,7 @@ class DynamicWorkerPoolLifecycleTest {
         });
         queue.submit(first);
         queue.submit(second);
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
 
         pool.start();
@@ -103,7 +103,7 @@ class DynamicWorkerPoolLifecycleTest {
         });
         queue.submit(first);
         queue.submit(second);
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
 
         pool.start();
@@ -123,7 +123,7 @@ class DynamicWorkerPoolLifecycleTest {
         final CountDownLatch release = new CountDownLatch(1);
         final TestTask task = new TestTask(() -> awaitLatch(release, LONG_WAIT));
         queue.submit(task);
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
 
         pool.start();
@@ -139,7 +139,7 @@ class DynamicWorkerPoolLifecycleTest {
     @Test
     void repeatedShutdownIsIdempotentAndStartAfterShutdownDoesNothing() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("repeat");
-        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue(), false);
+        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue());
         final DynamicWorkerPool pool = pool(fixed(2, 1, 2, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
         pool.start();
         assertEquals(2, pool.workerCount());
@@ -158,7 +158,7 @@ class DynamicWorkerPoolLifecycleTest {
     @Test
     void shutdownBeforeStartTerminatesWithoutThreads() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("early");
-        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue(), false);
+        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue());
         final DynamicWorkerPool pool = pool(fixed(2, 1, 2, prefix), scheduling(Duration.ofMillis(5)), 16, loop, prefix);
         assertFalse(pool.isTerminated());
         pool.shutdown();
@@ -171,7 +171,7 @@ class DynamicWorkerPoolLifecycleTest {
     @Test
     void virtualThreadFactoriesAreRejected() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("virtual");
-        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue(), false);
+        final TestWorkerLoop loop = new TestWorkerLoop(new TestTaskQueue());
         final DynamicWorkerPool pool = new DynamicWorkerPool(
             fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(5)), 8, loop,
             ComputeClock.system(), ThreadFactories.virtual(prefix));

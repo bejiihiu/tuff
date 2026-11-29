@@ -9,7 +9,6 @@ import jdk.jfr.Recording;
 import jdk.jfr.consumer.RecordedEvent;
 import jdk.jfr.consumer.RecordingFile;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
-import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.LeaseRequest;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
@@ -73,7 +72,7 @@ class JfrThreadSinkTest {
             assertEquals(100L, state.getLong("queueCapacity"));
             assertEquals(0.25d, state.getDouble("cpuLoad"), 1.0e-9d);
             assertEquals("BUSY", state.getString("saturation"));
-            assertEquals("METRICS_UNAVAILABLE", state.getString("degradedReasons"));
+            assertEquals("", state.getString("degradedReasons"), "no reason is invented for a healthy pool");
 
             final RecordedEvent created = single(events, "tuff.threads.ThreadCreated");
             assertEquals(42L, created.getLong("threadId"));
@@ -153,7 +152,7 @@ class JfrThreadSinkTest {
             0L,
             0.25d,
             new SaturationReport(PoolId.COMPUTE, 0.75d, 0.12d, 12L, 0L, SaturationReport.Level.BUSY),
-            List.of(DegradedReason.METRICS_UNAVAILABLE)
+            List.of()
         );
     }
 

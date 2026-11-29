@@ -32,8 +32,9 @@ import org.jspecify.annotations.Nullable;
  * same list to an administrator.
  *
  * <p>Automatic worker sizing must not use {@code Runtime.availableProcessors()}: the region scheduler,
- * chunk workers and IO threads already own part of the machine. Pass a budget from
- * {@link ComputeThreadBudget} to {@link #resolveThreadCount(int)} instead.
+ * chunk workers and IO threads already own part of the machine. Pass a budget from the thread layer's
+ * ledger ({@code ThreadResourceController#usableCores()} or the standalone ledger of the failed layer)
+ * to {@link #resolveThreadCount(int)} instead.
  */
 public final class TuffComputeConfig {
 
@@ -110,13 +111,13 @@ public final class TuffComputeConfig {
     public static ComputeSettings defaultSettings() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         return new ComputeSettings(
-            defaults.enabled(),
             defaults.workers(),
             defaults.queue(),
             defaults.scheduling(),
             defaults.consumers(),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             SERVER_SHUTDOWN_GRACE
         );
     }
@@ -227,10 +228,9 @@ public final class TuffComputeConfig {
      * Resolves the worker count for automatic sizing against a CPU budget.
      *
      * <p>{@code threads: -1} in the file means "let the scheduler decide", and the scheduler decides
-     * against this budget, not against the raw processor count. Build it with
-     * {@link ComputeThreadBudget#resolve(int, int, int, int)}, which subtracts the region, chunk and
-     * IO threads the server already runs. Configured {@code min-threads} and {@code max-threads}
-     * still clamp the result.
+     * against this budget, not against the raw processor count. Build it from the one ledger the thread
+     * layer owns, which subtracts the region, chunk and IO threads the server already runs. Configured
+     * {@code min-threads} and {@code max-threads} still clamp the result.
      *
      * @param cpuBudget processors the compute pool may use, at least {@code 1}
      * @return the number of workers the pool should run with

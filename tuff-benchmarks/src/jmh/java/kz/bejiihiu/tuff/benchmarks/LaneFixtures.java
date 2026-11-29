@@ -13,8 +13,8 @@ import kz.bejiihiu.tuff.compute.OverflowPolicy;
  *
  * <p>Everything here is scaffolding. The interesting part is that the platform pool size and the
  * virtual lane limit are independent knobs, while the per-consumer quota is resolved against the
- * platform pool: a single consumer cannot run more than {@code workers} tasks at a time across both
- * lanes. The benchmarks measure that ceiling instead of assuming it away.
+ * execution capacity - the platform workers plus the lane permits - so one consumer can use both
+ * lanes at the same time. The benchmarks measure the real ceilings instead of assuming them away.
  */
 final class LaneFixtures {
 
@@ -42,13 +42,16 @@ final class LaneFixtures {
     /**
      * Builds a settings tree with an explicit lane configuration.
      *
+     * <p>LOW always runs on the virtual lane and NORMAL may always spill, so the lane has no on/off
+     * switch; only the ceilings and thresholds are passed in. JFR stays off and metrics collection is
+     * always on.
+     *
      * @param workers   fixed platform worker count
      * @param capacity  global queue capacity
      * @param overflow  default overflow policy
      * @param lanes     lane configuration
      * @param overrides per consumer policy overrides
      * @param idleWait  idle park interval of a platform worker
-     * @param metrics   whether the metrics collector is enabled
      * @return immutable settings
      */
     static ComputeSettings settings(
@@ -57,11 +60,9 @@ final class LaneFixtures {
         final OverflowPolicy overflow,
         final ComputeSettings.Lanes lanes,
         final Map<String, ConsumerPolicy> overrides,
-        final Duration idleWait,
-        final boolean metrics
+        final Duration idleWait
     ) {
         return new ComputeSettings(
-            true,
             // maxThreads is pinned to the same value as threads: with -1 the pool ceiling is the
             // processor budget and a fixed count above it would be silently clamped, which would
             // make the lane comparison measure the machine instead of the setting
@@ -69,14 +70,12 @@ final class LaneFixtures {
             new ComputeSettings.QueueSettings(capacity, overflow),
             new ComputeSettings.Scheduling(
                 ComputeSettings.Scheduling.Strategy.FIFO,
-                false,
-                false,
                 Duration.ofMillis(1L),
                 3,
                 idleWait
             ),
             new ComputeSettings.Consumers(ConsumerPolicy.defaults(), overrides, true),
-            new ComputeSettings.Metrics(metrics, false, Duration.ofSeconds(10L), false, Duration.ofSeconds(1L)),
+            new ComputeSettings.Metrics(false, Duration.ofSeconds(10L), Duration.ofSeconds(1L)),
             ComputeSettings.Adaptive.defaults(),
             lanes,
             Duration.ofSeconds(1L)
@@ -84,12 +83,14 @@ final class LaneFixtures {
     }
 
     /**
-     * Builds a scheduler with the virtual lane enabled and LOW routed to it.
+     * Builds a scheduler with an explicit virtual lane ceiling and spill threshold.
+     *
+     * <p>LOW is always routed to the lane and NORMAL may always spill, so there is no flag to turn
+     * either on; the parameters are the lane limit and the two NORMAL spill triggers.
      *
      * @param workers       fixed platform worker count
      * @param capacity      global queue capacity
      * @param maxConcurrent virtual lane hard limit
-     * @param normalSpill   whether NORMAL may spill
      * @param spillWait     NORMAL wait before spill becomes eligible
      * @param spillDepth    NORMAL queue depth that opens spill, {@code 0} disables the depth trigger
      * @return immutable settings
@@ -98,7 +99,6 @@ final class LaneFixtures {
         final int workers,
         final int capacity,
         final int maxConcurrent,
-        final boolean normalSpill,
         final Duration spillWait,
         final int spillDepth
     ) {
@@ -107,32 +107,10 @@ final class LaneFixtures {
             capacity,
             OverflowPolicy.REJECT,
             new ComputeSettings.Lanes(new ComputeSettings.Lanes.Virtual(
-                true, true, normalSpill, maxConcurrent, spillWait, spillDepth
+                maxConcurrent, spillWait, spillDepth
             )),
             Map.of(),
-            Duration.ofMillis(1L),
-            false
-        );
-    }
-
-    /**
-     * Builds a scheduler with the virtual lane switched off, so LOW runs on the platform pool.
-     *
-     * <p>This is the pre-lane behaviour and the baseline for the lane comparisons.
-     *
-     * @param workers  fixed platform worker count
-     * @param capacity global queue capacity
-     * @return immutable settings
-     */
-    static ComputeSettings platform(final int workers, final int capacity) {
-        return settings(
-            workers,
-            capacity,
-            OverflowPolicy.REJECT,
-            ComputeSettings.Lanes.withoutVirtual(),
-            Map.of(),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         );
     }
 

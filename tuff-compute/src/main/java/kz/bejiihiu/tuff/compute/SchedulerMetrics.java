@@ -28,12 +28,12 @@ public interface SchedulerMetrics {
     Instant capturedAt();
 
     /**
-     * Checks whether metrics collection is enabled in the scheduler configuration.
+     * Reports that metrics collection is unconditional.
      *
-     * <p>When collection is disabled the snapshot still exists, but counters stay at zero and gauges
-     * may be stale.
+     * <p>Counters and gauges are always maintained, so the value is always {@code true}. It stays on
+     * the contract because callers and reports used to branch on it.
      *
-     * @return {@code true} if metrics are collected
+     * @return always {@code true}
      */
     boolean enabled();
 
@@ -150,8 +150,9 @@ public interface SchedulerMetrics {
     /**
      * Returns the current adaptive concurrency limit.
      *
-     * <p>The limit caps how many tasks the pool claims at once and may be lower than
-     * {@link #totalWorkers()} while adaptive concurrency is throttling the pool.
+     * <p>The limit is the number of tasks the pool claims at once. Adaptive concurrency and the
+     * processor budget move it, and the pool size moves with it, so it tracks
+     * {@link #totalWorkers()} instead of lagging behind it.
      *
      * @return maximum number of concurrently executing tasks
      */
@@ -167,8 +168,8 @@ public interface SchedulerMetrics {
     /**
      * Returns the estimated CPU utilisation of the worker pool.
      *
-     * @return a value between {@code 0.0} and {@code 1.0}, or {@link Double#NaN} when the estimate is
-     *     unavailable or disabled
+     * @return a value between {@code 0.0} and {@code 1.0}, or {@link Double#NaN} when the runtime
+     *     exposes no estimate
      */
     double cpuUtilization();
 
@@ -212,7 +213,7 @@ public interface SchedulerMetrics {
     /**
      * Returns per consumer snapshots.
      *
-     * @return an immutable map of consumer id to consumer metrics, including disabled consumers
+     * @return an immutable map of consumer id to consumer metrics, including unregistered consumers
      */
     Map<String, ConsumerMetrics> consumers();
 
@@ -387,9 +388,12 @@ public interface SchedulerMetrics {
     interface VirtualLane {
 
         /**
-         * Checks whether the virtual lane exists.
+         * Reports that the virtual lane exists.
          *
-         * @return {@code true} when the lane was configured and started
+         * <p>The lane always exists at runtime; a snapshot taken before the scheduler started reports
+         * {@code false} because there is nothing to describe yet.
+         *
+         * @return {@code true} once the lane was wired and started
          */
         boolean enabled();
 
@@ -403,7 +407,7 @@ public interface SchedulerMetrics {
         /**
          * Returns the hard concurrency limit of the lane.
          *
-         * @return {@code maxConcurrent}, or {@code 0} when the lane is disabled
+         * @return {@code maxConcurrent}, or {@code 0} before the lane started
          */
         int limit();
 
@@ -480,9 +484,9 @@ public interface SchedulerMetrics {
     ) implements VirtualLane {
 
         /**
-         * Returns an all zero snapshot of a lane that does not exist.
+         * Returns an all zero snapshot for a scheduler whose lane has not started yet.
          *
-         * @return the disabled snapshot
+         * @return the empty snapshot
          */
         public static VirtualLaneMetrics disabled() {
             return new VirtualLaneMetrics(false, 0, 0, 0, 0L, 0L, 0L, 0L, 0L);
@@ -502,9 +506,9 @@ public interface SchedulerMetrics {
         VirtualLane virtual();
 
         /**
-         * Returns a snapshot with a disabled virtual lane.
+         * Returns a snapshot of a scheduler whose lane has not started yet.
          *
-         * @return the disabled snapshot
+         * @return the empty snapshot
          */
         static LaneMetrics disabled() {
             return new LaneMetricsSnapshot(VirtualLaneMetrics.disabled());

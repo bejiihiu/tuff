@@ -77,7 +77,7 @@ final class TemplateBuilder {
         Files.createDirectories(template);
         System.out.println("[bench] building the server template from " + identity.jarPath());
         ServerConfig.writeServerFiles(template, options.port, "1337");
-        ServerConfig.writeTuffYml(template, Arm.A, -1, -1, 4, false);
+        ServerConfig.writeTuffYml(template, -1, -1, false);
         final Path bootLog = template.resolve("template-boot.log");
         final List<String> command = new ArrayList<>();
         command.add(BenchOptions.javaExecutable().toString());
@@ -122,7 +122,9 @@ final class TemplateBuilder {
             if (!await(tail, monitor, "Done (", BOOT_TIMEOUT)) {
                 throw new IOException("template boot did not reach 'Done ('; see " + bootLog);
             }
-            final LoadSpec geometry = new LoadSpec(4, options.areaChunks, options.areaStep, 0, options.entityType);
+            final LoadSpec geometry = new LoadSpec(
+                4, options.areaChunks, options.areaStep, 1, 0, 0, 0, 0, 0, 0, options.churnEntityType
+            );
             try (BufferedWriter console = new BufferedWriter(
                 new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8)
             )) {
@@ -158,7 +160,7 @@ final class TemplateBuilder {
                 process.destroyForcibly();
             }
         }
-        ServerConfig.patchPaperGlobal(template, Arm.A, -1, 4);
+        ServerConfig.patchPaperGlobal(template, Arm.baseline(), -1, 4);
         // the template must not smuggle one run's measurements into the next one
         deleteTree(template.resolve("logs"));
         deleteTree(template.resolve("jfr"));

@@ -37,8 +37,7 @@ class EngineExpiryEvictionTest {
     @Test
     void expiredQueuedTaskIsCancelledByTheSweepAndNeverRuns() throws Exception {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
-        // no lane: the queued entry must wait for the sweep instead of spilling onto a virtual thread
-        final ComputeEngineImpl engine = engine(settings().fixedWorkers(1).noVirtualLane().build(), clock);
+        final ComputeEngineImpl engine = engine(settings().fixedWorkers(1).defaultLane().build(), clock);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
@@ -52,7 +51,8 @@ class EngineExpiryEvictionTest {
                 return "blocked";
             });
             assertTrue(running.await(10L, TimeUnit.SECONDS));
-            final CompletableFuture<String> expired = compute.submit("expiring", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> {
+            // HIGH never spills onto the virtual lane, so it is the priority that really waits here
+            final CompletableFuture<String> expired = compute.submit("expiring", ComputeTaskType.GENERAL, ComputePriority.HIGH, () -> {
                 expiredRan.set(true);
                 return "expired";
             });
@@ -76,9 +76,9 @@ class EngineExpiryEvictionTest {
     void janitorThreadExpiresQueuedWorkOnItsOwn() throws Exception {
         final ComputeSettings configuration = settings()
             .fixedWorkers(1)
-            // no lane: NORMAL work that cannot get the blocked worker has to wait and expire
-            .noVirtualLane()
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            // the victim is HIGH: it never spills onto the virtual lane, so it really waits
+            .defaultLane()
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .build();
         final ComputeEngineImpl engine = new ComputeEngineImpl(configuration, ComputeClock.system(), EngineTestSupport.PROCESSORS);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
@@ -96,7 +96,7 @@ class EngineExpiryEvictionTest {
             final CompletableFuture<String> expired = compute.submit(
                 "expiring",
                 ComputeTaskType.GENERAL,
-                ComputePriority.NORMAL,
+                ComputePriority.HIGH,
                 () -> "expired"
             );
             assertEventually("janitor cancels the expired entry", Duration.ofSeconds(5), expired::isDone);
@@ -159,10 +159,10 @@ class EngineExpiryEvictionTest {
     }
 
     private static ConsumerPolicy expiringPolicy(final Duration maxQueueWait) {
-        return new ConsumerPolicy(true, ConsumerPolicy.defaults().concurrencyLimit(), -1, 1.0d, OverflowPolicy.REJECT, maxQueueWait);
+        return new ConsumerPolicy(ConsumerPolicy.defaults().concurrencyLimit(), -1, 1.0d, OverflowPolicy.REJECT, maxQueueWait);
     }
 
     private static ConsumerPolicy dropOldestPolicy() {
-        return new ConsumerPolicy(true, ConsumerPolicy.defaults().concurrencyLimit(), 1, 1.0d, OverflowPolicy.DROP_OLDEST, Duration.ZERO);
+        return new ConsumerPolicy(ConsumerPolicy.defaults().concurrencyLimit(), 1, 1.0d, OverflowPolicy.DROP_OLDEST, Duration.ZERO);
     }
 }

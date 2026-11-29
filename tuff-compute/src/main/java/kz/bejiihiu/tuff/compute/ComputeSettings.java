@@ -12,13 +12,17 @@ import java.util.Objects;
  * its own validation: an instance of this type can be handed to
  * {@link AsyncComputeScheduler} without further checking.
  *
+ * <p>Every feature of the engine is always on: workers start with the server, metrics are collected,
+ * the adaptive controller steers the concurrency limit from queue pressure and latency, priority
+ * aging runs, the virtual lane exists and region relief offloads. What is left in this tree are
+ * limits - worker counts, queue capacity, dispatch strategy, consumer caps, lane ceilings and the
+ * adaptive numbers.
+ *
  * <p>Sizing values use {@code -1} for "let the scheduler decide", which is resolved against the
  * processor budget when the scheduler starts (and again whenever the platform applies a new budget at
  * runtime). The budget is what is left after the server reserved its own region, chunk and IO
  * threads; it is not the raw core count.
  *
- * @param enabled              whether the scheduler runs at all; a disabled scheduler rejects every
- *                             submission and starts no worker threads
  * @param workers              worker pool sizing and lifecycle
  * @param queue                global queue sizing and overflow behaviour
  * @param scheduling           dispatch strategy and fairness options
@@ -30,7 +34,6 @@ import java.util.Objects;
  *                             claiming new work; queued tasks that did not start are cancelled
  */
 public record ComputeSettings(
-    boolean enabled,
     Workers workers,
     QueueSettings queue,
     Scheduling scheduling,
@@ -71,41 +74,12 @@ public record ComputeSettings(
     }
 
     /**
-     * Creates settings with the default execution lanes.
-     *
-     * <p>Kept so code that predates the lane model keeps compiling: it is equivalent to the full
-     * constructor with {@link Lanes#defaults()}.
-     *
-     * @param enabled             whether the scheduler runs at all
-     * @param workers             worker pool sizing
-     * @param queue               queue sizing
-     * @param scheduling          dispatch strategy
-     * @param consumers           consumer policies
-     * @param metrics             metrics options
-     * @param adaptive            adaptive concurrency options
-     * @param shutdownGracePeriod shutdown grace period
-     */
-    public ComputeSettings(
-        final boolean enabled,
-        final Workers workers,
-        final QueueSettings queue,
-        final Scheduling scheduling,
-        final Consumers consumers,
-        final Metrics metrics,
-        final Adaptive adaptive,
-        final Duration shutdownGracePeriod
-    ) {
-        this(enabled, workers, queue, scheduling, consumers, metrics, adaptive, Lanes.defaults(), shutdownGracePeriod);
-    }
-
-    /**
      * Returns the defaults that match a fresh {@code config/tuff.yml}.
      *
      * @return the default settings
      */
     public static ComputeSettings defaults() {
         return new ComputeSettings(
-            true,
             Workers.defaults(),
             QueueSettings.defaults(),
             Scheduling.defaults(),
@@ -200,6 +174,10 @@ public record ComputeSettings(
          * threads, chunk workers, IO threads and headroom, so the scheduler must not subtract them
          * again.
          *
+         * <p>The same headroom unit caps the engine's hard ceiling, not only this starting size: a pool
+         * that grew into the last unit would silently undo the reserve
+         * {@code ComputeUtmiAdapter.reliefBudgetFloor} protects under tick pressure.
+         *
          * @param availableProcessors processors available to the scheduler (the engine budget), at least {@code 1}
          * @return the initial number of workers, always between {@code 1} and the resolved maximum
          * @throws IllegalArgumentException if {@code availableProcessors} is not positive
@@ -278,23 +256,18 @@ public record ComputeSettings(
     /**
      * Dispatch strategy and fairness options.
      *
+     * <p>Priority aging is unconditional: a task that waits gains effective priority so low priority
+     * work cannot starve. Every dispatch compares the head of each registered consumer, so there is
+     * no separate work-stealing step - an idle worker and a busy one run the same selection.
+     *
      * @param strategy       how the next task is chosen when several are runnable
-     * @param workStealing   whether an idle worker may, when the normal dispatch order has nothing
-     *                       runnable for it, take the next eligible task from another consumer's
-     *                       stream; the queue has no per worker batches. Only enable once benchmarks
-     *                       show it helps
-     * @param priorityAging  whether waiting tasks gain effective priority over time so low priority
-     *                       work cannot starve
      * @param agingInterval  how long a task waits before it gains one aging step, must be positive
-     *                       when aging is enabled
      * @param maxAgingBoost  maximum number of levels a task may gain through aging, at least {@code 1}
      * @param idleWait       how long an idle worker waits for work before it parks or, above the
      *                       minimum pool size, retires; must be positive
      */
     public record Scheduling(
         Strategy strategy,
-        boolean workStealing,
-        boolean priorityAging,
         Duration agingInterval,
         int maxAgingBoost,
         Duration idleWait
@@ -325,10 +298,10 @@ public record ComputeSettings(
         /**
          * Returns the default scheduling options.
          *
-         * @return weighted fair scheduling with aging enabled and work stealing off
+         * @return weighted fair scheduling, one second aging steps and a fifty millisecond idle wait
          */
         public static Scheduling defaults() {
-            return new Scheduling(Strategy.WEIGHTED_FAIR, false, true, Duration.ofSeconds(1), 3, Duration.ofMillis(50));
+            return new Scheduling(Strategy.WEIGHTED_FAIR, Duration.ofSeconds(1), 3, Duration.ofMillis(50));
         }
 
         /**
@@ -342,7 +315,7 @@ public record ComputeSettings(
             FIFO,
 
             /**
-             * Strictly highest priority first, aged by {@link Scheduling#priorityAging()}. Simple, but
+             * Strictly highest priority first, aged by {@link Scheduling#agingInterval()}. Simple, but
              * a consumer that only submits low priority work can still wait for a long time.
              */
             PRIORITY,
@@ -423,21 +396,18 @@ public record ComputeSettings(
     /**
      * Metrics and profiling options.
      *
-     * @param enabled                whether counters and gauges are collected at all
+     * <p>Collection itself is unconditional; {@code jfrEnabled} is diagnostics and the rest are
+     * windows. CPU utilisation is always estimated from busy worker time.
+     *
      * @param jfrEnabled             whether JFR events are emitted for submissions, executions and
      *                               worker state changes
      * @param throughputWindow       rolling window used for throughput and averages, must be positive
-     *                               when metrics are enabled
-     * @param sampleCpuUtilization   whether the pool estimates CPU utilisation from busy worker time;
-     *                               the estimate is coarse and never a system wide CPU reading
      * @param sampleInterval         how often gauges are sampled for JFR and periodic logging, must be
      *                               positive
      */
     public record Metrics(
-        boolean enabled,
         boolean jfrEnabled,
         Duration throughputWindow,
-        boolean sampleCpuUtilization,
         Duration sampleInterval
     ) {
 
@@ -461,22 +431,20 @@ public record ComputeSettings(
         /**
          * Returns the default metrics options.
          *
-         * @return metrics on, JFR off, ten second window, CPU estimate on, one second sampling
+         * @return JFR off, ten second window, one second sampling
          */
         public static Metrics defaults() {
-            return new Metrics(true, false, Duration.ofSeconds(10), true, Duration.ofSeconds(1));
+            return new Metrics(false, Duration.ofSeconds(10), Duration.ofSeconds(1));
         }
     }
 
     /**
      * Adaptive concurrency options.
      *
-     * <p>When enabled, the scheduler observes queue wait against execution time and moves the
-     * concurrency limit between {@code minConcurrency} and {@code maxConcurrency}. The goal is to
-     * stop claiming more work than the machine can actually chew; it is never allowed to disable the
-     * pool completely.
+     * <p>The scheduler observes queue wait against execution time and moves the concurrency limit
+     * between {@code minConcurrency} and {@code maxConcurrency}. The goal is to stop claiming more
+     * work than the machine can actually chew; it is never allowed to disable the pool completely.
      *
-     * @param enabled            whether the adaptive controller may change the concurrency limit
      * @param minConcurrency     lowest limit the controller may pick, at least {@code 1}
      * @param maxConcurrency     highest limit, or {@code -1} for the worker ceiling: with automatic
      *                           worker sizing that is {@link Workers#resolveMaxThreads(int)}, which
@@ -491,7 +459,6 @@ public record ComputeSettings(
      * @param targetUtilization  estimated utilisation the controller aims for, in {@code (0.0, 1.0]}
      */
     public record Adaptive(
-        boolean enabled,
         int minConcurrency,
         int maxConcurrency,
         Duration sampleWindow,
@@ -535,11 +502,10 @@ public record ComputeSettings(
         /**
          * Returns the default adaptive options.
          *
-         * @return disabled, one to the worker ceiling, five second window, twenty samples, gentle
-         *     AIMD steps
+         * @return one to the worker ceiling, five second window, twenty samples, gentle AIMD steps
          */
         public static Adaptive defaults() {
-            return new Adaptive(false, 1, -1, Duration.ofSeconds(5), 20, 0.1d, 0.5d, 0.9d);
+            return new Adaptive(1, -1, Duration.ofSeconds(5), 20, 0.1d, 0.5d, 0.9d);
         }
     }
 
@@ -577,7 +543,7 @@ public record ComputeSettings(
         }
 
         /**
-         * Returns the default lanes: the virtual lane is enabled.
+         * Returns the default lanes: the virtual lane is on.
          *
          * @return the default lanes
          */
@@ -586,25 +552,12 @@ public record ComputeSettings(
         }
 
         /**
-         * Returns lanes with the virtual lane turned off.
-         *
-         * <p>LOW tasks then fall back to the platform lane, which is the pre-lane behaviour.
-         *
-         * @return lanes without a virtual lane
-         */
-        public static Lanes withoutVirtual() {
-            return new Lanes(Virtual.withoutVirtual());
-        }
-
-        /**
          * Virtual lane options.
          *
-         * @param enabled         whether the virtual lane exists at all; when off, LOW work falls back
-         *                        to the platform lane
-         * @param lowPriority     whether {@link ComputePriority#LOW} tasks are routed to the virtual
-         *                        lane; when off, LOW work falls back to the platform lane
-         * @param normalSpill     whether saturated {@link ComputePriority#NORMAL} work may spill to the
-         *                        virtual lane
+         * <p>The lane always exists, always routes {@link ComputePriority#LOW} and always lets
+         * saturated {@link ComputePriority#NORMAL} work spill. Only the ceilings and thresholds are
+         * configurable.
+         *
          * @param maxConcurrent   hard limit of virtual tasks executing at the same time, at least
          *                        {@code 1}
          * @param spillWait       how long a NORMAL task must have waited before it becomes eligible to
@@ -613,9 +566,6 @@ public record ComputeSettings(
          *                        wait, not negative; {@code 0} disables the depth trigger
          */
         public record Virtual(
-            boolean enabled,
-            boolean lowPriority,
-            boolean normalSpill,
             int maxConcurrent,
             Duration spillWait,
             int spillQueueDepth
@@ -642,41 +592,13 @@ public record ComputeSettings(
             }
 
             /**
-             * Returns the default virtual lane: enabled, LOW routed to it, NORMAL may spill, sixty
-             * four concurrent tasks, fifty millisecond spill wait and a sixty four deep NORMAL queue
-             * trigger.
+             * Returns the default virtual lane: sixty four concurrent tasks, fifty millisecond spill
+             * wait and a sixty four deep NORMAL queue trigger.
              *
              * @return the default virtual lane
              */
             public static Virtual defaults() {
-                return new Virtual(true, true, true, 64, Duration.ofMillis(50L), 64);
-            }
-
-            /**
-             * Returns a virtual lane that is switched off.
-             *
-             * @return the lane options in their disabled shape
-             */
-            public static Virtual withoutVirtual() {
-                return new Virtual(false, false, false, 1, Duration.ZERO, 0);
-            }
-
-            /**
-             * Checks whether the lane is allowed to take {@link ComputePriority#LOW} work.
-             *
-             * @return {@code true} when the lane exists and routes LOW tasks
-             */
-            public boolean servesLow() {
-                return this.enabled && this.lowPriority;
-            }
-
-            /**
-             * Checks whether NORMAL work may spill onto the lane.
-             *
-             * @return {@code true} when the lane exists and spilling is enabled
-             */
-            public boolean allowsSpill() {
-                return this.enabled && this.normalSpill;
+                return new Virtual(64, Duration.ofMillis(50L), 64);
             }
         }
     }

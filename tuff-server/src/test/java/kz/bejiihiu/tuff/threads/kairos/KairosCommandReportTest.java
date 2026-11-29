@@ -68,7 +68,7 @@ class KairosCommandReportTest {
             .warnings(2L, 1L)
             .build();
 
-        final List<String> lines = KairosReport.overview("KAIROS", 2, snapshot);
+        final List<String> lines = KairosReport.overview("KAIROS", 2, -1, snapshot);
 
         assertTrue(lines.stream().anyMatch(
             line -> line.contains("ticks: executed 9120, affinity hits 214, misses 3, steals 3")
@@ -146,13 +146,13 @@ class KairosCommandReportTest {
             "EDF",
             null,
             -1L,
-            "disabled (thread-management.enabled: false); the ledger, the deductions and usable cores are n/a",
+            "not started yet; the ledger, the deductions and usable cores are n/a until the thread layer starts",
             null,
             1,
             -1
         ));
 
-        assertTrue(lines.stream().anyMatch(line -> line.contains("thread layer: disabled")), lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains("thread layer: not started")), lines.toString());
         assertFalse(lines.stream().anyMatch(line -> line.contains("ledger:")), lines.toString());
         assertTrue(lines.stream().anyMatch(line -> line.contains(
             "effective budget n/a (no thread layer ledger to resolve it against)"
@@ -186,11 +186,14 @@ class KairosCommandReportTest {
             .orElseThrow();
         assertTrue(degraded.contains("BUDGET_EXHAUSTED (the reserves and minimums do not fit the usable cores)"),
             degraded);
-        assertTrue(degraded.contains("SCHEDULER_LIMITATION (the pool owner cannot expose the control this layer needs)"),
-            degraded);
+        assertFalse(degraded.contains("SCHEDULER_LIMITATION"),
+            "an EDF resizing limit is a limitation, not a degradation: " + degraded);
         assertTrue(degraded.contains("kairos NO_HEADROOM (the resolved ceiling is not above the floor)"), degraded);
         assertTrue(lines.stream().anyMatch(line -> line.contains(
-            "compute: not running (async-compute.enabled is false or the engine failed)"
+            "limitation: SCHEDULER_LIMITATION (the pool owner cannot expose the control this layer needs)"
+        )), lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains(
+            "compute: not running (the engine did not start)"
         )), lines.toString());
     }
 
@@ -233,20 +236,31 @@ class KairosCommandReportTest {
 
     @Test
     void aWorkStealingServerIsToldTheThreadCountIsLive() {
-        final List<String> lines = KairosReport.overview("WORK_STEALING", 4, null);
+        final List<String> lines = KairosReport.overview("WORK_STEALING", 4, 2, null);
 
         final String text = String.join("\n", lines);
-        assertTrue(text.contains("configured region threads: 4"), text);
+        assertTrue(text.contains("region threads: 4 (paper-global.yml threaded-regions.threads)"), text);
+        assertTrue(text.contains("configured region-execution.threads: 2 (tuff.yml"), text);
         assertTrue(text.contains("applied live by the work stealing scheduler"), text);
         assertFalse(text.contains("needs a restart"), text);
     }
 
     @Test
-    void edfKeepsTheRestartSentenceBecauseItCannotBeResized() {
-        final List<String> lines = KairosReport.overview("EDF", -1, null);
+    void theReportNamesTheLiveSourceAndNotTheBudgetKey() {
+        final List<String> lines = KairosReport.overview("EDF", 4, -1, null);
 
         final String text = String.join("\n", lines);
-        assertTrue(text.contains("configured region threads: unknown (automatic)"), text);
+        assertTrue(text.contains("region threads: 4 (paper-global.yml threaded-regions.threads)"), text);
+        assertFalse(text.contains("unknown (automatic)"), text);
+        assertFalse(text.contains("configured region-execution.threads"), text);
+    }
+
+    @Test
+    void edfKeepsTheRestartSentenceBecauseItCannotBeResized() {
+        final List<String> lines = KairosReport.overview("EDF", -1, -1, null);
+
+        final String text = String.join("\n", lines);
+        assertTrue(text.contains("region threads: automatic (paper-global.yml threaded-regions.threads)"), text);
         assertTrue(text.contains("a change needs a restart"), text);
     }
 

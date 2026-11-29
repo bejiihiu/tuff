@@ -29,14 +29,16 @@ import org.openjdk.jmh.annotations.Warmup;
 import org.openjdk.jmh.infra.Blackhole;
 
 /**
- * NORMAL work on a saturated platform pool, with and without spill to the virtual lane.
+ * NORMAL work on a saturated platform pool, comparing the two spill triggers.
  *
  * <p>Eight workers and four producers of 1 ms blocking tasks keep the pool permanently saturated.
- * With spill enabled the lane may take NORMAL entries once they waited {@value #SPILL_WAIT_MILLIS} ms
- * or the NORMAL queue is at least {@value #SPILL_DEPTH} deep. The iteration report prints how many
- * tasks the lane actually started as spilled and what queue wait the producers saw, because a spill
- * that never happens and a spill that happens after a 25 ms pump tick look very different in a
- * throughput number alone.
+ * NORMAL spill is unconditional: the lane may take NORMAL entries once they waited
+ * {@value #SPILL_WAIT_MILLIS} ms or, when the depth trigger is on, once the NORMAL queue is at least
+ * 32 deep. The parameter compares a wait-only threshold ({@code 0}, depth trigger off) against both
+ * triggers; there is no spill-off arm any more. The iteration report prints how many tasks the lane
+ * actually started as spilled and what queue wait the producers saw, because a spill that never
+ * happens and a spill that happens after a 25 ms pump tick look very different in a throughput
+ * number alone.
  *
  * <p>One op is one submitted and executed task.
  *
@@ -56,7 +58,7 @@ import org.openjdk.jmh.infra.Blackhole;
 @Threads(4)
 public class SpillBenchmark {
 
-    /** Platform workers, also the per-consumer quota ceiling. */
+    /** Platform workers; the quota resolves against workers plus lane permits. */
     static final int WORKERS = 8;
 
     /** Tasks per producer per invocation. */
@@ -68,18 +70,15 @@ public class SpillBenchmark {
     /** Submissions allowed to wait for a result at the same time across all producers. */
     static final int IN_FLIGHT = 4096;
 
-    /** Virtual lane hard limit; deliberately far above the quota. */
+    /** Virtual lane hard limit; deliberately far above the platform worker count. */
     static final int MAX_CONCURRENT = 64;
 
     /** NORMAL wait that opens spill. */
     static final long SPILL_WAIT_MILLIS = 5L;
 
-    /** NORMAL queue depth that opens spill. */
-    static final int SPILL_DEPTH = 32;
-
-    /** Whether NORMAL may spill. */
-    @Param({"true", "false"})
-    private boolean spill;
+    /** NORMAL queue depth that opens spill; {@code 0} disables it and leaves only the wait trigger. */
+    @Param({"0", "32"})
+    private int spillDepth;
 
     private AsyncComputeScheduler scheduler;
     private LaneFixtures.WaitSamples waits;
@@ -87,7 +86,7 @@ public class SpillBenchmark {
     private long lastSpilled;
 
     /**
-     * Starts an eight worker pool with the virtual lane present and metrics off.
+     * Starts an eight worker pool with the virtual lane and both spill triggers configured.
      */
     @Setup(Level.Trial)
     public void setUp() {
@@ -95,9 +94,8 @@ public class SpillBenchmark {
             WORKERS,
             QUEUE_CAPACITY,
             MAX_CONCURRENT,
-            this.spill,
             Duration.ofMillis(SPILL_WAIT_MILLIS),
-            SPILL_DEPTH
+            this.spillDepth
         ));
         this.scheduler.start();
         this.waits = new LaneFixtures.WaitSamples();
@@ -123,8 +121,8 @@ public class SpillBenchmark {
         final long spilled = lane.spilled();
         final long[] samples = this.waits.sorted();
         System.out.printf(Locale.ROOT,
-            "SPILL on=%s spilledDelta=%d started=%d n=%d waitP50=%.0fus waitP90=%.0fus waitP99=%.0fus%n",
-            this.spill,
+            "SPILL depth=%d spilledDelta=%d started=%d n=%d waitP50=%.0fus waitP90=%.0fus waitP99=%.0fus%n",
+            this.spillDepth,
             spilled - this.lastSpilled,
             lane.submitted(),
             samples.length,

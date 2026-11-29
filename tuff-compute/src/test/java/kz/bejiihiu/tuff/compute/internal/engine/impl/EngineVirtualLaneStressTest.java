@@ -33,7 +33,7 @@ class EngineVirtualLaneStressTest {
             settings()
                 .fixedWorkers(4)
                 .capacity(16_384)
-                .virtualLane(true, true, 8, millis(20L), 1)
+                .virtualLane(8, millis(20L), 1)
                 .build(),
             new EngineTestSupport.FakeClock()
         );

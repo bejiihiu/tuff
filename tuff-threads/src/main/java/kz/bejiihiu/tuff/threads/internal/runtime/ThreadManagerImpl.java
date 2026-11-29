@@ -10,6 +10,7 @@ import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.ExecutionPoolRegistry;
 import kz.bejiihiu.tuff.threads.PoolId;
+import kz.bejiihiu.tuff.threads.PoolKind;
 import kz.bejiihiu.tuff.threads.PoolSnapshot;
 import kz.bejiihiu.tuff.threads.PoolSpec;
 import kz.bejiihiu.tuff.threads.ResourceMetrics;
@@ -36,26 +37,25 @@ import kz.bejiihiu.tuff.threads.internal.impl.metrics.ResourceSampler;
  * to give up on something. The snapshot is the union, so an operator reading one object sees both.
  *
  * <p>The state is not the same question as the reason list. Observe only is a reason, not a failure:
- * with the safe defaults every pool carries {@link DegradedReason#OBSERVE_ONLY}, the snapshot says so,
- * and the manager is still {@link State#RUNNING}. Only a reason that means "we promised more than we
- * can deliver" moves the state to {@link State#DEGRADED}.
+ * chat and the generic background executor are owned by Paper and cannot be taken over, so they carry
+ * {@link DegradedReason#OBSERVE_ONLY} and the manager is still {@link State#RUNNING}. Only a reason that
+ * means "we promised more than we can deliver" moves the state to {@link State#DEGRADED}.
  */
 public final class ThreadManagerImpl implements UnifiedThreadManager {
 
     /**
      * Reasons that mean the manager cannot honour its own configuration.
      *
-     * <p>Everything else is either a coverage statement ({@code OBSERVE_ONLY}, {@code FEATURE_DISABLED})
-     * or a measurement gap ({@code METRICS_UNAVAILABLE}, {@code NUMA_UNAVAILABLE}); those belong in the
-     * snapshot, not in the state. Load shedding is not in this set: it is the policy working as configured,
-     * and the reason it fired ({@code CRITICAL_POOL_PRESSURE}) is what moves the state.
+     * <p>Everything else is either a coverage statement ({@code OBSERVE_ONLY}), a deliberate policy
+     * action ({@code LOAD_SHEDDING}), a ledger statement ({@code CRITICAL_OVERCOMMIT}) or a named
+     * limitation of the pool owner ({@code SCHEDULER_LIMITATION}): those belong in the snapshot, not in
+     * the state. An EDF region scheduler cannot be resized on any Folia server, so treating that as
+     * degradation would keep {@link State#DEGRADED} permanently on a perfectly healthy L2 machine. Load
+     * shedding is not in this set either: it is the policy working as configured, and the reason it fired
+     * ({@code CRITICAL_POOL_PRESSURE}) is what moves the state.
      */
     private static final Set<DegradedReason> DEGRADING = Set.of(
         DegradedReason.BUDGET_EXHAUSTED,
-        DegradedReason.TOPOLOGY_UNKNOWN,
-        DegradedReason.SCHEDULER_LIMITATION,
-        DegradedReason.THREAD_CREATION_FAILED,
-        DegradedReason.POOL_UNRESPONSIVE,
         DegradedReason.CONFIG_CONFLICT,
         DegradedReason.CRITICAL_POOL_PRESSURE
     );
@@ -172,7 +172,7 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
      * Returns every reason a pool or the manager reported.
      *
      * <p>This is the informational list, not a health check: {@link State#RUNNING} with a non empty set
-     * is normal in the default observe only configuration. Use {@link #degraded()} for the health
+     * is normal while the service pools are observed only. Use {@link #degraded()} for the health
      * question and the set for the "why is this pool not managed" question.
      *
      * @return an immutable set of reasons, empty only when nothing is registered and nothing was measured
@@ -279,12 +279,16 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
     /**
      * Maps one pool to the reasons its spec and the configuration imply.
      *
+     * <p>Observe only is reserved for the pools this layer genuinely cannot manage. A shallow spec for
+     * a kind the layer always ends up managing is a bootstrapping step, not a coverage statement, and
+     * saying "observed only" there would hide the gap instead of naming it.
+     *
      * @param spec registered pool
      * @return the reasons for that pool
      */
     private Set<DegradedReason> specReasons(final PoolSpec spec) {
         final Set<DegradedReason> reasons = new LinkedHashSet<>();
-        if (spec.coverage() == CoverageLevel.L1) {
+        if (spec.coverage() == CoverageLevel.L1 && !alwaysManaged(spec.kind())) {
             reasons.add(DegradedReason.OBSERVE_ONLY);
         }
         final boolean configured = this.managesKind(spec, reasons);
@@ -292,6 +296,21 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
             reasons.add(DegradedReason.CONFIG_CONFLICT);
         }
         return reasons;
+    }
+
+    /**
+     * Checks whether the layer always ends up managing a kind of pool.
+     *
+     * <p>Region execution, chunk, io and network are wrapped at L2 by this runtime; compute and its
+     * virtual lane are registered at L4 by the compute adapter. Chat, the generic background executor
+     * and short lived services are the only pools Paper keeps entirely to itself, so those are the
+     * only ones where L1 is the honest final answer.
+     *
+     * @param kind pool kind
+     * @return {@code true} for every kind except {@link PoolKind#SERVICE}
+     */
+    private static boolean alwaysManaged(final PoolKind kind) {
+        return kind != PoolKind.SERVICE;
     }
 
     /**
@@ -304,41 +323,22 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
     private boolean managesKind(final PoolSpec spec, final Set<DegradedReason> reasons) {
         return switch (spec.kind()) {
             case REGION_EXECUTION -> {
-                final boolean managed = this.settings.regionExecution().managed();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                } else if (this.settings.regionExecution().scheduler()
+                if (this.settings.regionExecution().scheduler()
                     == ThreadManagementSettings.RegionScheduler.EDF) {
                     // EDF cannot be resized, so L2 is as deep as this integration can promise
                     reasons.add(DegradedReason.SCHEDULER_LIMITATION);
                 }
-                yield managed;
+                yield true;
             }
             case COMPUTE, VIRTUAL -> {
-                final boolean managed = this.settings.computeManaged();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                } else if (!spec.coverage().managesThreads()) {
+                if (!spec.coverage().managesThreads()) {
                     // the compute adapter owns the L4 spec and the budget; until it registers, the
                     // configuration asks for management this runtime cannot provide
                     reasons.add(DegradedReason.CONFIG_CONFLICT);
                 }
-                yield managed;
+                yield true;
             }
-            case CHUNK, IO -> {
-                final boolean managed = this.settings.executionPools().chunkSystem().managed();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                }
-                yield managed;
-            }
-            case NETWORK -> {
-                final boolean managed = this.settings.executionPools().network().managed();
-                if (!managed) {
-                    reasons.add(DegradedReason.FEATURE_DISABLED);
-                }
-                yield managed;
-            }
+            case CHUNK, IO, NETWORK -> true;
             case SERVICE -> false;
         };
     }

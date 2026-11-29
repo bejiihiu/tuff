@@ -88,7 +88,8 @@ record RunSummary(
     double lagMaxNanos,
     double tickMsptP99Nanos,
     int fundPasses,
-    int lagInexactTicks
+    int lagInexactTicks,
+    String scenarioSha256
 ) {
 
     /**
@@ -175,6 +176,7 @@ record RunSummary(
         map.put("tick_mspt_p99_ns", this.tickMsptP99Nanos);
         map.put("fund_passes", this.fundPasses);
         map.put("lag_inexact_ticks", this.lagInexactTicks);
+        map.put("scenario_sha256", this.scenarioSha256);
         return map;
     }
 
@@ -259,7 +261,8 @@ record RunSummary(
             Json.number(map, "lag_max_ns", Double.NaN),
             Json.number(map, "tick_mspt_p99_ns", Double.NaN),
             (int) Json.integer(map, "fund_passes", 0),
-            (int) Json.integer(map, "lag_inexact_ticks", 0)
+            (int) Json.integer(map, "lag_inexact_ticks", 0),
+            Json.string(map, "scenario_sha256", "")
         );
     }
 }

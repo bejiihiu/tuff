@@ -1,6 +1,5 @@
 package kz.bejiihiu.tuff.compute.internal.queue;
 
-import java.time.Duration;
 import java.util.Objects;
 import kz.bejiihiu.tuff.compute.ComputePriority;
 import kz.bejiihiu.tuff.compute.ComputeTask;
@@ -58,25 +57,5 @@ public record QueueEntry(
      */
     public Object execute() throws Exception {
         return this.task.execute();
-    }
-
-    /**
-     * Returns how long this entry has been waiting.
-     *
-     * @param nowNanos current reading of the scheduler clock
-     * @return nanoseconds between acceptance and {@code nowNanos}
-     */
-    public long waitNanos(final long nowNanos) {
-        return nowNanos - this.submittedAtNanos;
-    }
-
-    /**
-     * Returns how long this entry has been waiting as a duration.
-     *
-     * @param nowNanos current reading of the scheduler clock
-     * @return the wait as a duration, never negative
-     */
-    public Duration waitDuration(final long nowNanos) {
-        return Duration.ofNanos(Math.max(0L, this.waitNanos(nowNanos)));
     }
 }

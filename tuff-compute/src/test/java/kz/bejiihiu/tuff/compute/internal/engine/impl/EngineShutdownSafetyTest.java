@@ -38,9 +38,9 @@ class EngineShutdownSafetyTest {
     void blockingContinuationOfAnExpiredTaskCannotWedgeShutdown() throws Exception {
         final EngineTestSupport.SettingsBuilder builder = settings()
             .fixedWorkers(1)
-            // no lane: the queued NORMAL entry must expire instead of spilling onto a virtual thread
-            .noVirtualLane()
-            .metrics(new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10), false, millis(20L)))
+            // the expiring entry is HIGH: it never spills, so it really waits in the queue
+            .defaultLane()
+            .metrics(new ComputeSettings.Metrics(false, Duration.ofSeconds(10), millis(20L)))
             .grace(millis(100L));
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), ComputeClock.system());
         final CountDownLatch workerBusy = new CountDownLatch(1);
@@ -49,7 +49,6 @@ class EngineShutdownSafetyTest {
         final AtomicBoolean releaseContinuation = new AtomicBoolean();
 
         compute.registerConsumer(ComputeConsumer.of("expiring", new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             -1,
             1.0d,
@@ -71,7 +70,7 @@ class EngineShutdownSafetyTest {
             final CompletableFuture<String> expired = compute.submit(
                 "expiring",
                 ComputeTaskType.GENERAL,
-                ComputePriority.NORMAL,
+                ComputePriority.HIGH,
                 () -> "expired"
             );
             expired.whenComplete((value, failure) -> {
@@ -112,7 +111,6 @@ class EngineShutdownSafetyTest {
         final AtomicReference<Thread> continuationThread = new AtomicReference<>();
         try {
             compute.registerConsumer(ComputeConsumer.of("dropper", new ConsumerPolicy(
-                true,
                 ConsumerPolicy.defaults().concurrencyLimit(),
                 1,
                 1.0d,

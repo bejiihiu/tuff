@@ -34,7 +34,7 @@ class EngineGhostConsumerTest {
     @Test
     void submissionsRacingUnregisterAlwaysTerminalize() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {

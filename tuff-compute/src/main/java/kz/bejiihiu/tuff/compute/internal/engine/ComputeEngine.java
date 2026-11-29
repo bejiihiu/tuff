@@ -86,14 +86,6 @@ public interface ComputeEngine {
     <T> ComputeTaskHandle<T> enqueue(ComputeRequest<T> request);
 
     /**
-     * Requests cancellation of a task by id.
-     *
-     * @param taskId id of the task
-     * @return {@code true} if the task was found and moved to the cancelled state
-     */
-    boolean cancel(long taskId);
-
-    /**
      * Registers or replaces a consumer.
      *
      * @param consumer consumer to register
@@ -156,8 +148,8 @@ public interface ComputeEngine {
     /**
      * Returns the region relief path of this engine.
      *
-     * <p>The service exists before the engine starts and keeps working while the engine is disabled;
-     * submissions then run inline.
+     * <p>The service exists before the engine starts and keeps working while the engine is not
+     * running; submissions then run inline.
      *
      * @return the relief service, never {@code null}
      */

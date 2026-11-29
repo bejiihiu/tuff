@@ -66,10 +66,7 @@ public class FailurePathBenchmark {
             CAPACITY,
             this.overflow,
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         ));
         this.scheduler.start();
         this.gate = new CountDownLatch(1);

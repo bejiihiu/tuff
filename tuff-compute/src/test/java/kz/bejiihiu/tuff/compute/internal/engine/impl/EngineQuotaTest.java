@@ -152,14 +152,14 @@ class EngineQuotaTest {
     @Test
     void relativeLimitFollowsTheCapacity() {
         final AsyncComputeScheduler compute = startedScheduler(
-            // without the lane the capacity is the platform count, so the half share is two again
-            settings().fixedWorkers(4).noVirtualLane().build(),
+            // four platform workers plus the four lane permits are the capacity a share resolves against
+            settings().fixedWorkers(4).virtualLane(4, Duration.ofMillis(50L), 64).build(),
             new EngineTestSupport.FakeClock()
         );
         try {
             compute.registerConsumer(ComputeConsumer.of("relative", ConsumerPolicy.relative(0.5d)));
             assertEventually("quota resolves the relative limit", Duration.ofSeconds(2), () ->
-                compute.metrics().consumer("relative").orElseThrow().concurrencyLimit() == 2);
+                compute.metrics().consumer("relative").orElseThrow().concurrencyLimit() == 4);
         } finally {
             compute.shutdown();
         }

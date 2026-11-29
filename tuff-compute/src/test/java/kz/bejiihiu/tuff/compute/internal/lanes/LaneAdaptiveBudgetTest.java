@@ -39,7 +39,7 @@ class LaneAdaptiveBudgetTest {
                 .autoWorkers(1, 4, Duration.ofSeconds(30L))
                 .processorBudget(1)
                 .capacity(1_024)
-                .virtualLane(true, true, 2, millis(50L), 64));
+                .virtualLane(2, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("low-a", absolute(2)));
         compute.registerConsumer(ComputeConsumer.of("low-b", absolute(2)));
         final CountDownLatch twoStarted = new CountDownLatch(2);
@@ -90,7 +90,7 @@ class LaneAdaptiveBudgetTest {
                 .autoWorkers(1, -1, Duration.ofSeconds(30L))
                 .processorBudget(4)
                 .capacity(1_024)
-                .virtualLane(true, false, 2, millis(50L), 64));
+                .virtualLane(2, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("low-a", absolute(2)));
         compute.registerConsumer(ComputeConsumer.of("low-b", absolute(2)));
         final CountDownLatch twoVirtual = new CountDownLatch(2);
@@ -130,9 +130,11 @@ class LaneAdaptiveBudgetTest {
             assertEquals(2, compute.metrics().lanes().virtual().running(),
                 "a budget cut disturbed the virtual lane");
 
+            // the raise lifts the ceiling, but the controller keeps its short-term throttle: the limit
+            // does not jump back up on its own, and the lane is not touched either
             compute.applyProcessorBudget(4);
-            assertEventually("the budget raise applies under virtual load", NEVER,
-                () -> compute.metrics().concurrencyLimit() >= 3);
+            assertEquals(1, compute.metrics().concurrencyLimit(),
+                "the throttle survived the raise, exactly like any other adaptive decision");
             assertEquals(2, compute.metrics().lanes().virtual().running(),
                 "a budget raise disturbed the virtual lane");
 
@@ -152,7 +154,6 @@ class LaneAdaptiveBudgetTest {
     void adaptiveShrinksAnIdlePlatformPoolDespiteVirtualBacklog() throws Exception {
         final LaneTestSupport.FakeClock clock = new LaneTestSupport.FakeClock();
         final ComputeSettings.Adaptive adaptive = new ComputeSettings.Adaptive(
-            true,
             1,
             -1,
             Duration.ofSeconds(1L),
@@ -167,7 +168,7 @@ class LaneAdaptiveBudgetTest {
                 .processorBudget(4)
                 .capacity(1_024)
                 .adaptive(adaptive)
-                .virtualLane(true, true, 2, millis(50L), 64),
+                .virtualLane(2, millis(50L), 64),
             clock);
         compute.registerConsumer(ComputeConsumer.of("low-a", absolute(2)));
         compute.registerConsumer(ComputeConsumer.of("low-b", absolute(2)));

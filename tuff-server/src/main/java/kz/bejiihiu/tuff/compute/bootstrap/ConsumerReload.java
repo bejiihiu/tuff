@@ -122,8 +122,8 @@ final class ConsumerReload {
         if (base.overflowPolicy() == queueOverflow) {
             return base;
         }
+        // canonical constructor: the policy has no off switch to carry over from the base
         return new ConsumerPolicy(
-            base.enabled(),
             base.concurrencyLimit(),
             base.maxQueuedTasks(),
             base.fairShareWeight(),

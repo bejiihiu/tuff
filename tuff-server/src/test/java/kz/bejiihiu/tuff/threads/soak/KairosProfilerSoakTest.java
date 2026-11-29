@@ -42,7 +42,7 @@ class KairosProfilerSoakTest {
 
     @Test
     void aProfilerOnPassKeepsExactlyOnceAndMeasuresCpu() throws InterruptedException {
-        this.rig = new KairosRig(2, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null);
+        this.rig = new KairosRig(2, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null);
         this.rig.start();
         final AtomicBoolean profilerOn = new AtomicBoolean(true);
         final int ticks = 8;

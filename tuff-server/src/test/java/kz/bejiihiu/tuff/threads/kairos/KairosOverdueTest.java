@@ -106,33 +106,36 @@ class KairosOverdueTest {
     }
 
     @Test
-    void aFixedFundHasNoDetectorAtAll() throws Exception {
-        KairosGate.arm(true, new KairosTuning(false, 2, 5_000, 50, 20L));
+    void aFundWithoutHeadroomHasNoWarningDetectorButStillCountsOverdue() throws Exception {
+        KairosGate.arm(new KairosTuning(1, 5_000, 50, 20L));
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        final KairosScheduler fixed = this.scheduler =
+        final KairosScheduler tight = this.scheduler =
             new KairosScheduler(1, this.threads, tick -> ((FakeTick) tick).deadline(), KairosTickControl.none(), clock);
         final CountDownLatch done = new CountDownLatch(3);
         final long base = clock.getAsLong();
         for (int index = 0; index < 3; ++index) {
-            fixed.schedule(this.tick("t" + index, base - millis(200L), done));
+            tight.schedule(this.tick("t" + index, base - millis(200L), done));
         }
 
         try (KairosWarningCapture capture = KairosWarningCapture.attach()) {
             Assumptions.assumeTrue(capture != null, "log4j2 core is not on the test classpath");
-            fixed.start();
+            tight.start();
             Thread.sleep(400L);
 
-            assertTrue(capture.warnings().isEmpty(), "a fixed fund has no supervisor and therefore no detector");
+            assertTrue(capture.warnings().stream()
+                    .noneMatch(line -> line.contains("queued tick(s) are past")),
+                "no headroom means no supervisor and therefore no overdue warnings: " + capture.warnings());
         }
-        assertTrue(fixed.snapshot().overdueTicks() > 0, "the snapshot still reports the stale tick");
+        assertEquals(KairosSnapshot.SupervisorState.OFF, tight.snapshot().supervisor());
+        assertTrue(tight.snapshot().overdueTicks() > 0, "the snapshot still reports the stale tick");
     }
 
     @Test
     void theThresholdFollowsTheObservedPeriod() throws InterruptedException {
-        // a server that manages 12 TPS ticks every 83 ms; two periods are 166 ms, not the 100 ms constant
+        // a server that manages 12 TPS ticks every 83 ms; two periods are 166 ms, not a fixed constant
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        KairosGate.arm(true, new KairosTuning(false, -1, 5_000, 10, 20L));
-        final KairosScheduler fixed = this.scheduler =
+        KairosGate.arm(new KairosTuning(1, 5_000, 10, 20L));
+        final KairosScheduler tight = this.scheduler =
             new KairosScheduler(1, this.threads, tick -> tick instanceof CatchUpTick model
                 ? model.scheduledStart() : ((FakeTick) tick).deadline(), KairosTickControl.none(), clock);
         final CountDownLatch unused = new CountDownLatch(0);
@@ -140,29 +143,29 @@ class KairosOverdueTest {
         final CatchUpTick slow = new CatchUpTick(
             "slow", TimeUnit.SECONDS.toNanos(1L), 0L, clock, clock, millis(83L)
         ).stopAfter(2);
-        fixed.schedule(slow);
-        fixed.start();
+        tight.schedule(slow);
+        tight.start();
         assertTrue(slow.awaitBodies(2, 10_000L), "the tick must run twice, so the period has one sample");
 
-        final KairosSnapshot sampled = fixed.snapshot();
+        final KairosSnapshot sampled = tight.snapshot();
         assertEquals(166L, sampled.overdueThresholdMillis(), "two observed periods, not the constant");
 
         // keep the only permit busy, so the next tick really waits in the queue
         final FakeTick holder = this.tick("holder", clock.getAsLong(), unused).runFor(millis(400L));
-        fixed.schedule(holder);
+        tight.schedule(holder);
         assertTrue(holder.entered().await(5, TimeUnit.SECONDS), "the holder must own the permit");
 
         // a tick that waited 110 ms is late at 20 TPS but not at 12 TPS
         final FakeTick waiting = this.tick("waiting", clock.getAsLong() - millis(110L), unused);
-        fixed.schedule(waiting);
+        tight.schedule(waiting);
         Thread.sleep(30L);
-        assertEquals(0, fixed.snapshot().overdueTicks(), "110 ms is below the derived threshold");
+        assertEquals(0, tight.snapshot().overdueTicks(), "110 ms is below the derived threshold");
         clock.advance(millis(70L));
-        assertEquals(1, fixed.snapshot().overdueTicks(), "180 ms is past it");
+        assertEquals(1, tight.snapshot().overdueTicks(), "180 ms is past it");
     }
 
     private KairosScheduler elastic(final int min, final int max, final MutableNanoClock clock) {
-        KairosGate.arm(true, new KairosTuning(true, max, 5_000, 50, 20L));
+        KairosGate.arm(new KairosTuning(max, 5_000, 50, 20L));
         return this.scheduler = new KairosScheduler(
             min, this.threads, tick -> ((FakeTick) tick).deadline(), KairosTickControl.none(), clock
         );

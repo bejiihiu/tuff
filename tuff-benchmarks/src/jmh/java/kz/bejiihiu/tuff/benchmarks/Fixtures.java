@@ -47,14 +47,20 @@ final class Fixtures {
     /**
      * Builds a settings tree for a benchmark run.
      *
-     * @param workers       fixed worker count
-     * @param capacity      global queue capacity
-     * @param overflow      overflow policy of the default consumer
-     * @param strategy      dispatch strategy
-     * @param aging         whether priority aging is enabled
-     * @param agingInterval aging step interval
-     * @param idleWait      how long an idle worker parks between polls
-     * @param metrics       whether the metrics collector (and its sampler thread) is enabled
+     * <p>Aging, metrics collection and the virtual lane are always on, so the only knobs left are the
+     * dispatch strategy and how long an idle worker parks. The aging step is pinned to one millisecond
+     * so a backlog really ages during a drain, and JFR stays off so event recording is not part of the
+     * score.
+     *
+     * <p>The lane is present because it always is, but NORMAL spill is held back by thresholds longer
+     * than any run - a one hour wait and the depth trigger off - so the pool benchmarks still isolate
+     * the platform pool. {@link SpillBenchmark} owns the threshold measurements.
+     *
+     * @param workers  fixed worker count
+     * @param capacity global queue capacity
+     * @param overflow overflow policy of the default consumer
+     * @param strategy dispatch strategy
+     * @param idleWait how long an idle worker parks between polls
      * @return immutable settings
      */
     static ComputeSettings settings(
@@ -62,26 +68,23 @@ final class Fixtures {
         final int capacity,
         final OverflowPolicy overflow,
         final ComputeSettings.Scheduling.Strategy strategy,
-        final boolean aging,
-        final Duration agingInterval,
-        final Duration idleWait,
-        final boolean metrics
+        final Duration idleWait
     ) {
         return new ComputeSettings(
-            true,
             new ComputeSettings.Workers(workers, 1, -1, Duration.ofSeconds(30L), PREFIX),
             new ComputeSettings.QueueSettings(capacity, overflow),
-            new ComputeSettings.Scheduling(strategy, false, aging, agingInterval, 3, idleWait),
+            new ComputeSettings.Scheduling(strategy, Duration.ofMillis(1L), 3, idleWait),
             new ComputeSettings.Consumers(ConsumerPolicy.defaults(), Map.of(), true),
-            new ComputeSettings.Metrics(metrics, false, Duration.ofSeconds(10L), false, Duration.ofSeconds(1L)),
+            new ComputeSettings.Metrics(false, Duration.ofSeconds(10L), Duration.ofSeconds(1L)),
             ComputeSettings.Adaptive.defaults(),
+            new ComputeSettings.Lanes(new ComputeSettings.Lanes.Virtual(64, Duration.ofHours(1L), 0)),
             Duration.ofSeconds(1L)
         );
     }
 
     /**
-     * Settings for scenarios that need a saturated pool: weighted fair scheduling, aging off, a one
-     * millisecond idle wait and metrics off.
+     * Settings for scenarios that need a saturated pool: FIFO dispatch and a one millisecond idle
+     * wait.
      *
      * <p>The idle wait is short but not zero: a zero wait turns idle workers into a spin loop that
      * fights the submitters for the queue and the concurrency gate. What an idle pool costs is
@@ -97,10 +100,7 @@ final class Fixtures {
             capacity,
             OverflowPolicy.REJECT,
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
-            Duration.ofMillis(1L),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         );
     }
 

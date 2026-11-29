@@ -1,0 +1,19 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Sun, 29 Nov 2026 08:04:28 +0500
+Subject: [PATCH] Tuff: check updates from our own releases
+
+
+diff --git a/net/minecraft/server/MinecraftServer.java b/net/minecraft/server/MinecraftServer.java
+index 96994f8eca41d4f1591e0613a52d8fbc6cdc69c0..9923b17ef0539e218cd4f5ff520b44dd5f022e5c 100644
+--- a/net/minecraft/server/MinecraftServer.java
++++ b/net/minecraft/server/MinecraftServer.java
+@@ -1374,7 +1374,7 @@ public abstract class MinecraftServer extends ReentrantBlockableEventLoop<TickTa
+             // Paper end - Add onboarding message for initial server start
+             // Paper start - Improve outdated version checking
+             if (System.getProperty("paper.disableStartupVersionCheck") == null && io.papermc.paper.configuration.GlobalConfiguration.get().updateChecker.enabled) {
+-                CompletableFuture.runAsync(com.destroystokyo.paper.PaperVersionFetcher::getUpdateStatusStartupMessage, io.papermc.paper.util.MCUtil.ASYNC_EXECUTOR);
++                CompletableFuture.runAsync(kz.bejiihiu.tuff.update.TuffUpdateCheck::logStartupMessage, io.papermc.paper.util.MCUtil.ASYNC_EXECUTOR); // Tuff - our own release source, not PaperMC's
+             }
+             // Paper end - Improve outdated version checking
+ 

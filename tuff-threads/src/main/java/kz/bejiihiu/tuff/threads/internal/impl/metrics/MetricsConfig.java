@@ -7,19 +7,20 @@ import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 /**
  * Sampling policy of the metrics layer.
  *
- * <p>The three switches come from {@code thread-management.metrics}; the two intervals are not in the
- * settings model yet, so they live here with defaults that match the design: sample at most once per
- * second, and scan for unaccounted threads at most once per half minute. Both are read on every call,
- * which is what makes the whole section live reloadable without rebuilding the manager.
+ * <p>Collection is unconditional: the sampler runs for the whole life of the manager. The two detail
+ * switches come from {@code thread-management.metrics} and only decide how much of a pass is
+ * published; there is no value that stops a pass. The two intervals are not in the settings model, so
+ * they live here with defaults that match the design: sample at most once per second, and scan for
+ * unaccounted threads at most once per half minute. The whole policy is fixed for the lifetime of
+ * the manager: a change in {@code config/tuff.yml} needs a restart, and {@code /tuff reload} lists
+ * the metrics keys as deferred.
  *
- * @param enabled              whether the sampler runs at all
  * @param perPool              whether pool snapshots and saturation are published
  * @param perThread            whether the per thread list is published
  * @param interval             minimum time between two sampling passes
  * @param unregisteredInterval minimum time between two unaccounted thread scans
  */
 public record MetricsConfig(
-    boolean enabled,
     boolean perPool,
     boolean perThread,
     Duration interval,
@@ -57,18 +58,17 @@ public record MetricsConfig(
     /**
      * Builds the policy from the configuration model.
      *
-     * <p>Only the switches come from the model; the intervals keep their design defaults, because the
-     * settings tree has no keys for them yet and inventing a unit there would be a config change, not a
-     * metrics change.
+     * <p>Only the detail switches come from the model; the intervals keep their design defaults,
+     * because the settings tree has no keys for them and inventing a unit there would be a config
+     * change, not a metrics change.
      *
-     * @param metrics configured switches
+     * @param metrics configured detail switches
      * @return the policy
      * @throws NullPointerException if {@code metrics} is {@code null}
      */
     public static MetricsConfig from(final ThreadManagementSettings.Metrics metrics) {
         Objects.requireNonNull(metrics, "metrics");
-        return new MetricsConfig(metrics.enabled(), metrics.perPool(), metrics.perThread(), Duration.ofSeconds(1),
-            Duration.ofSeconds(30));
+        return new MetricsConfig(metrics.perPool(), metrics.perThread(), Duration.ofSeconds(1), Duration.ofSeconds(30));
     }
 
     /**

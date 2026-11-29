@@ -57,5 +57,19 @@ public enum PoolKind {
      * The kind exists so the lane appears in snapshots, lease accounting and budget reports as a
      * distinct consumer of the same CPU.
      */
-    VIRTUAL
+    VIRTUAL;
+
+    /**
+     * Checks whether a pool of this kind draws its permits from the shared remainder.
+     *
+     * <p>Compute, services and the virtual lane divide what is left after the deducted lanes and the
+     * reserve. Region execution, chunk, IO and network do not: their threads are either already
+     * subtracted from the headroom or parked on a selector, so their capacity is resolved against their
+     * own population or the ceiling instead of competing for the remainder.
+     *
+     * @return {@code true} for {@link #COMPUTE}, {@link #SERVICE} and {@link #VIRTUAL}
+     */
+    public boolean sharesRemainder() {
+        return this == COMPUTE || this == SERVICE || this == VIRTUAL;
+    }
 }

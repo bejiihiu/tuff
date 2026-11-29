@@ -48,12 +48,12 @@ public class VirtualLaneRunningCancelBenchmark {
     private CountDownLatch gate;
 
     /**
-     * Starts a 32 worker pool with an eight slot virtual lane.
+     * Starts an eight worker pool with an eight slot virtual lane.
      */
     @Setup(Level.Trial)
     public void setUp() {
         this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
-            VirtualLaneBenchmark.WORKERS, 65536, 8, false, Duration.ZERO, 0
+            VirtualLaneBenchmark.WORKERS, 65536, 8, Duration.ZERO, 0
         ));
         this.scheduler.start();
     }

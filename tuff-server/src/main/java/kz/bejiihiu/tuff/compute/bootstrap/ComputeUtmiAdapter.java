@@ -1,15 +1,21 @@
 package kz.bejiihiu.tuff.compute.bootstrap;
 
 import java.util.Objects;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicBoolean;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
+import kz.bejiihiu.tuff.threads.Lease;
+import kz.bejiihiu.tuff.threads.LeaseRequest;
+import kz.bejiihiu.tuff.threads.LeaseTimeoutException;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
 import kz.bejiihiu.tuff.threads.PoolSpec;
@@ -29,16 +35,24 @@ import org.jspecify.annotations.Nullable;
 /**
  * Bridges the compute engine to the unified thread layer, without either module knowing the other.
  *
- * <p>The engine asks two ports: where its threads come from and what its processor budget is. This
- * adapter answers both from the thread layer - the factory provider creates and registers the worker
- * threads, the resource controller owns the budget - and registers the compute pools at
- * {@link CoverageLevel#L4} so the layer knows what it is accounting for.
+ * <p>The engine asks three ports: where its threads come from, what its processor budget is and
+ * whether a task may start. This adapter answers all three from the thread layer - the factory
+ * provider creates and registers the worker threads, the resource controller owns the budget and the
+ * global admission cap - and registers the compute pools at {@link CoverageLevel#L4} so the layer
+ * knows what it is accounting for.
  *
- * <p>Behaviour is decided by one flag, {@code execution-pools.compute.managed} (or its older spelling
- * {@code async-compute.managed}). With the flag off the adapter never hands a port to the engine: the
- * engine keeps its own factory and its own budget arithmetic, and this class only attaches the probes
- * so the pool shows up in snapshots. With the flag on the engine creates every thread through
- * {@link ThreadFactoryProvider} and reads its budget from {@link ThreadResourceController}.
+ * <p>Admission is the consumer {@code resources.max-concurrent-tasks} never had: with the cap
+ * configured every started task, platform and virtual lane alike, holds one unit of it. With the cap
+ * left at {@code -1} the port is a plain {@code true}, because a permit nobody set must not put the
+ * controller lock on the task path.
+ *
+ * <p>The engine always takes its threads from this adapter and its budget from the resource
+ * controller. The pools are registered at {@link CoverageLevel#L4} (compute) and L2 (the lane's
+ * threads) so the layer knows what it accounts.
+ *
+ * <p>The only escape is a genuine failure: a provider that refuses a late respawn or a manager that is
+ * already shutting down falls back to the legacy factory, so a dying pool degrades to "unaccounted
+ * threads" instead of "engine failed".
  *
  * <p>The names are the operational contract: thread dumps, the shutdown report and {@code dumpWorkers}
  * all search by the worker prefix, so the adapter never renames anything. Platform workers come out as
@@ -51,7 +65,7 @@ import org.jspecify.annotations.Nullable;
  * registered yet or the manager already shut down; in that case the adapter logs once and returns the
  * legacy factory, so the pool degrades to "unaccounted threads" instead of "engine failed".
  */
-public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, ComputeBudgetPort {
+public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, ComputeBudgetPort, ComputeAdmissionPort {
 
     private static final Logger LOGGER = LogManager.getLogger("Tuff/Compute");
 
@@ -77,6 +91,22 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
     private final PressureBudgetSink pressureSink = new AdapterPressureSink();
     private final AtomicBoolean fallbackLogged = new AtomicBoolean();
 
+    /**
+     * Admission leases the engine holds right now.
+     *
+     * <p>A lease is an anonymous unit of {@code resources.max-concurrent-tasks}: the engine only ever
+     * says "one more task starts" and "one finished", so which lease object belongs to which task
+     * does not matter. Keeping them in a queue is what makes {@link #release()} able to give back
+     * exactly one, including when a task terminalizes on a virtual thread the pump never saw.
+     */
+    private final Queue<Lease> admitted = new ConcurrentLinkedQueue<>();
+
+    /**
+     * Whether the global cap is configured at all. {@code -1} means "no cap", so the hot path must
+     * not take the controller lock for a permit nobody set.
+     */
+    private final boolean admissionEnforced;
+
     private volatile boolean managed;
     private volatile @Nullable AsyncComputeScheduler engine;
 
@@ -94,6 +124,8 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
         this.pressure = pressure;
         this.provider = manager.threadFactory();
         this.controller = manager.resources();
+        // restart-only setting, so the answer cannot change while this adapter lives
+        this.admissionEnforced = manager.settings().resources().maxConcurrentTasks() >= 0;
         // load shedding moves a pool's effective capacity without a lease; the engine has to hear about
         // it on the same admission decision, not on the next pressure sample
         this.controller.addCapacityListener(this::capacityChanged);
@@ -107,47 +139,13 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
     /**
      * Binds the adapter to a running thread manager and registers the compute pools.
      *
-     * <p>Must be called before the engine starts: the provider refuses to create a worker for a pool
-     * that is not registered, and the engine spawns its minimum workers inside {@code start()}.
+     * <p>There is one way to build the adapter and it always carries the relief settings: they own the
+     * reserve tick pressure may not take away, so defaulting them here would hold back a different
+     * number of cores than the configuration asks for.
      *
      * @param runtime  running thread manager runtime
      * @param settings compute configuration the engine will run with
-     * @return the adapter, never {@code null}
-     * @throws NullPointerException  if an argument is {@code null}
-     * @throws IllegalStateException if the thread manager is not running
-     */
-    public static ComputeUtmiAdapter attach(
-        final ThreadManagerRuntime runtime,
-        final ComputeSettings settings
-    ) {
-        return attach(runtime, settings, null, RegionReliefSettings.defaults());
-    }
-
-    /**
-     * Binds the adapter to a running thread manager and registers the compute pools, with the tick
-     * pressure monitor that may lower the pool's budget.
-     *
-     * @param runtime  running thread manager runtime
-     * @param settings compute configuration the engine will run with
-     * @param pressure tick pressure monitor, or {@code null} when the policy is off
-     * @return the adapter, never {@code null}
-     * @throws NullPointerException  if a required argument is {@code null}
-     * @throws IllegalStateException if the thread manager is not running
-     */
-    public static ComputeUtmiAdapter attach(
-        final ThreadManagerRuntime runtime,
-        final ComputeSettings settings,
-        final @Nullable TickPressureMonitor pressure
-    ) {
-        return attach(runtime, settings, pressure, RegionReliefSettings.defaults());
-    }
-
-    /**
-     * Binds the adapter with the region relief settings that own the protected core reserve.
-     *
-     * @param runtime  running thread manager runtime
-     * @param settings compute configuration the engine will run with
-     * @param pressure tick pressure monitor, or {@code null} when the policy is off
+     * @param pressure tick pressure monitor, or {@code null} before one exists
      * @param relief   region relief configuration
      * @return the adapter, never {@code null}
      * @throws NullPointerException  if a required argument is {@code null}
@@ -257,18 +255,36 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
      * <p>Automatic sizing keeps one processor as headroom, so a budget of {@code N} resolves to
      * {@code N - 1} workers. Reserving cores at the budget level alone would therefore reserve nothing
      * at the worker level whenever {@code min-threads} is already binding; the extra budget unit is
-     * what makes the reserve show up as an actual worker. A fixed pool ignores the budget entirely, so
-     * for it the reserve is only an informational number.
+     * what makes the reserve show up as an actual worker. The engine's hard ceiling counts the same
+     * unit, so a grow cannot take it back under load. A fixed pool ignores the budget entirely, so for
+     * it the reserve is only an informational number.
      *
      * @return the lowest processor budget pressure may apply, never below {@code min-threads}
      */
     private int reliefBudgetFloor() {
-        final int floor = Math.max(1, this.settings.workers().minThreads());
-        final int reserved = this.relief.effectiveReservedCores();
+        return reliefBudgetFloor(this.settings, this.relief);
+    }
+
+    /**
+     * Returns the budget the engine needs to run {@code min-threads + reserved-cores} workers.
+     *
+     * <p>Static because the standalone budget applies the same floor when the thread layer is gone:
+     * the engine's own minimum does not depend on who manages the pool.
+     *
+     * @param settings compute configuration the engine runs with
+     * @param relief   region relief configuration that owns the protected reserve
+     * @return the lowest processor budget the engine accepts, never below {@code min-threads}
+     * @throws NullPointerException if a reference is {@code null}
+     */
+    static int reliefBudgetFloor(final ComputeSettings settings, final RegionReliefSettings relief) {
+        Objects.requireNonNull(settings, "settings");
+        Objects.requireNonNull(relief, "relief");
+        final int floor = Math.max(1, settings.workers().minThreads());
+        final int reserved = relief.effectiveReservedCores();
         if (reserved == 0) {
             return floor;
         }
-        return this.settings.workers().automaticThreadCount() ? floor + reserved + 1 : floor + reserved;
+        return settings.workers().automaticThreadCount() ? floor + reserved + 1 : floor + reserved;
     }
 
     /**
@@ -276,7 +292,7 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
      *
      * @return the effective relief reserve, never negative
      */
-    int reliefReserveCores() {
+    public int reliefReserveCores() {
         return this.relief.effectiveReservedCores();
     }
 
@@ -295,6 +311,55 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
     @Override
     public String source() {
         return "utmi";
+    }
+
+    /**
+     * Takes one unit of the shared background cap for a task that is about to start.
+     *
+     * <p>This is the consumer the controller's global admission never had: with
+     * {@code resources.max-concurrent-tasks} set, every claimed task of the engine holds one lease
+     * from the moment it starts until it terminalizes, platform and virtual lane alike. A refusal is
+     * not an error - the task stays in the engine queue - but the controller reports it like any
+     * other lease timeout, so {@code tuff.threads.LeaseTimeout} explains a stalled queue.
+     *
+     * <p>With the cap left at {@code -1} this is a plain {@code true}: there is no permit to take and
+     * the controller lock must stay off the task path.
+     *
+     * @return {@code true} when the task may start
+     */
+    @Override
+    public boolean tryAcquire() {
+        if (!this.admissionEnforced) {
+            return true;
+        }
+        try {
+            this.admitted.add(this.controller.admit(LeaseRequest.immediate(PoolId.COMPUTE, System.nanoTime())));
+            return true;
+        } catch (LeaseTimeoutException _) {
+            // the cap is full right now; the task stays queued and the controller emitted the event
+            return false;
+        } catch (IllegalStateException _) {
+            // the manager is stopping; the refused start is what keeps shutdown bounded
+            return false;
+        }
+    }
+
+    /**
+     * Gives one admission unit back when a task reached its terminal state.
+     *
+     * <p>Fungible by design: any held lease is the lease this call returns. A release without a
+     * matching acquire is a bug in the caller and must not corrupt the queue, so an empty queue is a
+     * silent no-op.
+     */
+    @Override
+    public void release() {
+        if (!this.admissionEnforced) {
+            return;
+        }
+        final @Nullable Lease lease = this.admitted.poll();
+        if (lease != null) {
+            lease.release();
+        }
     }
 
     /**
@@ -362,58 +427,67 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
         return name.equals(this.settings.workers().threadNamePrefix() + "-virtual-pump");
     }
 
+    /**
+     * Declares the compute pool the ledger divides its remainder over.
+     *
+     * <p>The declaration is static because two paths need it: the adapter registers it on a running
+     * manager, and the standalone budget evaluates the same plan when the manager failed to start.
+     * Two declarations of the same pool would be two budget sources again.
+     *
+     * @param settings compute configuration the engine runs with
+     * @return the pool description at {@link CoverageLevel#L4}
+     * @throws NullPointerException if {@code settings} is {@code null}
+     */
+    static PoolSpec computeSpec(final ComputeSettings settings) {
+        Objects.requireNonNull(settings, "settings");
+        return new PoolSpec(
+            PoolId.COMPUTE,
+            PoolKind.COMPUTE,
+            OWNER,
+            "platform workers of the async compute engine",
+            settings.workers().minThreads(),
+            settings.workers().maxThreads(),
+            CoverageLevel.L4,
+            ResourceBudget.elastic(1.0d, 0)
+        );
+    }
+
+    /**
+     * Declares the virtual lane's one platform thread.
+     *
+     * <p>L2, not L4: the manager accounts the lane's threads but does not own its queue or its permits.
+     * The declared budget is the one platform thread the lane really has (the pump), so the lane cannot
+     * claim a share of the compute budget in the ledger.
+     *
+     * @param settings compute configuration the engine runs with
+     * @return the pool description
+     * @throws NullPointerException if {@code settings} is {@code null}
+     */
+    static PoolSpec virtualSpec(final ComputeSettings settings) {
+        Objects.requireNonNull(settings, "settings");
+        return new PoolSpec(
+            PoolId.COMPUTE_VIRTUAL,
+            PoolKind.VIRTUAL,
+            OWNER,
+            "virtual lane of the async compute engine",
+            1,
+            settings.lanes().virtual().maxConcurrent(),
+            CoverageLevel.L2,
+            ResourceBudget.fixed(1, 0)
+        );
+    }
+
     private void register() {
-        if (!this.manager.settings().computeManaged()) {
-            this.attachProbes();
-            LOGGER.info("Tuff compute: the thread layer observes the engine only "
-                + "(execution-pools.compute.managed: false); the engine keeps its own threads and budget");
-            return;
-        }
-        final int minThreads = this.settings.workers().minThreads();
-        final int maxThreads = this.settings.workers().maxThreads();
         try {
-            this.manager.pools().register(new PoolSpec(
-                PoolId.COMPUTE,
-                PoolKind.COMPUTE,
-                OWNER,
-                "platform workers of the async compute engine",
-                minThreads,
-                maxThreads,
-                CoverageLevel.L4,
-                ResourceBudget.elastic(1.0d, 0)
-            ));
-            final ComputeSettings.Lanes.Virtual lane = this.settings.lanes().virtual();
-            this.manager.pools().register(lane.enabled()
-                ? new PoolSpec(
-                    PoolId.COMPUTE_VIRTUAL,
-                    PoolKind.VIRTUAL,
-                    OWNER,
-                    "virtual lane of the async compute engine",
-                    1,
-                    lane.maxConcurrent(),
-                    // L2, not L4: the manager accounts the lane's threads but does not own its queue or
-                    // its permits. The declared budget is the one platform thread the lane really has
-                    // (the pump), so the lane cannot claim a share of the compute budget in the ledger
-                    CoverageLevel.L2,
-                    ResourceBudget.fixed(1, 0)
-                )
-                : new PoolSpec(
-                    PoolId.COMPUTE_VIRTUAL,
-                    PoolKind.VIRTUAL,
-                    OWNER,
-                    "virtual lane of the async compute engine (disabled)",
-                    0,
-                    -1,
-                    // a lane that is off owns nothing: registering it with the observe-only elastic
-                    // default made it a claimant of the shared remainder and halved the compute budget
-                    CoverageLevel.L1,
-                    ResourceBudget.fixed(0, 0)
-                ));
+            this.manager.pools().register(computeSpec(this.settings));
+            this.manager.pools().register(virtualSpec(this.settings));
             this.managed = true;
             this.attachProbes();
-            LOGGER.info("Tuff compute: the thread layer manages the pool (min {} worker(s), max {}, budget source {}); "
-                + "budget ledger: {}",
-                minThreads, maxThreads == -1 ? "auto" : Integer.toString(maxThreads), this.source(), this.budgetLedger());
+            final int maxThreads = this.settings.workers().maxThreads();
+            LOGGER.info("Tuff compute: the thread layer manages the pool (min {} worker(s), max {}, budget source {}, "
+                + "relief reserve {} core(s)); budget ledger: {}",
+                this.settings.workers().minThreads(), maxThreads == -1 ? "auto" : Integer.toString(maxThreads),
+                this.source(), this.reliefReserveCores(), this.budgetLedger());
         } catch (RuntimeException ex) {
             // never take the engine down over bookkeeping: it simply keeps its legacy threads
             this.managed = false;
@@ -512,6 +586,13 @@ public final class ComputeUtmiAdapter implements ComputeThreadFactoryPort, Compu
         public int minBudget() {
             // the same floor the budget port applies, so the printed decision and the engine cannot diverge
             return ComputeUtmiAdapter.this.reliefBudgetFloor();
+        }
+
+        @Override
+        public boolean adjustable() {
+            // a configured worker count is honoured whatever the budget says: applyProcessorBudget is a
+            // documented no-op for it, so the reserve is a measurement and the report must say so
+            return ComputeUtmiAdapter.this.settings.workers().automaticThreadCount();
         }
 
         @Override

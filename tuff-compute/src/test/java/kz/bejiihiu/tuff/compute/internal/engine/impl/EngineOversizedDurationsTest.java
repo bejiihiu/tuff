@@ -26,7 +26,6 @@ class EngineOversizedDurationsTest {
     void enormousDurationsDoNotBreakStartRunOrShutdown() throws Exception {
         final Duration huge = Duration.ofSeconds(Long.MAX_VALUE);
         final ConsumerPolicy policy = new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             -1,
             1.0d,
@@ -34,20 +33,17 @@ class EngineOversizedDurationsTest {
             huge
         );
         final ComputeSettings configuration = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(-1, 1, 4, huge, "tuff-oversized-durations"),
             new ComputeSettings.QueueSettings(64, OverflowPolicy.REJECT),
             new ComputeSettings.Scheduling(
                 ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-                false,
-                true,
                 huge,
                 3,
                 huge
             ),
             new ComputeSettings.Consumers(policy, Map.of(), false),
-            new ComputeSettings.Metrics(true, false, huge, false, huge),
-            new ComputeSettings.Adaptive(false, 1, -1, huge, 20, 0.1d, 0.5d, 0.9d),
+            new ComputeSettings.Metrics(false, huge, huge),
+            new ComputeSettings.Adaptive(1, -1, huge, 20, 0.1d, 0.5d, 0.9d),
             ComputeSettings.Lanes.defaults(),
             huge
         );

@@ -26,6 +26,7 @@ class TuffComputeTest {
     @AfterEach
     void uninstallEngine() {
         TuffCompute.uninstall();
+        TuffCompute.uninstallRelief();
     }
 
     @Test
@@ -44,8 +45,12 @@ class TuffComputeTest {
         final IllegalStateException exception = assertThrows(IllegalStateException.class, TuffCompute::require);
 
         assertTrue(exception.getMessage().contains("not available"));
-        assertTrue(exception.getMessage().contains("config/tuff.yml"));
+        assertTrue(exception.getMessage().contains("failed to start"), "the first real cause is named");
+        assertTrue(exception.getMessage().contains("shutting down"), "the transient shutdown window is named");
         assertTrue(exception.getMessage().contains("TuffCompute.scheduler()"));
+        // there is no switch that removes the engine, so the message must not suggest one exists
+        assertFalse(exception.getMessage().contains("disabled"), "an always-on engine cannot be configured off");
+        assertFalse(exception.getMessage().contains("tuff.yml"), "the config carries limits, not an enable flag");
         assertFalse(TuffCompute.isAvailable());
     }
 
@@ -204,5 +209,68 @@ class TuffComputeTest {
         }
 
         assertSame(scheduler, TuffCompute.require());
+    }
+
+    @Test
+    void reliefIsEmptyUntilTheBootstrapInstallsIt() {
+        assertTrue(TuffCompute.relief().isEmpty(), "a server without the engine has no relief path either");
+
+        final TestReliefApi relief = new TestReliefApi();
+        TuffCompute.installRelief(relief);
+
+        assertEquals(Optional.of(relief), TuffCompute.relief(), "relief is a separate entry next to the scheduler");
+        assertSame(relief, TuffCompute.uninstallRelief().orElseThrow());
+        assertTrue(TuffCompute.relief().isEmpty());
+    }
+
+    @Test
+    void installingTheSameReliefApiTwiceIsIdempotent() {
+        final TestReliefApi relief = new TestReliefApi();
+
+        TuffCompute.installRelief(relief);
+        TuffCompute.installRelief(relief);
+
+        assertSame(relief, TuffCompute.relief().orElseThrow());
+    }
+
+    @Test
+    void installingADifferentReliefApiIsRejectedAndKeepsTheFirstOne() {
+        final TestReliefApi first = new TestReliefApi();
+        final TestReliefApi second = new TestReliefApi();
+
+        TuffCompute.installRelief(first);
+        assertThrows(IllegalStateException.class, () -> TuffCompute.installRelief(second));
+
+        assertSame(first, TuffCompute.relief().orElseThrow());
+    }
+
+    @Test
+    void reliefUninstallIsIdempotent() {
+        TuffCompute.installRelief(new TestReliefApi());
+
+        assertTrue(TuffCompute.uninstallRelief().isPresent());
+        assertTrue(TuffCompute.uninstallRelief().isEmpty());
+    }
+
+    @Test
+    void installReliefRejectsNull() {
+        assertThrows(NullPointerException.class, () -> TuffCompute.installRelief(null));
+        assertTrue(TuffCompute.relief().isEmpty());
+    }
+
+    /**
+     * A relief API that is only installed and uninstalled; it never runs a request.
+     */
+    private static final class TestReliefApi implements ReliefApi {
+
+        @Override
+        public <S, R> ReliefHandle submit(final ReliefRequest<S, R> request) {
+            throw new AssertionError("the accessor contract never submits");
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
     }
 }

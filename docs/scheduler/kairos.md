@@ -1,9 +1,9 @@
 # Kairos scheduler
 
-Status: **experimental**, opt in only. Kairos is Tuff's own implementation of the region tick
+Status: **experimental**. Kairos is Tuff's own implementation of the region tick
 scheduler: the same earliest-deadline-first queue Folia uses, with a fund of tick threads that can
-grow while regions wait and shrink back when they are calm. It is selected per server and never
-turned on implicitly.
+grow while regions wait and shrink back when they are calm. It is selected per server in
+`paper-global.yml` and never chosen from `config/tuff.yml`.
 
 ```yaml
 # config/paper-global.yml
@@ -16,31 +16,29 @@ threaded-regions:
 # config/tuff.yml
 thread-management:
   region-execution:
-    kairos-unstable: true   # required, Kairos refuses to start without it
     metrics:
       jfr: true             # per-tick tuff.scheduler.Tick, every scheduler
     kairos:
-      elastic: true
       max-threads: 4
       keep-alive-seconds: 30
       spawn-rate-per-second: 10
-      catch-up:             # off by default: 1 body, whole backlog written off
-        cap-ticks: 1
+      catch-up:
+        cap-ticks: 4
         budget-millis: 50
       steal:
         threshold-millis: 3
       affinity:
-        local-queue-size: 0 # off by default: one shared queue
+        local-queue-size: 256
       lease:
         timeout-seconds: 0  # accounting only, no warning
-      idle-work:            # off by default: bounded housekeeping while a runner waits
-        enabled: false
-        mid-tick: false
-        utmi-jobs: false
+      idle-work:
         slice-millis: 1
         max-added-lag-millis: 5
         max-share-percent: 25
 ```
+
+The `kairos` block is only read when `paper-global.yml` selects the scheduler; on EDF or work stealing
+it has no effect.
 
 ## What it does
 
@@ -48,8 +46,7 @@ thread-management:
   the id tie break are ported one to one from `EDFSchedulerThreadPool` (leafpile 1.3.3). Catch up and
   clamping stay in the region handle, so a Kairos tick behaves like an EDF tick.
 - **The floor always exists.** `threads` tick threads are created at start and are never retired.
-  With `elastic: false` the fund is exactly that fixed set: no supervisor thread, no growth, no
-  retire. This is the mode that was load tested first.
+  Everything above it is elastic: the fund grows on demand and retires what it added.
 - **Growth is demand driven.** One daemon, `Tuff Kairos Supervisor`, wakes once a second and asks the
   scheduler how many permits the regions actually wanted since the last pass. A tick only reaches
   the wait queue when every permit is taken, so the peak of `live + queued` is a real shortfall and
@@ -63,19 +60,19 @@ thread-management:
 - **The ceiling is one number from one place.** With `max-threads: -1` the scheduler asks the thread
   layer's resource controller for its budget: `usableCores()` plus the region threads the ledger
   already deducted for this lane. The controller has already removed the deducted lanes and the
-  reserve, so nothing here subtracts the reserve a second time. Only when the thread layer is off does
-  the documented `floor(cores * 0.8)` rule apply. An explicit `max-threads` always wins.
-- **A late region can run its missing ticks** (`catch-up`). Off by default: the stock behaviour runs
-  one body and writes off the whole backlog, so a region that missed five periods loses four ticks.
-  With `cap-ticks` above 1 and a budget above 0, a region that is at least one whole period behind
+  reserve, so nothing here subtracts the reserve a second time. An explicit `max-threads` always wins.
+- **A late region can run its missing ticks** (`catch-up`). The shipped `cap-ticks: 4` and
+  `budget-millis: 50` mean
+  a region that is at least one whole period behind
   gets bodies that each account for a single period, so the missed ticks are run instead of dropped.
   After at most `cap-ticks` bodies of one burst, or when `budget-millis` is spent, the next body
   settles the remaining backlog exactly like the stock body would; the region then waits its normal
   period, so catching up is paced and never becomes a tick storm. Every body still goes through its
   own acquisition, so the one-permit-per-runner invariant, the cancellation check and the watchdog see
   exactly what they see on the stock path, and a cancelled region never gets a catch-up body.
-- **An idle thread may do a little housekeeping** (`idle-work`). Off by default, and it has two
-  independent sources. A runner that already holds a region's permit and is waiting for the deadline
+  `cap-ticks: 1` restores the stock behaviour of running one body and writing off the whole backlog.
+- **An idle thread may do a little housekeeping** (`idle-work`). It has two
+  sources. A runner that already holds a region's permit and is waiting for the deadline
   may drain that region's intermediate tasks through the handle's own `hasTasks()` / `runTasks` path,
   one bounded pass per wait, so the work happens between two ticks instead of at the start of the
   next one. While that pass runs, the runner is not given another tick: the queue does not evict its
@@ -86,8 +83,8 @@ thread-management:
   while the refresher keeps the other passes). A tick always wins: the pass checks the deadline before
   the slice and the job's cancellation flag reads the runner state, so a granted tick stops both at
   the next check. If idle work adds more than `max-added-lag-millis` to a body it disables itself
-  until the region is stable again, and `max-share-percent` caps the work per second. With
-  `enabled: false` neither source is touched: no handle is asked about tasks, no source is polled.
+  until the region is stable again, and `max-share-percent` caps the work per second. Both sources are
+  active from the first tick; there is no key that turns the path on.
 - **A tick tends to come back to the same thread** (`affinity`). With `local-queue-size` above 0 a
   runner keeps the regions it just ticked in a bounded private queue instead of the one shared queue,
   so their thread locals and caches stay warm. The shared queue is still consulted, and an earlier
@@ -111,8 +108,9 @@ thread-management:
   server that manages 12 TPS uses 166 ms instead of the fixed 100 ms that made the detector blind
   below 20 TPS; a healthy 20 TPS server keeps exactly the old number. Warnings are limited to one per
   ten seconds, suppressed passes are counted and reported in the next line, and the same moment is
-  emitted as the `tuff.scheduler.QueuedOverdue` JFR event. A fixed fund has no supervisor and
-  therefore no such warning; `/tuff scheduler` still counts the overdue ticks for it.
+  emitted as the `tuff.scheduler.QueuedOverdue` JFR event. A fund whose ceiling equals its floor has
+  nothing for the supervisor to grow into, so it reports `OFF` and writes no such warning;
+  `/tuff scheduler` still counts the overdue ticks.
 - **Shrink only ever touches a parked thread.** A runner that holds a permit (waiting for its
   deadline or executing a tick) is never retired, so `markNotTicking` always runs. A thread is
   retired when it has been idle for at least the surplus grace (1 s) while the demand is lower, or
@@ -127,46 +125,40 @@ thread-management:
   the end of `thread.start()`, and the join waits for that fence and re-checks liveness after joining,
   so a spawn that loses the race with `halt()` cannot leave a live thread behind a successful join. A
   runner that is started after the flag is set exits at its first loop check.
-- **`threads` is live.** While the fund is elastic, changing `threaded-regions.threads` in
+- **`threads` is live.** Changing `threaded-regions.threads` in
   `config/paper-global.yml` moves the floor without a restart: the scheduler receives the new value
   through its post-process, the supervisor grows towards it, and a lowered floor is drained one
-  retire per second. While the fund is fixed the value is still restart only and logs a warning
-  instead of silently doing nothing.
+  retire per second.
 
 ## Configuration
 
 | Key | Where | Default | Meaning |
 |---|---|---|---|
-| `threaded-regions.scheduler` | paper-global | `EDF` | `kairos` selects this scheduler; needs the opt in |
+| `threaded-regions.scheduler` | paper-global | `EDF` | `kairos` selects this scheduler; nothing in `tuff.yml` does |
 | `threaded-regions.threads` | paper-global | `-1` | floor of the fund; `-1` keeps Folia's own formula |
-| `region-execution.kairos-unstable` | tuff.yml | `false` | explicit opt in; the scheduler refuses to start without it |
-| `region-execution.kairos.elastic` | tuff.yml | `false` | allow growth and retire; off is the fixed fund |
-| `region-execution.kairos.max-threads` | tuff.yml | `-1` | ceiling; `-1` means the thread layer budget when it runs, otherwise `floor(cores * 0.8)` |
+| `region-execution.kairos.max-threads` | tuff.yml | `-1` | ceiling; `-1` means the thread layer budget, otherwise `floor(cores * 0.8)` |
 | `region-execution.kairos.keep-alive-seconds` | tuff.yml | `30` | how long a thread must sit idle before it may be retired |
 | `region-execution.kairos.spawn-rate-per-second` | tuff.yml | `10` | how many new tick threads may be started per second |
-| `region-execution.kairos.catch-up.cap-ticks` | tuff.yml | `1` | tick bodies one late region may run back to back, `1` to `64`; `1` is the stock skip, needs a budget above 0 |
+| `region-execution.kairos.catch-up.cap-ticks` | tuff.yml | `4` | tick bodies one late region may run back to back, `1` to `64`; `1` is the stock skip |
 | `region-execution.kairos.catch-up.budget-millis` | tuff.yml | `50` | wall clock one catch-up burst may spend, `0` to `600000`; `0` disables catch-up |
 | `region-execution.kairos.steal.threshold-millis` | tuff.yml | `3` | how late a kept tick must be before another runner may take it, `0` to `1000` |
-| `region-execution.kairos.affinity.local-queue-size` | tuff.yml | `0` | ticks a runner may keep for itself, `0` to `256`; `0` keeps the single shared queue |
+| `region-execution.kairos.affinity.local-queue-size` | tuff.yml | `256` | ticks a runner may keep for itself, `0` to `256`; `0` keeps the single shared queue |
 | `region-execution.kairos.lease.timeout-seconds` | tuff.yml | `0` | permit wait that triggers a warning, `0` to `3600`; `0` keeps the measurement only |
 | `region-execution.metrics.jfr` | tuff.yml | `false` | record every executed tick body as `tuff.scheduler.Tick`, whatever scheduler runs it; off costs one volatile read per tick |
-| `region-execution.kairos.metrics.jfr` | tuff.yml | `false` | record every supervisor pass as `tuff.scheduler.Fund`; the per-tick event has its own switch above |
-| `region-execution.kairos.idle-work.enabled` | tuff.yml | `false` | master switch of the idle path |
-| `region-execution.kairos.idle-work.mid-tick` | tuff.yml | `false` | let a waiting runner drain its region's intermediate tasks |
-| `region-execution.kairos.idle-work.utmi-jobs` | tuff.yml | `false` | let a parked runner take jobs from the thread layer's idle-safe source |
+| `region-execution.kairos.metrics.jfr` | tuff.yml | `false` | record every supervisor pass as `tuff.scheduler.Fund`; the per-tick event has its own key above |
 | `region-execution.kairos.idle-work.slice-millis` | tuff.yml | `1` | most wall clock one idle slice may take, `1` to `100` |
 | `region-execution.kairos.idle-work.max-added-lag-millis` | tuff.yml | `5` | lateness a tick may suffer from idle work before it disables itself |
 | `region-execution.kairos.idle-work.max-share-percent` | tuff.yml | `25` | most of a one second window idle work may spend |
 
 Everything except `threaded-regions.threads` is restart only. The settings are read when the region
-scheduler starts; the scheduler object itself is created while `paper-global.yml` is being loaded, so
-the values travel through the opt-in gate rather than the constructor. A value outside its range is
+scheduler starts; the scheduler object itself is created while `paper-global.yml` is being loaded. A
+value outside its range is
 reported in the startup log and replaced by the stock behaviour instead of crashing the start.
 
 ## What the logs say
 
 ```
-[Tuff/Kairos] Kairos: elastic fund min 2, max 4 (kairos.max-threads 4), keep-alive 30s, spawn rate 10/s; catch-up 3 tick(s)/50 ms, affinity queue 4 (steal 3 ms), lease timeout 100 ms
+[Tuff/Kairos] Kairos: elastic fund min 2, max 4 (utmi budget (usable cores plus the deducted region threads)), keep-alive 30s, spawn rate 10/s; catch-up 4 tick(s)/50 ms, affinity queue 256 (steal 3 ms), lease timeout off, idle work mid-tick + utmi jobs, slice 1 ms, lag budget 5 ms, share 25%
 [Tuff/Kairos] Kairos: fund reached its ceiling of 4 tick thread(s) under load
 [Tuff/Kairos] Kairos: fund is back to its floor of 2 tick thread(s)
 [Tuff/Kairos] Kairos: lease wait above the 100 ms timeout: 3 of 812 grant(s) timed out, longest queued 240 ms, longest parked 41 ms, fund 4/4; the tick body is never blocked
@@ -212,12 +204,12 @@ The shape is fixed, the numbers are whatever the server is doing:
 
 ```
 Tuff scheduler: Kairos (experimental) - status: ok
-  fund: min 2, live 3, target 4, max 11; elasticity on, ceiling source: utmi budget (usable cores plus the deducted region threads)
+  fund: min 2, live 3, target 4, max 11 (elastic); ceiling source: utmi budget (usable cores plus the deducted region threads)
   queue: 1 queued, 2 awaiting, 0 executing (3 scheduled); tick wait avg 40.0 ms, max 104.0 ms; overdue 1 (threshold 166 ms, oldest 180 ms); warnings 2 (1 suppressed)
   supervisor: running; last decision grow (2 -> 3, target 4)
   fund events: spawned 1, retired 0
   ticks: executed 9120, affinity hits 214, misses 3, steals 3, catch-up 7 burst(s) / 12 tick(s)
-  idle work: off (idle-work.enabled is false)
+  idle work: on (mid-tick on, utmi jobs on); 214 job(s), 37 mid-tick pass(es), 2 preemption(s), 912 ms spent, 12.0% of idle, added lag max 3 ms; self-protection: none
   leases: 812 measured, wait max queued 24 ms / parked 4 ms, 3 over the 100 ms timeout
   degraded: none
 ```
@@ -235,7 +227,7 @@ Tuff scheduler: Kairos (experimental) - status: ok
   same handle may be scheduled again rather than answering "already scheduled" from an entry no queue
   can see.
 - `overdue` counts waiting ticks in the shared queue **and** in runner backlogs, so affinity cannot
-  hide a tick from the detector. `threshold` is two observed periods with a 100 ms floor: `100 ms` on
+  hide a tick from the detector. `threshold` is twice the observed period, clamped at 50 ms: `100 ms` on
   a healthy 20 TPS server, `166 ms` at 12 TPS.
 - `ticks` is the performance pair plus the catch-up counters: `executed` is the number of bodies
   started since the process began (or since the last reset), `affinity hits` are ticks handed back to
@@ -244,15 +236,20 @@ Tuff scheduler: Kairos (experimental) - status: ok
   `catch-up bursts / tick(s)` are the bursts started and the extra bodies they ran. Under a fund with
   affinity turned off, `hits` and `misses` stay at zero because locality never applied.
 - `warnings` on the queue line counts queued-overdue warnings written and the passes the ten second
-  quiet window swallowed. A fixed fund has no supervisor and therefore no warnings; its `overdue`
-  gauge is still filled by the command's own walk.
+  quiet window swallowed. A fund with no headroom reports `OFF`, has no supervisor and therefore no
+  warnings; its `overdue` gauge is still filled by the command's own walk.
 - `leases` is the permit accounting: grants measured, the worst wait before a permit existed, the
   worst wait after it existed, and the timeouts when a timeout is configured.
 - `idle work` names the sources and what they did: jobs and mid-tick passes taken, preemptions, wall
   clock spent, its share of measured idle time, the worst lateness a body suffered because of it, and
-  whether the self-protection turned it off. A path that is off by configuration says so and reports
-  no numbers rather than zeros that look like a measurement.
+  whether the self-protection turned it off. A server where no source has anything to do reports the
+  counters at zero, and a paused path (self-protection active) says so instead of showing zeros that
+  look like a measurement.
 - `last decision` is `grow`, `shrink` or `idle` with the before, after and target of the last pass.
+- `supervisor` is `RUNNING` while the daemon makes passes, `NOT_STARTED` before the scheduler starts it,
+  `STOPPED` after `halt`, `DEAD` when the thread is gone, and `OFF` when there is no ceiling above the
+  floor to supervise. `OFF` is a capacity fact, not a switch: the fund simply has nothing to grow into and
+  `/tuff scheduler` reports `NO_HEADROOM` next to it.
 - Under EDF or `WORK_STEALING` the command prints `no fund telemetry` and the configured thread count.
   Those schedulers have no fund, no supervisor and no wait queue this project can read; inventing a
   number for them would be worse than the sentence.
@@ -265,7 +262,7 @@ stealing says `no fund telemetry (Kairos only)`.
 ```
 Tuff scheduler: leases (recent permit waits)
   grants: 812 measured, 3 over the 100 ms timeout; worst queued 240 ms, worst parked 41 ms
-  worst waits: top 5 of 16 recent sample(s)
+  worst waits: top 3 of 12 recent sample(s)
     #1 region 3, tick 4811: queued 240 ms, parked 41 ms, age 1.2 s ago
     #2 region 11, tick 4802: queued 118 ms, parked 22 ms, age 1.3 s ago
     #3 region unknown, tick 4790: queued 90 ms, parked 1 ms, age 1.4 s ago
@@ -319,7 +316,7 @@ Tuff scheduler: budget
 - `kairos` is the floor, the resolved ceiling and the source string the scheduler recorded at start.
   Like the rest of the Kairos section, a new ceiling needs a restart.
 - Anything the thread layer cannot publish right now is `n/a` with the reason on the same line: layer
-  disabled, layer failed, refresher has not taken its first pass, the compute pool is not registered.
+  failed, refresher has not taken its first pass, the compute pool is not registered.
   A number is never invented to fill the gap, and a zero is never printed where the value is unknown.
 - `degraded` names every reason and what it means, from both surfaces: the thread layer's pool reasons
   (`BUDGET_EXHAUSTED`, `SCHEDULER_LIMITATION`, `CRITICAL_POOL_PRESSURE`, ...) and the fund's own
@@ -426,10 +423,12 @@ same miss next to free headroom is a slow tick.
 
 - **Oversubscription is bounded by the ledger, not by taste.** With the thread layer running, the
   ceiling is the controller's usable cores plus the region threads it already deducted for this lane;
-  that number is already net of chunk, IO and the reserve, and the reserve is not removed twice. With
-  the thread layer off the fallback is the documented 80% rule, which does not subtract chunk and IO,
-  so `max-threads` remains the honest knob there. On a machine where the budget gives no headroom the
-  fund stays at its floor and says `NO_HEADROOM`; that is a configuration fact, not a crash.
+  that number is already net of chunk, IO and the reserve, and the reserve is not removed twice. If the
+  thread layer did not start, the ceiling comes from `StandaloneThreadBudget`, which evaluates the same
+  ledger over the same declared pool set; only a lane that exists solely with a running layer can make the
+  two differ. On a machine
+  where the budget gives no headroom the fund stays at its floor, reports `OFF` and says `NO_HEADROOM`;
+  that is a configuration fact, not a crash.
 - **These are OS threads.** Every extra tick thread is a parked platform thread when idle. The fund
   exists to remove queueing, not to keep the process small.
 - **Shutdown is the gate.** A retired-but-alive thread that is not joined would let a save race a
@@ -450,10 +449,10 @@ same miss next to free headroom is a slow tick.
   it itself. The wait is bounded by the owner's current body, and the private queue is only used while
   every permit is busy, so the fund never parks next to work it could do. Turn
   `affinity.local-queue-size` back to 0 to get the single shared queue with no such trade.
-- **Catch-up changes game semantics, so it is opt in.** Running a missed tick means the world ticked
+- **Catch-up changes game semantics.** Running a missed tick means the world ticked
   once more than a skip would have allowed, with the same consequences for anything that counts
-  ticks. That is why the cap exists, why the budget is required for it to engage at all, and why the
-  default is exactly Folia's skip. Measure it on your own profile before enabling it.
+  ticks. That is why the cap exists, why the budget is required for it to engage at all, and why
+  `cap-ticks: 1` restores exactly Folia's skip. Measure it on your own profile before raising the cap.
 - **Idle work is bounded by its own measurement, not by the author's promise.** A slice is a wall
   clock bound; a unit that ignores it is exactly what `max-added-lag-millis` exists for. The path
   disables itself when a body that followed idle work starts too late and re-arms after five seconds
@@ -464,7 +463,7 @@ same miss next to free headroom is a slow tick.
   than blaming an unrelated slow tick. Read [idle-safe work](../utmi/idle-work.md) before writing a
   producer of your own.
 - **Not a faster scheduler.** Order and clamping are EDF's. Any gain must come from the elasticity
-  and from the optional tick policies above; if a measurement shows none, the feature is expected to
+  and from the tick policies above; if a measurement shows none, the feature is expected to
   be removed rather than kept as a curiosity.
 - **Experimental.** There is no 24 hour production soak, no canary deployment and no complete A/B
   series, and no performance number is published here. What does ship is a soak and fault-injection
@@ -483,7 +482,7 @@ same miss next to free headroom is a slow tick.
 Set `scheduler: EDF` and restart. Kairos classes are not loaded and no Kairos thread exists on the
 EDF path. If you only want the stock tick behaviour back while staying on Kairos, set
 `catch-up.cap-ticks: 1`, `affinity.local-queue-size: 0` and `lease.timeout-seconds: 0` and restart:
-those three defaults are the ported Folia path, verified by the ordering parity test. Idle work has
-its own switch: `idle-work.enabled: false` (or a restart while it is already false) is the whole
-rollback, and it leaves no job, pass or guard behind because the path is checked before the handle or
-the source is touched. Nothing migrates; the world is untouched.
+those three values are the ported Folia path, verified by the ordering parity test. Idle work has its
+own bound instead of a switch: `max-share-percent: 0` (or `max-added-lag-millis: 0`) stops the path from
+spending anything, and it leaves no job, pass or guard behind because the share is checked before the
+handle or the source is touched. Nothing migrates; the world is untouched.

@@ -16,8 +16,10 @@ import kz.bejiihiu.tuff.threads.PoolSnapshot;
 import kz.bejiihiu.tuff.threads.RegionPoolMetrics;
 import kz.bejiihiu.tuff.threads.ResourceSnapshot;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
+import kz.bejiihiu.tuff.threads.ThreadSnapshot;
 import kz.bejiihiu.tuff.threads.config.ThreadsConfig;
 import kz.bejiihiu.tuff.threads.internal.runtime.DefaultThreadManagerFactory;
+import kz.bejiihiu.tuff.threads.internal.runtime.ThreadManagerImpl;
 import kz.bejiihiu.tuff.threads.internal.spi.PoolObservation;
 import kz.bejiihiu.tuff.threads.internal.spi.PoolProbe;
 import kz.bejiihiu.tuff.threads.internal.spi.ThreadManagerRuntime;
@@ -26,8 +28,8 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -155,6 +157,45 @@ class ThreadsSamplerTest {
     }
 
     @Test
+    void threadsListedByAProbeAreAccountedWhateverThePerThreadSwitchSays() throws InterruptedException {
+        final Thread listed = blockedThread("tuff-sampler-probe-listed");
+        final Thread stray = blockedThread("tuff-sampler-stray");
+        listed.start();
+        stray.start();
+        try {
+            // both settings: the publication switch decides what a snapshot carries, never what a
+            // probe observed. before the fix, per-thread off emptied the snapshot list and every
+            // probe-listed pool thread was reported as unknown.
+            for (final boolean perThread : new boolean[] {true, false}) {
+                final ThreadManagerRuntime runtime = this.runtime(perThread);
+                runtime.attachProbe(new ThreadListingProbe(listed));
+                final ThreadsSampler sampler = ThreadsSampler.start(runtime);
+                try {
+                    final List<String> report = ((ThreadManagerImpl) runtime.manager())
+                        .scanUnregistered().stream().map(ThreadSnapshot::name).toList();
+                    assertFalse(report.contains(listed.getName()),
+                        "a thread a probe listed is accounted, per-thread " + perThread + ": " + report);
+                    assertTrue(report.contains(stray.getName()),
+                        "a thread nobody listed is still a finding, per-thread " + perThread + ": " + report);
+
+                    final ThreadsSampler.Sample sample = sampler.sample();
+                    assertNotNull(sample);
+                    assertEquals(perThread, !sample.snapshot().threads().isEmpty(),
+                        "the switch decides what the snapshot carries, per-thread " + perThread);
+                    assertEquals(report.size(), sample.unknownThreads(),
+                        "the published count is the report, not the per thread list");
+                } finally {
+                    sampler.stop();
+                    stop(runtime);
+                }
+            }
+        } finally {
+            listed.interrupt();
+            stray.interrupt();
+        }
+    }
+
+    @Test
     void aCommandOnATickThreadAnswersFromTheCache() throws IOException, InterruptedException {
         final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
         bootstrap.startWith(new ThreadsConfig(this.write("""
@@ -185,15 +226,15 @@ class ThreadsSamplerTest {
     }
 
     @Test
-    void aDisabledLayerNeverStartsTheRefresher() throws IOException {
+    void theRemovedSwitchCannotKeepTheRefresherDown() throws IOException {
         final ThreadsBootstrap bootstrap = new ThreadsBootstrap();
         bootstrap.startWith(new ThreadsConfig(this.write("""
             thread-management:
               enabled: false
             """)));
         try {
-            assertNull(samplerThread(), "the kill switch must not create the refresher");
-            assertNull(bootstrap.currentStatus().snapshot(), "and there is no sample to show");
+            assertNotNull(samplerThread(), "the refresher always runs, so the report always has a sample");
+            assertNotNull(bootstrap.currentStatus().snapshot(), "and there is a sample to show");
         } finally {
             bootstrap.shutdown();
         }
@@ -204,6 +245,44 @@ class ThreadsSamplerTest {
             .create(ThreadManagementSettings.defaults());
         runtime.start();
         return runtime;
+    }
+
+    /**
+     * Starts a layer with an explicit per-thread publication setting.
+     *
+     * @param perThread whether snapshots carry the individual thread list
+     * @return the running runtime
+     */
+    private ThreadManagerRuntime runtime(final boolean perThread) {
+        final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
+        final ThreadManagerRuntime runtime = new DefaultThreadManagerFactory().create(new ThreadManagementSettings(
+            defaults.resources(),
+            defaults.lifecycle(),
+            defaults.regionExecution(),
+            defaults.asyncCompute(),
+            defaults.executionPools(),
+            new ThreadManagementSettings.Metrics(defaults.metrics().perPool(), perThread)
+        ));
+        runtime.start();
+        return runtime;
+    }
+
+    /**
+     * Creates a daemon thread that stays alive until it is interrupted.
+     *
+     * @param name thread name, unique per test
+     * @return the thread, not started yet
+     */
+    private static Thread blockedThread(final String name) {
+        final Thread thread = new Thread(() -> {
+            try {
+                Thread.sleep(60_000L);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+            }
+        }, name);
+        thread.setDaemon(true);
+        return thread;
     }
 
     private static void stop(final ThreadManagerRuntime runtime) {
@@ -243,6 +322,67 @@ class ThreadsSamplerTest {
         @Override
         public PoolObservation observe() {
             return new Reading(new RegionPoolMetrics(3, 4.2d, 9.5d, 4.4d, 12.0d, 19.5d, 1, 100, 2, 40));
+        }
+    }
+
+    /**
+     * Reports one thread as a member of the compute pool, the way a pool owner that owns its own
+     * threads does.
+     */
+    private static final class ThreadListingProbe implements PoolProbe {
+
+        private final Thread thread;
+
+        private ThreadListingProbe(final Thread thread) {
+            this.thread = thread;
+        }
+
+        @Override
+        public PoolId pool() {
+            return PoolId.COMPUTE;
+        }
+
+        @Override
+        public PoolObservation observe() {
+            return new ListedThreads(this.thread);
+        }
+    }
+
+    private record ListedThreads(Thread thread) implements PoolObservation {
+
+        @Override
+        public int aliveThreads() {
+            return 1;
+        }
+
+        @Override
+        public int coreThreads() {
+            return 0;
+        }
+
+        @Override
+        public int activeThreads() {
+            return -1;
+        }
+
+        @Override
+        public int idleThreads() {
+            return -1;
+        }
+
+        @Override
+        public long queuedTasks() {
+            return -1L;
+        }
+
+        @Override
+        public long queueCapacity() {
+            return -1L;
+        }
+
+        @Override
+        public List<Thread> threads() {
+            return List.of(this.thread);
         }
     }
 

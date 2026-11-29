@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Sun, 29 Nov 2026 14:24:21 +0500
+Subject: [PATCH] Tuff: keep the item sanitizer usable without a server
+
+
+diff --git a/src/main/java/io/papermc/paper/util/sanitizer/ItemComponentSanitizer.java b/src/main/java/io/papermc/paper/util/sanitizer/ItemComponentSanitizer.java
+index ebb47d92a9af7e0b2e92403c28a3c6aeca87c1ab..69b23930fccd0d43e1af1515ff2e893496caa64e 100644
+--- a/src/main/java/io/papermc/paper/util/sanitizer/ItemComponentSanitizer.java
++++ b/src/main/java/io/papermc/paper/util/sanitizer/ItemComponentSanitizer.java
+@@ -30,10 +30,14 @@ public final class ItemComponentSanitizer {
+             put(map, DataComponents.LODESTONE_TRACKER, empty(new LodestoneTracker(Optional.empty(), false))); // We need it to be present to keep the glint
+             put(map, DataComponents.POTION_CONTENTS, ItemComponentSanitizer::sanitizePotionContents); // Custom situational serialization
+ 
+-            if (MinecraftServer.getServer().registryAccess().lookupOrThrow(Registries.ENCHANTMENT).size() > 0) {
++            // Tuff start - a server-less encode must not blow up the whole class: tests and tooling
++            // serialize stacks without a running server, and with no server there is no obfuscation
++            // session either, so the enchantment overrides are simply not needed
++            if (MinecraftServer.getServer() != null && MinecraftServer.getServer().registryAccess().lookupOrThrow(Registries.ENCHANTMENT).size() > 0) {
+                 put(map, DataComponents.ENCHANTMENTS, empty(dummyEnchantments())); // We need to keep it present to keep the glint
+                 put(map, DataComponents.STORED_ENCHANTMENTS, empty(dummyEnchantments())); // We need to keep it present to keep the glint
+             }
++            // Tuff end
+         }
+     ).build();
+ 

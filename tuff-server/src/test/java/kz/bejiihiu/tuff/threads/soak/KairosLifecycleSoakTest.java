@@ -52,7 +52,7 @@ class KairosLifecycleSoakTest {
             return thread;
         };
         this.rig = new KairosRig(
-            2, new KairosTuning(true, 4, 1_000, 50, 20L), SoakFixtures.FaultyThreadFactory.normal(), dying
+            2, new KairosTuning(4, 1_000, 50, 20L), SoakFixtures.FaultyThreadFactory.normal(), dying
         );
         final CountDownLatch done = new CountDownLatch(4);
         final long deadline = System.nanoTime();
@@ -80,7 +80,7 @@ class KairosLifecycleSoakTest {
     @Test
     void aSpawnThatThrowsOutOfMemoryKeepsTicksRunning() throws InterruptedException {
         final SoakFixtures.FaultyThreadFactory factory = SoakFixtures.FaultyThreadFactory.failingAfter(1);
-        this.rig = new KairosRig(1, new KairosTuning(true, 4, 5_000, 50, 5L), factory, null);
+        this.rig = new KairosRig(1, new KairosTuning(4, 5_000, 50, 5L), factory, null);
         final CountDownLatch done = new CountDownLatch(3);
         final long deadline = System.nanoTime();
         for (int index = 0; index < 3; ++index) {
@@ -100,7 +100,7 @@ class KairosLifecycleSoakTest {
     @Test
     void haltDuringASpawnLeavesNoLiveThread() throws InterruptedException {
         final SoakFixtures.FaultyThreadFactory factory = SoakFixtures.FaultyThreadFactory.blockingAfter(1);
-        this.rig = new KairosRig(1, new KairosTuning(true, 4, 5_000, 100, 5L), factory, null);
+        this.rig = new KairosRig(1, new KairosTuning(4, 5_000, 100, 5L), factory, null);
         final CountDownLatch done = new CountDownLatch(3);
         final long deadline = System.nanoTime();
         final SoakFixtures.SoakTick pinned =
@@ -130,7 +130,7 @@ class KairosLifecycleSoakTest {
     @Test
     void haltAfterARetireLeavesNoLiveThread() throws InterruptedException {
         this.rig = new KairosRig(
-            1, new KairosTuning(true, 3, 1, 100, 1L), SoakFixtures.FaultyThreadFactory.normal(), null
+            1, new KairosTuning(3, 1, 100, 1L), SoakFixtures.FaultyThreadFactory.normal(), null
         );
         this.rig.start();
         final CountDownLatch done = new CountDownLatch(3);
@@ -151,7 +151,7 @@ class KairosLifecycleSoakTest {
 
     @Test
     void repeatedHaltIsIdempotentAndAlwaysConverges() throws InterruptedException {
-        this.rig = new KairosRig(2, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null);
+        this.rig = new KairosRig(2, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null);
         this.rig.start();
         final CountDownLatch started = new CountDownLatch(1);
         this.rig.tick("looping", System.nanoTime(), 50, 0L, millis(1L), started, null);
@@ -180,12 +180,12 @@ class KairosLifecycleSoakTest {
 
     @Test
     void noThreadIsStartedAfterHaltReturns() throws InterruptedException {
-        this.rig = new KairosRig(2, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null);
+        this.rig = new KairosRig(2, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null);
         this.rig.start();
         this.rig.haltAndJoin(15_000L);
         final int created = this.rig.threads().created().size();
         final int starts = this.rig.threads().starts();
-        assertEquals(2, created, "a fixed fund of two allocates exactly two threads");
+        assertEquals(2, created, "the fund starts exactly its floor when nothing is due");
 
         final CountDownLatch never = new CountDownLatch(1);
         for (int index = 0; index < 4; ++index) {
@@ -204,8 +204,8 @@ class KairosLifecycleSoakTest {
     }
 
     @Test
-    void reArmingTheGateStartsAFreshFund() throws InterruptedException {
-        this.rig = new KairosRig(1, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null);
+    void aStoppedFundCanBeFollowedByAFreshOne() throws InterruptedException {
+        this.rig = new KairosRig(1, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null);
         this.rig.start();
         this.rig.haltAndJoin(15_000L);
         final List<Thread> firstGeneration = List.copyOf(this.rig.threads().created());
@@ -213,7 +213,7 @@ class KairosLifecycleSoakTest {
         KairosGate.disarm();
 
         final KairosRig second = new KairosRig(
-            2, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null
+            2, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null
         );
         try {
             second.start();
@@ -221,9 +221,9 @@ class KairosLifecycleSoakTest {
             for (int index = 0; index < 2; ++index) {
                 second.tick("fresh-" + index, System.nanoTime(), 0, 0L, 0L, done, null);
             }
-            assertTrue(done.await(10L, TimeUnit.SECONDS), "a re-armed gate must start a working fund");
+            assertTrue(done.await(10L, TimeUnit.SECONDS), "a fresh start must produce a working fund");
             assertEquals(2, second.scheduler().liveThreads());
-            assertTrue(KairosGate.armed(), "the gate stays armed while the second fund runs");
+            assertEquals(2, second.scheduler().snapshot().minThreads(), "the second fund keeps its own floor");
         } finally {
             second.close();
         }

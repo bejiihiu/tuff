@@ -25,7 +25,7 @@ class AdaptiveConcurrencyScenarioTest {
     void slowTasksWithGrowingQueueGrowThePool() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
+            controller(settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d), clock, 2);
 
         for (int window = 0; window < 5; window++) {
             clock.advance(WINDOW);
@@ -44,7 +44,7 @@ class AdaptiveConcurrencyScenarioTest {
     void fastTasksWithEmptyQueueShrinkThePool() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 8);
+            controller(settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 8);
 
         for (int window = 0; window < 6; window++) {
             clock.advance(WINDOW);
@@ -61,7 +61,7 @@ class AdaptiveConcurrencyScenarioTest {
     void lowCpuBudgetBlocksGrowth() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller = new AimdAdaptiveConcurrencyController(
-            settings(automatic(1, 8), true, 1, 8, 2, 0.5d, 0.5d, 0.8d),
+            settings(automatic(1, 8), 1, 8, 2, 0.5d, 0.5d, 0.8d),
             clock,
             2,
             AdaptiveTestSupport.PROCESSORS,
@@ -84,7 +84,7 @@ class AdaptiveConcurrencyScenarioTest {
     void sawtoothLoadDoesNotOscillate() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(2, 16), true, 2, 16, 1, 0.25d, 0.5d, 0.8d), clock, 6);
+            controller(settings(automatic(2, 16), 2, 16, 1, 0.25d, 0.5d, 0.8d), clock, 6);
 
         final List<Integer> limits = new ArrayList<>();
         for (int cycle = 0; cycle < 10; cycle++) {
@@ -116,7 +116,7 @@ class AdaptiveConcurrencyScenarioTest {
     void noisyLoadAroundTheBoundaryHoldsTheLimit() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 4, 0.5d, 0.5d, 0.8d), clock, 4);
+            controller(settings(automatic(1, 8), 1, 8, 4, 0.5d, 0.5d, 0.8d), clock, 4);
 
         // wait is between the growth ratio and the shrink ratio: the dead band must absorb it
         for (int window = 0; window < 10; window++) {
@@ -133,7 +133,7 @@ class AdaptiveConcurrencyScenarioTest {
     void latencyPressureShrinksWithinOneWindow() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 16), true, 1, 16, 2, 0.5d, 0.5d, 0.8d), clock, 16);
+            controller(settings(automatic(1, 16), 1, 16, 2, 0.5d, 0.5d, 0.8d), clock, 16);
 
         clock.advance(WINDOW);
         feed(controller, 160, 900L, 100L);
@@ -147,7 +147,7 @@ class AdaptiveConcurrencyScenarioTest {
     void recoveryAfterIdleIsGradual() {
         final TestComputeClock clock = new TestComputeClock();
         final AimdAdaptiveConcurrencyController controller =
-            controller(settings(automatic(1, 8), true, 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 8);
+            controller(settings(automatic(1, 8), 1, 8, 1, 0.5d, 0.5d, 0.8d), clock, 8);
 
         for (int window = 0; window < 5; window++) {
             clock.advance(WINDOW);

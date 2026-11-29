@@ -42,6 +42,8 @@ final class SuiteRunner {
         final List<Map<String, Object>> plan = plan(options);
         final Map<String, Object> planDocument = new LinkedHashMap<>();
         planDocument.put("bench_id", identity.benchId());
+        planDocument.put("profile", options.profile.cli());
+        planDocument.put("scenario_sha256", options.scenarioSha256());
         planDocument.put("seed", options.seed);
         planDocument.put("blocks", options.blocks);
         planDocument.put("arms", options.suiteArms.stream().map(Arm::label).toList());
@@ -104,7 +106,10 @@ final class SuiteRunner {
                 entry.put("block", block);
                 entry.put("ordinal", ordinal);
                 entry.put("arm", arm.label());
+                entry.put("scheduler", arm.scheduler());
+                entry.put("role", arm.role().name());
                 entry.put("profile", options.profile.cli());
+                entry.put("scenario_sha256", options.scenarioSha256());
                 entry.put("run_id", String.format(
                     Locale.ROOT, "%s-%s-%02d", arm.label(), options.profile.cli(), ordinal
                 ));

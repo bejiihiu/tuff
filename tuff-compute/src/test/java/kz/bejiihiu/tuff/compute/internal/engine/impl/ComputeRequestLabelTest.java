@@ -73,7 +73,7 @@ class ComputeRequestLabelTest {
     @Test
     void handleExposesTheLabelAndToStringRendersIt() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).virtualLane(true, true, 2, Duration.ofMillis(50L), 64).build(),
+            settings().fixedWorkers(1).virtualLane(2, Duration.ofMillis(50L), 64).build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch started = new CountDownLatch(1);
@@ -115,7 +115,7 @@ class ComputeRequestLabelTest {
     @Test
     void queuedHandleToStringHasNoExecutionTime() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).virtualLane(true, true, 1, Duration.ofMillis(50L), 64).build(),
+            settings().fixedWorkers(1).virtualLane(1, Duration.ofMillis(50L), 64).build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch first = new CountDownLatch(1);

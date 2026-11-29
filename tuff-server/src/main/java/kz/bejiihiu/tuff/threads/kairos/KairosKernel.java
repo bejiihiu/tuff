@@ -9,10 +9,9 @@ package kz.bejiihiu.tuff.threads.kairos;
  * limit changes how many threads exist, while every field here changes what a tick body does, and
  * each of them has its own load test in the rollout plan.
  *
- * <p>All of them default to the stock behaviour of the ported earliest-deadline-first queue: one tick
- * body per acquisition with the whole backlog written off, no local backlogs, no stealing, no lease
- * warning and no per-tick recording. A server that opts into Kairos therefore keeps Folia's semantics
- * unless the operator asks for more.
+ * <p>The defaults are the active set the project ships: a bounded catch-up, a small soft affinity
+ * queue, stealing of kept ticks once they are late, and no per-tick recording. A server that selects
+ * Kairos therefore gets catch-up and soft affinity without editing the file.
  *
  * <p>The values are read once when the scheduler starts. Changing any of them needs a restart,
  * exactly like the rest of the section.
@@ -84,16 +83,17 @@ public record KairosKernel(
     }
 
     /**
-     * Returns the stock behaviour: Folia's single queue, one tick body per acquisition, no recording.
+     * Returns the shipped knobs: a four body catch-up inside fifty milliseconds, a 256 tick soft
+     * affinity queue that another runner may steal once a tick is three milliseconds late, no lease
+     * warning and no recording.
      *
-     * <p>The budget is the documented default of {@code catch-up.budget-millis} even though nothing can
-     * use it while the cap is one; keeping the two in step means a file that only raises the cap also
-     * gets the documented budget instead of a surprise zero.
+     * <p>The budget is the documented default of {@code catch-up.budget-millis}; keeping it in step
+     * with the cap means a file that only changes one of them still gets a usable pair.
      *
      * @return the default knobs, never {@code null}
      */
     public static KairosKernel defaults() {
-        return new KairosKernel(1, 50, 0, 3, 0, false);
+        return new KairosKernel(4, 50, 256, 3, 0, false);
     }
 
     /**

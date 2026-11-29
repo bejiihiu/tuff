@@ -27,7 +27,7 @@ class ReliefTriggerTest {
 
     @Test
     void aWindowOpensOnlyAfterTheConfiguredRunOfOverruns() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
 
         fixture.feed.overrun(1L);
@@ -47,7 +47,7 @@ class ReliefTriggerTest {
 
     @Test
     void aCalmBodyResetsTheEnterCounter() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
 
         fixture.feed.overrun(1L);
@@ -63,7 +63,7 @@ class ReliefTriggerTest {
 
     @Test
     void theWindowClosesOnlyAfterTheConfiguredRunOfCalmBodies() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         fixture.openWindow(1L);
 
@@ -83,7 +83,7 @@ class ReliefTriggerTest {
 
     @Test
     void anOverrunRestartsTheCalmRun() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         fixture.openWindow(1L);
 
@@ -102,7 +102,7 @@ class ReliefTriggerTest {
 
     @Test
     void theCooldownBlocksTheNextWindow() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         fixture.openWindow(1L);
         fixture.closeWindow(1L);
@@ -124,7 +124,6 @@ class ReliefTriggerTest {
     @Test
     void thePerRegionRateBlocksAWindowEvenAfterTheCooldown() {
         final RegionReliefSettings.Trigger policy = new RegionReliefSettings.Trigger(
-            true,
             Duration.ofMillis(40L),
             3,
             6,
@@ -156,7 +155,7 @@ class ReliefTriggerTest {
 
     @Test
     void regionsKeepIndependentState() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
 
         fixture.openWindow(1L);
@@ -176,42 +175,44 @@ class ReliefTriggerTest {
     }
 
     @Test
-    void aDisabledTriggerCallsNothingAndCountsNothing() {
-        final Fixture fixture = new Fixture(disabled());
+    void aRunOfOverrunsOpensAWindow() {
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
+
+        for (int body = 0; body < 3; body++) {
+            fixture.feed.overrun(1L);
+        }
+
+        assertTrue(fixture.trigger.enabled(), "there is no off state to reach");
+        assertEquals(1, recorder.opened.size(), "a run of overruns opens a window");
+        final ReliefTriggerSnapshot snapshot = fixture.trigger.snapshot();
+        assertTrue(snapshot.enabled());
+        assertEquals(1, snapshot.regions());
+        assertEquals(1L, snapshot.windowsEntered());
+        assertEquals(3L, snapshot.overrunBodies());
+    }
+
+    @Test
+    void aClosedTriggerIgnoresTheFeedAndCountsNothing() {
+        final Fixture fixture = new Fixture(policy());
+        final Recorder recorder = fixture.register(new Recorder("recorder"));
+        fixture.trigger.close();
 
         for (int body = 0; body < 10; body++) {
             fixture.feed.overrun(1L);
         }
 
         assertTrue(recorder.opened.isEmpty());
+        assertFalse(fixture.trigger.enabled(), "only shutdown closes the trigger");
         final ReliefTriggerSnapshot snapshot = fixture.trigger.snapshot();
-        assertFalse(snapshot.enabled());
         assertEquals(0, snapshot.regions());
         assertEquals(0L, snapshot.windowsEntered());
         assertEquals(0L, snapshot.overrunBodies());
-        assertEquals(0L, snapshot.calmBodies());
-    }
-
-    @Test
-    void aTriggerArmedWithoutReliefStaysOff() {
-        final MutableClock clock = new MutableClock(1_000_000_000L);
-        final ReliefTrigger trigger = new ReliefTrigger(enabled(), false, clock);
-        final Recorder recorder = new Recorder("recorder");
-        assertTrue(trigger.register(recorder));
-
-        final Feed feed = new Feed(trigger, clock);
-        feed.overrun(1L);
-        feed.overrun(1L);
-        feed.overrun(1L);
-
-        assertTrue(recorder.opened.isEmpty(), "with relief off, a window would only move work to the end of a tick");
-        assertFalse(trigger.enabled());
     }
 
     @Test
     void noUnitsStillMeansTheMetricsMove() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
 
         fixture.openWindow(1L);
         fixture.feed.calm(1L);
@@ -228,7 +229,7 @@ class ReliefTriggerTest {
 
     @Test
     void aThrowingUnitIsIsolatedAndTheFeedKeepsGoing() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         assertTrue(fixture.trigger.register(new ReliefUnit() {
             @Override
@@ -260,7 +261,7 @@ class ReliefTriggerTest {
 
     @Test
     void theCallbackRunsOnTheThreadThatProducedTheBody() throws Exception {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         final Thread regionThread = new Thread(() -> fixture.openWindow(4L), "test-region-4");
 
@@ -275,7 +276,7 @@ class ReliefTriggerTest {
 
     @Test
     void aDeadlineMissAloneCountsAsAnOverrun() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
 
         for (int body = 0; body < 3; body++) {
@@ -287,7 +288,7 @@ class ReliefTriggerTest {
 
     @Test
     void aLateStartAloneCountsAsAnOverrun() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
 
         for (int body = 0; body < 3; body++) {
@@ -299,7 +300,7 @@ class ReliefTriggerTest {
 
     @Test
     void theGlobalTickNeverOpensAWindow() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
 
         for (int body = 0; body < 5; body++) {
@@ -312,7 +313,7 @@ class ReliefTriggerTest {
 
     @Test
     void aStoppedRegionIsForgottenAndItsWindowIsAbandoned() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         fixture.openWindow(1L);
 
@@ -330,7 +331,7 @@ class ReliefTriggerTest {
 
     @Test
     void unregisterStopsTheCallbacks() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         final Recorder recorder = fixture.register(new Recorder("recorder"));
         assertTrue(fixture.trigger.unregister(recorder));
 
@@ -342,7 +343,7 @@ class ReliefTriggerTest {
 
     @Test
     void theSnapshotListsTheBusiestRegionsFirst() {
-        final Fixture fixture = new Fixture(enabled());
+        final Fixture fixture = new Fixture(policy());
         fixture.feed.overrun(9L);
         fixture.feed.overrun(9L);
         fixture.feed.overrun(3L);
@@ -355,9 +356,8 @@ class ReliefTriggerTest {
         assertEquals(9L, offenders.get(1).regionId());
     }
 
-    private static RegionReliefSettings.Trigger enabled() {
+    private static RegionReliefSettings.Trigger policy() {
         return new RegionReliefSettings.Trigger(
-            true,
             Duration.ofMillis(40L),
             3,
             6,
@@ -365,20 +365,6 @@ class ReliefTriggerTest {
             4,
             Duration.ofMinutes(5L),
             Duration.ofSeconds(10L)
-        );
-    }
-
-    private static RegionReliefSettings.Trigger disabled() {
-        final RegionReliefSettings.Trigger defaults = RegionReliefSettings.Trigger.defaults();
-        return new RegionReliefSettings.Trigger(
-            false,
-            defaults.overrun(),
-            defaults.enterOverruns(),
-            defaults.exitCalm(),
-            defaults.cooldown(),
-            defaults.maxWindows(),
-            defaults.rateWindow(),
-            defaults.staleAfter()
         );
     }
 
@@ -392,7 +378,7 @@ class ReliefTriggerTest {
         private final Feed feed;
 
         private Fixture(final RegionReliefSettings.Trigger settings) {
-            this.trigger = new ReliefTrigger(settings, true, this.clock);
+            this.trigger = new ReliefTrigger(settings, this.clock);
             this.feed = new Feed(this.trigger, this.clock);
         }
 

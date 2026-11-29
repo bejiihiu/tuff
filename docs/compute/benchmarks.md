@@ -424,7 +424,7 @@ second because the pump's quota claim lost against a pool-wide cap; now a satura
 pool spills nearly everything, the lane runs NORMAL work at its own 64-way concurrency, and a
 blocking backlog goes 7.4x faster with a queue wait an order of magnitude shorter. The shape is
 unchanged in one respect: spill only helps because the tasks block. A CPU-bound `NORMAL` backlog still
-gains nothing from virtual threads and should keep `normal-spill: false`.
+gains nothing from virtual threads, so its spill triggers should stay high.
 
 The number is a steady state under a bounded producer (see *Harness bounds*). Without the in-flight
 window the harness outran the lane, grew the queue across iterations and died with `OutOfMemoryError`.

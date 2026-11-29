@@ -14,6 +14,8 @@ import kz.bejiihiu.tuff.threads.ResourceSnapshot;
 import kz.bejiihiu.tuff.threads.SaturationReport;
 import kz.bejiihiu.tuff.threads.SheddingReport;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
+import kz.bejiihiu.tuff.threads.kairos.KairosGate;
+import kz.bejiihiu.tuff.threads.kairos.KairosScheduler;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureController;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureSnapshot;
 import kz.bejiihiu.tuff.threads.pressure.TickSignal;
@@ -32,14 +34,24 @@ class ThreadsReportTest {
     }
 
     @Test
-    void aDisabledLayerExplainsHowToEnableIt() {
-        final List<String> lines = ThreadsReport.overview(
-            ThreadsStatus.disabled(ThreadManagementSettings.defaults())
+    void aFailedLayerStillShowsTheRunningKairosFund() throws InterruptedException {
+        KairosGate.arm();
+        final KairosScheduler fund = new KairosScheduler(
+            1, Thread.ofPlatform().daemon().name("tuff-report-fund").factory(), tick -> 0L
         );
+        try {
+            fund.start();
+            final List<String> lines = ThreadsReport.overview(
+                ThreadsStatus.failed().withKairos(fund.snapshot())
+            );
 
-        assertContains(lines, "disabled in config/tuff.yml");
-        assertContains(lines, "thread-management.enabled: false");
-        assertContains(lines, "restart the server");
+            assertContains(lines, "\"Tuff/Threads\" logger");
+            assertContains(lines, "scheduler: kairos - elastic fund");
+        } finally {
+            fund.halt();
+            fund.join(5_000L);
+            KairosGate.disarm();
+        }
     }
 
     @Test
@@ -58,7 +70,7 @@ class ThreadsReportTest {
     void aRunningLayerListsEveryPoolWithCoverageAndCounts() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(12)));
 
-        assertTrue(text.contains("running, all pools observed only"), text);
+        assertTrue(text.contains("running, some pools managed"), text);
         assertTrue(text.contains("8 usable after the reserve, 1 reserved"), text);
         assertTrue(text.contains("region-execution"), text);
         assertTrue(text.contains("L1"), text);
@@ -85,7 +97,7 @@ class ThreadsReportTest {
             Instant.EPOCH, 8, 1, 4, 0, 0, 4, 0.0d, 0.0d, -1.0d, List.of(pool), List.of(), Set.of()
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, true, null
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -96,12 +108,28 @@ class ThreadsReportTest {
     }
 
     @Test
-    void disabledMetricsReportTheUnknownThreadCountAsUnavailable() {
-        final String text = String.join("\n", ThreadsReport.overview(runningStatus(-1, false)));
+    void anEdfResizingLimitIsALimitationNotADegradation() {
+        final ResourceSnapshot snapshot = new ResourceSnapshot(
+            Instant.EPOCH, 8, 1, 4, 0, 4, 4, 0.0d, 0.0d, -1.0d, List.of(), List.of(),
+            Set.of(DegradedReason.SCHEDULER_LIMITATION)
+        );
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 412L, null
+        );
 
-        assertTrue(text.contains("unknown threads: n/a (metrics collection is disabled)"), text);
-        assertTrue(text.contains("metrics: disabled"), text);
-        assertTrue(text.contains("degraded: unknown (metrics are disabled)"), text);
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("degraded: none"), "a resizing limit is not a fault: " + text);
+        assertTrue(text.contains("limitation: SCHEDULER_LIMITATION (the region scheduler cannot resize its "
+            + "thread arrays)"), text);
+    }
+
+    @Test
+    void anUnmeasuredThreadCountIsPrintedAsNA() {
+        final String text = String.join("\n", ThreadsReport.overview(runningStatus(-1)));
+
+        assertTrue(text.contains("unknown threads: n/a (no sample yet)"), text);
+        assertFalse(text.contains("metrics: disabled"), "there is no metrics switch left to report");
     }
 
     @Test
@@ -120,7 +148,7 @@ class ThreadsReportTest {
             Set.of(DegradedReason.OBSERVE_ONLY)
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, true, null
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -139,17 +167,35 @@ class ThreadsReportTest {
     }
 
     @Test
-    void tickPressureIsDisabledInTheShippedConfiguration() {
+    void tickPressureIsAlwaysArmedInTheShippedConfiguration() {
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING,
+            ThreadManagementSettings.defaults(),
+            runningStatus(0).snapshot(),
+            0,
+            412L,
+            unmeasuredPressure()
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("pressure: enabled, waiting for a region reading"), text);
+        assertFalse(text.contains("pressure: disabled"), "there is no switch that turns the policy off");
+    }
+
+    @Test
+    void aStatusWithoutAPressurePassSaysSoInsteadOfInventingASignal() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(0)));
 
-        assertTrue(text.contains("pressure: disabled"), text);
-        assertTrue(text.contains("async-compute.tick-pressure.enabled: false"), text);
+        assertTrue(text.contains("pressure: enabled, no pass happened yet"), text);
+        assertFalse(text.contains("waiting for a region reading"),
+            "no pass and a pass without a signal are different statements: " + text);
     }
 
     @Test
     void tickPressurePrintsTheReserveTheSignalAndTheReason() {
         final TickPressureSnapshot pressure = new TickPressureSnapshot(
-            true,
+            TickPressureSnapshot.Application.APPLIED,
             TickPressureController.State.PRESSURE,
             2,
             2,
@@ -166,7 +212,6 @@ class ThreadsReportTest {
             runningStatus(0).snapshot(),
             0,
             412L,
-            true,
             pressure
         );
 
@@ -179,15 +224,73 @@ class ThreadsReportTest {
     }
 
     @Test
-    void enabledTickPressureWithoutASignalSaysItIsWaiting() {
+    void aFixedPoolPressureLineNeverClaimsAnAppliedBudget() {
+        final TickPressureSnapshot pressure = new TickPressureSnapshot(
+            TickPressureSnapshot.Application.FIXED_POOL,
+            TickPressureController.State.PRESSURE,
+            1,
+            2,
+            7,
+            8,
+            7,
+            8,
+            TickPressureController.Reason.LAG_ENTER,
+            new TickSignal(true, 4, 0.5d, 17.2d, 41.0d)
+        );
         final ThreadsStatus status = new ThreadsStatus(
             ThreadsStatus.State.RUNNING,
             settingsWithPressure(),
             runningStatus(0).snapshot(),
             0,
             412L,
-            true,
-            null
+            pressure
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("pressure: yielding, reserve 1 of 2 core(s), not applied: the pool runs a "
+            + "fixed worker count, so the budget cannot move it"), text);
+        assertFalse(text.contains("applied of"), "a fixed pool cannot apply a budget: " + text);
+    }
+
+    @Test
+    void anUnboundPressureLineSaysWhyNothingHappened() {
+        final TickPressureSnapshot pressure = new TickPressureSnapshot(
+            TickPressureSnapshot.Application.UNBOUND,
+            TickPressureController.State.PRESSURE,
+            1,
+            2,
+            7,
+            8,
+            7,
+            8,
+            TickPressureController.Reason.LAG_ENTER,
+            new TickSignal(true, 4, 0.5d, 17.2d, 41.0d)
+        );
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING,
+            settingsWithPressure(),
+            runningStatus(0).snapshot(),
+            0,
+            412L,
+            pressure
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("not applied: no managed compute pool is bound"), text);
+        assertFalse(text.contains("applied of"), text);
+    }
+
+    @Test
+    void aPassWithoutARegionSignalSaysItIsWaiting() {
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING,
+            settingsWithPressure(),
+            runningStatus(0).snapshot(),
+            0,
+            412L,
+            unmeasuredPressure()
         );
 
         assertTrue(
@@ -198,7 +301,7 @@ class ThreadsReportTest {
     @Test
     void theReserveLineExplainsTheCriticalReserveAndTheShed() {
         final SheddingReport report = new SheddingReport(
-            2, true, SheddingReport.State.SHEDDING, 1, List.of(PoolId.COMPUTE),
+            2, SheddingReport.State.SHEDDING, 1, List.of(PoolId.COMPUTE),
             "load shedding withholding 1 core(s) from compute while a critical pool waits; "
                 + "2 core(s) held for the critical lanes"
         );
@@ -207,8 +310,7 @@ class ThreadsReportTest {
         );
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         final ThreadManagementSettings settings = new ThreadManagementSettings(
-            defaults.enabled(),
-            new ThreadManagementSettings.Resources(true, 1, -1, true),
+            new ThreadManagementSettings.Resources(1, -1),
             defaults.lifecycle(),
             defaults.regionExecution(),
             defaults.asyncCompute(),
@@ -216,7 +318,7 @@ class ThreadsReportTest {
             defaults.metrics()
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -226,20 +328,19 @@ class ThreadsReportTest {
     }
 
     @Test
-    void theReserveLineSaysWhenSheddingIsOff() {
+    void theReserveLinePrintsTheReportWithoutAnOffState() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(0)));
 
-        assertTrue(
-            text.contains("reserve: 0 core(s) held for the critical lanes; load shedding off "
-                + "(thread-management.resources.load-shedding: false)"),
-            text
-        );
+        // the hand-built snapshot carries the "nothing held" report; there is no "off" branch left to
+        // reach, because the policy is evaluated on every admission
+        assertTrue(text.contains("reserve: no critical reserve, load shedding dormant"), text);
+        assertFalse(text.contains("load shedding off"), text);
     }
 
     @Test
     void aDormantSheddingPolicySaysWhyItCannotFire() {
         final SheddingReport dormant = new SheddingReport(
-            1, true, SheddingReport.State.DORMANT, 0, List.of(),
+            1, SheddingReport.State.DORMANT, 0, List.of(),
             "1 core(s) held for the critical lanes; load shedding on but dormant: no critical pool can "
                 + "lease capacity (region and network are at most L2), so the trigger cannot fire"
         );
@@ -247,7 +348,7 @@ class ThreadsReportTest {
             Instant.EPOCH, 8, 1, 4, 0, 4, 4, 0.0d, 0.0d, -1.0d, List.of(), List.of(), Set.of(), dormant
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, settingsWithShedding(), snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, settingsWithShedding(), snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -260,19 +361,18 @@ class ThreadsReportTest {
     void anEmptyPoolListWithPerPoolOffIsNotReportedAsNoPools() {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         final ThreadManagementSettings settings = new ThreadManagementSettings(
-            defaults.enabled(),
             defaults.resources(),
             defaults.lifecycle(),
             defaults.regionExecution(),
             defaults.asyncCompute(),
             defaults.executionPools(),
-            new ThreadManagementSettings.Metrics(true, false, true)
+            new ThreadManagementSettings.Metrics(false, true)
         );
         final ResourceSnapshot snapshot = new ResourceSnapshot(
             Instant.EPOCH, 8, 1, 2, 1, 1, 2, 0.0d, 0.0d, -1.0d, List.of(), List.of(), Set.of()
         );
         final ThreadsStatus status = new ThreadsStatus(
-            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, true, null
+            ThreadsStatus.State.RUNNING, settings, snapshot, 0, 412L, null
         );
 
         final String text = String.join("\n", ThreadsReport.overview(status));
@@ -284,8 +384,7 @@ class ThreadsReportTest {
     private static ThreadManagementSettings settingsWithShedding() {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         return new ThreadManagementSettings(
-            defaults.enabled(),
-            new ThreadManagementSettings.Resources(true, 1, -1, true),
+            new ThreadManagementSettings.Resources(1, -1),
             defaults.lifecycle(),
             defaults.regionExecution(),
             defaults.asyncCompute(),
@@ -297,23 +396,41 @@ class ThreadsReportTest {
     private static ThreadManagementSettings settingsWithPressure() {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
         final ThreadManagementSettings.AsyncCompute.TickPressure policy =
-            new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
+            new ThreadManagementSettings.AsyncCompute.TickPressure(0.25d, 19.0d, 19.5d, 3, 5, 2, 1);
         return new ThreadManagementSettings(
-            defaults.enabled(),
             defaults.resources(),
             defaults.lifecycle(),
             defaults.regionExecution(),
-            new ThreadManagementSettings.AsyncCompute(false, -1, policy),
+            new ThreadManagementSettings.AsyncCompute(policy),
             defaults.executionPools(),
             defaults.metrics()
         );
     }
 
-    private static ThreadsStatus runningStatus(final int unregisteredThreads) {
-        return runningStatus(unregisteredThreads, true);
+    /**
+     * A decision that was made on a pass whose region summary could not be read.
+     *
+     * <p>This is what a shipped configuration publishes before the first real region reading, and it
+     * is the state that must not be confused with "the policy is off".
+     *
+     * @return the published decision
+     */
+    private static TickPressureSnapshot unmeasuredPressure() {
+        return new TickPressureSnapshot(
+            TickPressureSnapshot.Application.APPLIED,
+            TickPressureController.State.NORMAL,
+            0,
+            2,
+            8,
+            8,
+            8,
+            8,
+            TickPressureController.Reason.SIGNAL_UNAVAILABLE,
+            TickSignal.unknown()
+        );
     }
 
-    private static ThreadsStatus runningStatus(final int unregisteredThreads, final boolean metricsEnabled) {
+    private static ThreadsStatus runningStatus(final int unregisteredThreads) {
         final PoolSpec spec = PoolSpec.observeOnly(
             PoolId.REGION_EXECUTION, PoolKind.REGION_EXECUTION, "folia", "region tick execution"
         );
@@ -342,7 +459,6 @@ class ThreadsReportTest {
             snapshot,
             unregisteredThreads,
             412L,
-            metricsEnabled,
             null
         );
     }

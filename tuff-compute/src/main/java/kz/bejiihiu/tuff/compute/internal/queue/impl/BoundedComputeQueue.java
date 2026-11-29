@@ -54,12 +54,12 @@ import org.jspecify.annotations.Nullable;
  * only move one entry by one level, and the sequence tie break keeps the result deterministic.
  *
  * <p>Nothing leaves the queue unnoticed. Every path that removes an entry hands it back to the
- * scheduler: {@link #poll(ConsumerAdmission)} and {@link #steal(int, ConsumerAdmission)} return it,
- * {@link #remove(QueueEntry)} reports it, {@link #drainTo(Collection, int)},
- * {@link #drainExpired(long, Collection)}, {@link #clear()} and {@link #unregisterConsumer(String)}
- * return collections, and a {@link OverflowPolicy#DROP_OLDEST} eviction reports the entry to the
- * installed {@link EvictionListener} on the offering thread before {@code offer} returns. The queue
- * never completes a handle, because only the scheduler owns the futures.
+ * scheduler: {@link #poll(ConsumerAdmission)} returns it, {@link #remove(QueueEntry)} reports it,
+ * {@link #drainTo(Collection, int)}, {@link #drainExpired(long, Collection)}, {@link #clear()} and
+ * {@link #unregisterConsumer(String)} return collections, and a
+ * {@link OverflowPolicy#DROP_OLDEST} eviction reports the entry to the installed
+ * {@link EvictionListener} on the offering thread before {@code offer} returns. The queue never
+ * completes a handle, because only the scheduler owns the futures.
  *
  * <p>The hot path takes no locks. Producers and consumers only use compare and set on counters,
  * {@link java.util.concurrent.ConcurrentSkipListMap} operations and a volatile snapshot of the
@@ -131,10 +131,8 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
     private final int capacity;
     private final ConsumerPolicy defaultPolicy;
     private final ComputeSettings.Scheduling.Strategy strategy;
-    private final boolean priorityAging;
     private final long agingIntervalNanos;
     private final int maxAgingBoost;
-    private final boolean workStealing;
     private final ComputeClock clock;
 
     private final ConcurrentHashMap<String, ConsumerState> consumers = new ConcurrentHashMap<>();
@@ -196,7 +194,7 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
      * Creates a queue with explicit values.
      *
      * @param capacity      global bound on queued tasks, at least {@code 1}
-     * @param scheduling    dispatch strategy, aging and work stealing options
+     * @param scheduling    dispatch strategy and aging options
      * @param defaultPolicy policy used for consumers that were never registered explicitly
      * @param clock         monotonic clock used for aging and snapshot timestamps
      * @throws NullPointerException     if an argument is {@code null}
@@ -213,10 +211,8 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
         this.defaultPolicy = Objects.requireNonNull(defaultPolicy, "defaultPolicy");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.strategy = scheduling.strategy();
-        this.priorityAging = scheduling.priorityAging();
         this.agingIntervalNanos = toNanosSaturated(scheduling.agingInterval());
         this.maxAgingBoost = scheduling.maxAgingBoost();
-        this.workStealing = scheduling.workStealing();
         for (int level = 0; level < LEVELS; level++) {
             this.levelCounts[level] = new AtomicInteger();
         }
@@ -354,47 +350,6 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
             this.charge(candidate.owner);
             return candidate.entry();
         }
-    }
-
-    @Override
-    public @Nullable QueueEntry steal(final int thiefIndex, final ConsumerAdmission admission) {
-        return this.steal(thiefIndex, Lane.PLATFORM, ALL_LEVELS, admission);
-    }
-
-    @Override
-    public @Nullable QueueEntry steal(
-        final int thiefIndex,
-        final Lane lane,
-        final int levelMask,
-        final ConsumerAdmission admission
-    ) {
-        Objects.requireNonNull(lane, "lane");
-        Objects.requireNonNull(admission, "admission");
-        if (!this.workStealing) {
-            return null;
-        }
-        final ConsumerState[] snapshot = this.streams;
-        final int length = snapshot.length;
-        if (length == 0) {
-            return null;
-        }
-        // start at a different victim for every thief so idle workers do not all hammer the same
-        // stream; the rotation is stable because it only depends on the index.
-        final int start = Math.floorMod(thiefIndex, length);
-        for (int offset = 0; offset < length; offset++) {
-            final ConsumerState state = snapshot[(start + offset) % length];
-            if (state.queued.get() == 0 || !admission.admits(state.id)) {
-                continue;
-            }
-            final Node candidate = this.nextFrom(state, this.clock.nanoTime(), levelMask);
-            if (candidate == null || !candidate.claim()) {
-                continue;
-            }
-            this.unlink(candidate);
-            this.charge(state);
-            return candidate.entry();
-        }
-        return null;
     }
 
     @Override
@@ -991,15 +946,15 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
     /**
      * Computes the effective priority of an entry at the given instant.
      *
+     * <p>Aging is unconditional: one boost per elapsed interval, capped at the configured maximum,
+     * so a consumer that only submits low priority work cannot starve.
+     *
      * @param node     queued node
      * @param nowNanos current clock reading
      * @return the submitted level plus one boost per aging interval, clamped to the top level
      */
     private int effectiveLevel(final Node node, final long nowNanos) {
         final int base = node.level;
-        if (!this.priorityAging) {
-            return base;
-        }
         final long waited = nowNanos - node.submittedAtNanos();
         if (waited <= 0L) {
             return base;

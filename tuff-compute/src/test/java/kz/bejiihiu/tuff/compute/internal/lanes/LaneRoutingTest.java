@@ -41,7 +41,7 @@ class LaneRoutingTest {
     void lowPriorityAlwaysRunsOnVirtualThreads() throws Exception {
         final SettingsBuilder settings = SettingsBuilder.of("low-virtual")
             .fixedWorkers(4)
-            .virtualLane(true, true, 8, millis(50L), 64);
+            .virtualLane(8, millis(50L), 64);
         final AsyncComputeScheduler compute = start(settings);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         final CountDownLatch started = new CountDownLatch(4);
@@ -85,23 +85,17 @@ class LaneRoutingTest {
     }
 
     @Test
-    void lowFallsBackToPlatformWhenTheLaneIsDisabled() throws Exception {
-        this.assertLowRunsOnPlatform(SettingsBuilder.of("no-lane").fixedWorkers(2).noVirtualLane(), false);
-    }
-
-    @Test
-    void lowFallsBackToPlatformWhenLowRoutingIsOff() throws Exception {
-        final SettingsBuilder settings = SettingsBuilder.of("low-off")
-            .fixedWorkers(2)
-            .virtualLane(false, true, 4, millis(50L), 64);
-        this.assertLowRunsOnPlatform(settings, true);
+    void lowAlwaysRunsOnTheVirtualLaneWhateverTheRemovedSwitchesSay() throws Exception {
+        // both settings still pass the deprecated lane switches; neither can route LOW to the platform
+        this.assertLowAlwaysRunsOnTheLane(SettingsBuilder.of("no-lane").fixedWorkers(2).defaultLane());
+        this.assertLowAlwaysRunsOnTheLane(SettingsBuilder.of("low-off").fixedWorkers(2).virtualLane(4, millis(50L), 64));
     }
 
     @Test
     void virtualLimitIsHardAndQueuedLowWorkIsNotLost() throws Exception {
         final SettingsBuilder settings = SettingsBuilder.of("vt-limit")
             .fixedWorkers(8)
-            .virtualLane(true, true, 3, millis(50L), 64);
+            .virtualLane(3, millis(50L), 64);
         final AsyncComputeScheduler compute = start(settings);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         final CountDownLatch started = new CountDownLatch(3);
@@ -145,7 +139,7 @@ class LaneRoutingTest {
     void lowTaskExpiresWhileWaitingForAVirtualSlot() throws Exception {
         final LaneTestSupport.FakeClock clock = new LaneTestSupport.FakeClock();
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("vt-expiry").fixedWorkers(1).virtualLane(true, true, 1, millis(50L), 64),
+            SettingsBuilder.of("vt-expiry").fixedWorkers(1).virtualLane(1, millis(50L), 64),
             clock);
         compute.registerConsumer(ComputeConsumer.of("expiring", expiring(1, millis(100L))));
         final CountDownLatch firstStarted = new CountDownLatch(1);
@@ -186,7 +180,7 @@ class LaneRoutingTest {
     void normalStaysOnPlatformWhileThereIsCapacity() throws Exception {
         final SettingsBuilder settings = SettingsBuilder.of("normal-capacity")
             .fixedWorkers(4)
-            .virtualLane(true, true, 4, Duration.ZERO, 1);
+            .virtualLane(4, Duration.ZERO, 1);
         final AsyncComputeScheduler compute = start(settings);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         try {
@@ -213,7 +207,7 @@ class LaneRoutingTest {
     void normalDoesNotSpillBeforeTheWaitThreshold() throws Exception {
         final LaneTestSupport.FakeClock clock = new LaneTestSupport.FakeClock();
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("spill-early").fixedWorkers(1).virtualLane(true, true, 2, millis(100L), 0),
+            SettingsBuilder.of("spill-early").fixedWorkers(1).virtualLane(2, millis(100L), 0),
             clock);
         compute.registerConsumer(ComputeConsumer.of("occupy", absolute(1)));
         compute.registerConsumer(ComputeConsumer.of("spill", absolute(1)));
@@ -253,7 +247,7 @@ class LaneRoutingTest {
     void normalSpillsOnceTheWaitThresholdPasses() throws Exception {
         final LaneTestSupport.FakeClock clock = new LaneTestSupport.FakeClock();
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("spill-late").fixedWorkers(1).virtualLane(true, true, 2, millis(100L), 0),
+            SettingsBuilder.of("spill-late").fixedWorkers(1).virtualLane(2, millis(100L), 0),
             clock);
         compute.registerConsumer(ComputeConsumer.of("occupy", absolute(1)));
         compute.registerConsumer(ComputeConsumer.of("spill", absolute(1)));
@@ -292,7 +286,7 @@ class LaneRoutingTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("spill-depth")
                 .fixedWorkers(1)
-                .virtualLane(true, true, 2, Duration.ofDays(1L), 2));
+                .virtualLane(2, Duration.ofDays(1L), 2));
         compute.registerConsumer(ComputeConsumer.of("occupy", absolute(1)));
         compute.registerConsumer(ComputeConsumer.of("spill", absolute(2)));
         final CountDownLatch occupierStarted = new CountDownLatch(1);
@@ -336,7 +330,7 @@ class LaneRoutingTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("no-urgent-spill")
                 .fixedWorkers(1)
-                .virtualLane(true, true, 4, Duration.ZERO, 1));
+                .virtualLane(4, Duration.ZERO, 1));
         compute.registerConsumer(ComputeConsumer.of("occupy", absolute(1)));
         compute.registerConsumer(ComputeConsumer.of("urgent", absolute(8)));
         compute.registerConsumer(ComputeConsumer.of("low", absolute(8)));
@@ -393,7 +387,7 @@ class LaneRoutingTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("cross-lane-quota")
                 .fixedWorkers(2)
-                .virtualLane(true, true, 4, millis(50L), 64));
+                .virtualLane(4, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("shared", absolute(2)));
         compute.registerConsumer(ComputeConsumer.of("probe", absolute(1)));
         final LaneTestSupport.TaskProbe shared = new LaneTestSupport.TaskProbe();
@@ -448,7 +442,7 @@ class LaneRoutingTest {
         }
     }
 
-    private void assertLowRunsOnPlatform(final SettingsBuilder settings, final boolean laneExists) throws Exception {
+    private void assertLowAlwaysRunsOnTheLane(final SettingsBuilder settings) throws Exception {
         final AsyncComputeScheduler compute = start(settings);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         try {
@@ -458,15 +452,14 @@ class LaneRoutingTest {
                 return "low";
             }).get(10L, TimeUnit.SECONDS));
 
-            assertTrue(probe.sawPlatform(), "LOW did not fall back to the platform lane");
-            assertFalse(probe.sawVirtual());
+            assertTrue(probe.sawVirtual(), "LOW must run on the virtual lane, whatever the removed switches said");
+            assertFalse(probe.sawPlatform(), "a platform worker took a LOW task");
             for (final String name : probe.names()) {
-                assertTrue(name.startsWith(settings.prefix() + "-"), name);
-                assertFalse(name.startsWith(settings.prefix() + "-virtual"), name);
+                assertTrue(name.startsWith(settings.prefix() + "-virtual"), name);
             }
             final SchedulerMetrics.VirtualLane lane = compute.metrics().lanes().virtual();
-            assertEquals(laneExists, lane.enabled());
-            assertEquals(0L, lane.submitted());
+            assertTrue(lane.enabled(), "the lane always exists");
+            assertEquals(1L, lane.submitted());
             assertEquals(0L, lane.spilled());
         } finally {
             compute.shutdown();

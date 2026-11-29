@@ -34,7 +34,7 @@ class EngineMetricsConsistencyTest {
 
     @Test
     void countersStayConsistentWithRunningAndQueuedTasks() throws Exception {
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(2).capacity(64).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(2).capacity(64).defaultLane();
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
         final CountDownLatch running = new CountDownLatch(2);
         final CountDownLatch release = new CountDownLatch(1);
@@ -81,7 +81,7 @@ class EngineMetricsConsistencyTest {
     @Test
     void rejectedSubmissionsAreNotCountedAsSubmitted() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(1).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         final CountDownLatch running = new CountDownLatch(1);
@@ -114,7 +114,7 @@ class EngineMetricsConsistencyTest {
     @Test
     void mixedWorkloadKeepsEveryCounterConsistent() throws Exception {
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(8).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(8).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {

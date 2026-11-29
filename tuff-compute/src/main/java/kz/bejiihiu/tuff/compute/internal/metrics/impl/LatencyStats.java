@@ -56,49 +56,4 @@ public record LatencyStats(
     public Duration max() {
         return Duration.ofNanos(this.maxNanos);
     }
-
-    /**
-     * Returns the 50th percentile as a duration.
-     *
-     * @return the median
-     */
-    public Duration p50() {
-        return Duration.ofNanos(this.p50Nanos);
-    }
-
-    /**
-     * Returns the 90th percentile as a duration.
-     *
-     * @return the p90
-     */
-    public Duration p90() {
-        return Duration.ofNanos(this.p90Nanos);
-    }
-
-    /**
-     * Returns the 95th percentile as a duration.
-     *
-     * @return the p95
-     */
-    public Duration p95() {
-        return Duration.ofNanos(this.p95Nanos);
-    }
-
-    /**
-     * Returns the 99th percentile as a duration.
-     *
-     * @return the p99
-     */
-    public Duration p99() {
-        return Duration.ofNanos(this.p99Nanos);
-    }
-
-    /**
-     * Returns the 99.9th percentile as a duration.
-     *
-     * @return the p999
-     */
-    public Duration p999() {
-        return Duration.ofNanos(this.p999Nanos);
-    }
 }

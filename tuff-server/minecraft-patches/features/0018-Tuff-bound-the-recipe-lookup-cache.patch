@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Sun, 29 Nov 2026 12:25:26 +0500
+Subject: [PATCH] Tuff: bound the recipe lookup cache
+
+
+diff --git a/net/minecraft/world/item/crafting/RecipeManager.java b/net/minecraft/world/item/crafting/RecipeManager.java
+index d9ac0c84285c96df934d8649ea659ab11925cb9a..24df91c3e5257ade3c3f7a559177065d230a07c5 100644
+--- a/net/minecraft/world/item/crafting/RecipeManager.java
++++ b/net/minecraft/world/item/crafting/RecipeManager.java
+@@ -69,6 +69,7 @@ public class RecipeManager implements RecipeAccess {
+     private FeatureFlagSet enabledFlags;
+ 
+     public void finalizeRecipeLoading() {
++        kz.bejiihiu.tuff.recipes.RecipeCaches.recipesChanged(this); // Tuff - a changed recipe set must not be answered from the cache
+         this.learnableRecipes = this.recipes.values().stream().filter(r -> !r.value().isSpecial()).toList(); // Paper - refresh learnable recipes after runtime recipe changes
+         if (this.enabledFlags != null) {
+             this.finalizeRecipeLoading(this.enabledFlags);
+@@ -78,6 +79,7 @@ public class RecipeManager implements RecipeAccess {
+     }
+ 
+     public void finalizeRecipeLoading(final FeatureFlagSet enabledFlags) {
++        kz.bejiihiu.tuff.recipes.RecipeCaches.recipesChanged(this); // Tuff - a changed recipe set must not be answered from the cache
+         this.enabledFlags = enabledFlags;
+         // CraftBukkit end
+         List<SelectableRecipe.SingleInputEntry<StonecutterRecipe>> stonecutterRecipes = new ArrayList<>();
+@@ -203,22 +205,8 @@ public class RecipeManager implements RecipeAccess {
+     // CraftBukkit end
+ 
+     public static <I extends RecipeInput, T extends Recipe<I>> RecipeManager.CachedCheck<I, T> createCheck(final RecipeType<T> type) {
+-        return new RecipeManager.CachedCheck<I, T>() {
+-            private @Nullable ResourceKey<Recipe<?>> lastRecipe;
+-
+-            @Override
+-            public Optional<RecipeHolder<T>> getRecipeFor(final I input, final ServerLevel level) {
+-                RecipeManager recipeManager = level.recipeAccess();
+-                Optional<RecipeHolder<T>> result = recipeManager.getRecipeFor(type, input, level, this.lastRecipe);
+-                if (result.isPresent()) {
+-                    RecipeHolder<T> unpackedResult = result.get();
+-                    this.lastRecipe = unpackedResult.id();
+-                    return Optional.of(unpackedResult);
+-                } else {
+-                    return Optional.empty();
+-                }
+-            }
+-        };
++        // Tuff start - share a bounded per-manager cache instead of memorising one input
++        return new kz.bejiihiu.tuff.recipes.CachedRecipeCheck<>(type);
+     }
+ 
+     private static List<RecipeManager.ServerDisplayInfo> unpackRecipeInfo(final Iterable<RecipeHolder<?>> recipes, final FeatureFlagSet enabledFeatures) {

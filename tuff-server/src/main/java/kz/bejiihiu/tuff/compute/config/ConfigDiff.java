@@ -32,7 +32,6 @@ public record ConfigDiff(List<String> changedPaths, List<String> restartRequired
      * dot and match every key below them.
      */
     private static final Set<String> RESTART_EXACT = Set.of(
-        "async-compute.enabled",
         "async-compute.queue.capacity",
         "async-compute.consumers.allow-dynamic-registration",
         "async-compute.shutdown-grace-seconds"

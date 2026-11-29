@@ -1,0 +1,61 @@
+# Console script of the runtime smoke. Read by tools/smoke/TuffSmoke.java, one run, in this order.
+#
+# Directives (anywhere in the file, one per line):
+#   # expect-start: <regex>   must be in the log before the first command is sent
+#   # expect-stop:  <regex>   must be in the log by the time the process exits
+#   # forbid:       <regex>   must not match any log line
+#   # expect-file:  <glob>    at least one non-empty file must match, relative to the server dir
+#
+# A command line is one console command, optionally followed by "=> <regex>": the answer to that
+# command has to match it. The leading slash is for the reader, the console gets the bare command.
+# The harness sends "say TUFF-SMOKE-MARK-NN" right after every command; the marker coming back is
+# what proves the console pipeline answered that exact command. "=> exit" marks the last line: the
+# harness waits for the process to leave instead of a marker.
+
+# the engine and the thread layer are always on, so both have to announce themselves
+# before the world is up
+# expect-start: Done \(
+# expect-start: Tuff compute enabled:
+# expect-start: Tuff thread management running:
+
+# a clean stop says what it stopped and does not leave a thread behind
+# expect-stop: Stopping the server
+# expect-stop: Tuff compute stopped in
+# expect-stop: Tuff thread management stopped
+
+# an unknown command, a refused command, a stack frame of ours or an error line of ours means
+# the wave broke something the compile could not see
+# forbid: Unknown or incomplete command
+# forbid: Unknown subcommand
+# forbid: You do not have permission
+# forbid: at kz\.bejiihiu\.tuff
+# forbid: \[Tuff/[^\]]*\].*(Exception|Error)
+# forbid: ERROR\]: \[Tuff/
+# forbid: did not terminate
+# forbid: thread leak
+
+# the dump has to be a real recording, not an empty file
+# expect-file: debug/tuff-compute-*.jfr
+
+# engine summary
+/tuff => Tuff compute: running
+
+# thread layer: pools, coverage and the sampler
+/tuff threads => Tuff thread layer: running
+
+# the same summary through the long form
+/tuff compute => Tuff compute: running
+
+# per consumer limits
+/tuff compute consumers => Tuff compute consumers \(
+
+# the region scheduler report
+/tuff scheduler => Tuff scheduler:
+
+# flight recorder: start, then dump the running recording into debug/
+/tuff compute jfr start => Started the JFR recording
+/tuff compute jfr dump => Dumped the running JFR recording
+
+# the brand line, and the last command of the run
+/version => This server is running
+/stop => exit

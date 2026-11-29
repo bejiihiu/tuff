@@ -26,22 +26,18 @@ final class TestSupport {
     /**
      * Creates scheduling options with a one second aging interval.
      *
-     * @param strategy    dispatch strategy
-     * @param aging       whether aging is enabled
-     * @param boost       maximum aging boost in levels
-     * @param stealing    whether work stealing is enabled
+     * <p>Aging has no switch; only the strategy and the aging cap are configurable.
+     *
+     * @param strategy dispatch strategy
+     * @param boost    maximum aging boost in levels
      * @return the options
      */
     static ComputeSettings.Scheduling scheduling(
         final ComputeSettings.Scheduling.Strategy strategy,
-        final boolean aging,
-        final int boost,
-        final boolean stealing
+        final int boost
     ) {
         return new ComputeSettings.Scheduling(
             strategy,
-            stealing,
-            aging,
             Duration.ofSeconds(1),
             boost,
             Duration.ofMillis(50)
@@ -76,7 +72,6 @@ final class TestSupport {
         final Duration maxQueueWait
     ) {
         return new ConsumerPolicy(
-            true,
             ConsumerPolicy.ConcurrencyLimit.automatic(),
             maxQueuedTasks,
             weight,

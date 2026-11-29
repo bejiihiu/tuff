@@ -37,7 +37,7 @@ class DynamicWorkerPoolWakeupTest {
     void oneSubmissionWakesExactlyOneParkedWorker() throws InterruptedException {
         final String prefix = uniquePrefix("wake-one");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(8, 8, 8, prefix), scheduling(IDLE), 16, loop, prefix);
         pool.start();
         try {
@@ -64,7 +64,7 @@ class DynamicWorkerPoolWakeupTest {
     void aBurstOfSubmissionsDoesNotPileUpWakeups() throws InterruptedException {
         final String prefix = uniquePrefix("wake-burst");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 2, 2, prefix), scheduling(IDLE), 16, loop, prefix);
         pool.start();
         try {
@@ -101,7 +101,7 @@ class DynamicWorkerPoolWakeupTest {
     void aTimedParkInsideATaskBodyActuallyBlocks() throws InterruptedException {
         final String prefix = uniquePrefix("wake-park");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(IDLE), 16, loop, prefix);
         pool.start();
         try {
@@ -129,7 +129,7 @@ class DynamicWorkerPoolWakeupTest {
     void aRetiringWorkerHandsItsWakeupToAnotherWorker() throws InterruptedException {
         final String prefix = uniquePrefix("wake-retire");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 2, prefix), scheduling(IDLE), 16, loop, prefix);
         pool.start();
         try {
@@ -157,7 +157,7 @@ class DynamicWorkerPoolWakeupTest {
     void shutdownWakesEveryParkedWorker() throws InterruptedException {
         final String prefix = uniquePrefix("wake-shutdown");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(8, 8, 8, prefix), scheduling(IDLE), 16, loop, prefix);
         pool.start();
         try {
@@ -175,7 +175,7 @@ class DynamicWorkerPoolWakeupTest {
     void growingThePoolWakesTheParkedWorkers() throws InterruptedException {
         final String prefix = uniquePrefix("wake-grow");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 6, prefix), scheduling(IDLE), 16, loop, prefix);
         pool.start();
         try {

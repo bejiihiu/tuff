@@ -37,9 +37,10 @@ class AppliedHookInvariantTest {
     private static final String PAPER_COMMANDS = "paper-server/src/main/java/io/papermc/paper/command/PaperCommands.java";
 
     /**
-     * The only Tuff call sites the three patched files may contain.
+     * The only Tuff call sites the three patched files may contain: the engine start, stop and budget
+     * hooks, the command registration and the update check's startup line.
      */
-    private static final int EXPECTED_TUFF_LINES = 4;
+    private static final int EXPECTED_TUFF_LINES = 5;
 
     @Test
     void theExistingComputeHooksStayTheOnlyOnes() throws IOException {

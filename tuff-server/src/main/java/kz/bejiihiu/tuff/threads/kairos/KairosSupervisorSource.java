@@ -7,8 +7,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Preferred is the thread layer's service pool: a registered, accounted thread is not an unknown
  * thread in {@code /tuff threads} and appears in the registry like any other Tuff thread. When the
- * layer is off, the scheduler still gets a working control thread - a plain daemon with the documented
- * reason in the startup log - because losing the supervisor would silently freeze the fund.
+ * layer is not running, the scheduler still gets a working control thread - a plain daemon with the
+ * documented reason in the startup log - because losing the supervisor would silently freeze the fund.
  *
  * <p>Implementations must not throw: a source that cannot build the thread returns {@code null} and
  * the scheduler falls back to the daemon.

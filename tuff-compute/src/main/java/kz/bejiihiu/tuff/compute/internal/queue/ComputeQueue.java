@@ -31,11 +31,10 @@ import org.jspecify.annotations.Nullable;
  * oldest queued task. The queue never blocks; refusal is reported in {@link OfferResult}.
  *
  * <p><b>Ownership invariant.</b> An accepted entry leaves the queue through exactly one path, and
- * that path always gives the entry back to the scheduler: {@link #poll(ConsumerAdmission)} and
- * {@link #steal(int, ConsumerAdmission)} return it, {@link #remove(QueueEntry)} reports removal to
- * the caller, {@link #drainTo(Collection, int)}, {@link #drainExpired(long, Collection)},
- * {@link #clear()} and {@link #unregisterConsumer(String)} hand it back as a collection, and
- * {@link #offer(QueueEntry)} eviction reports it through the
+ * that path always gives the entry back to the scheduler: {@link #poll(ConsumerAdmission)} returns it,
+ * {@link #remove(QueueEntry)} reports removal to the caller, {@link #drainTo(Collection, int)},
+ * {@link #drainExpired(long, Collection)}, {@link #clear()} and {@link #unregisterConsumer(String)}
+ * hand it back as a collection, and {@link #offer(QueueEntry)} eviction reports it through the
  * {@link #setEvictionListener(EvictionListener) eviction listener}. The queue never destroys an
  * entry behind the scheduler's back, because only the scheduler can complete the entry's
  * {@link kz.bejiihiu.tuff.compute.ComputeTaskHandle#future()}.
@@ -112,36 +111,17 @@ public interface ComputeQueue {
     /**
      * Removes and returns the next task that a worker may run.
      *
-     * <p>The best entry is chosen by the configured strategy, skipping entries whose consumer is
-     * rejected by {@code admission}. Skipped entries stay queued, they are not dropped, so a worker
-     * never has to push work back.
+     * <p>The best entry is chosen by the configured strategy over <b>every</b> registered consumer,
+     * skipping entries whose consumer is rejected by {@code admission}. Skipped entries stay queued,
+     * they are not dropped, so a worker never has to push work back. Because one pass already
+     * compares all consumer heads, there is no separate "steal from another stream" step: an idle
+     * worker and a busy one ask the same question and get the same answer.
      *
      * @param admission admission check, typically the {@link QuotaController}
      * @return the next runnable entry, or {@code null} if the queue is empty or no entry is currently
      *     admitted
      */
     @Nullable QueueEntry poll(ConsumerAdmission admission);
-
-    /**
-     * Takes a task outside the normal dispatch order, from another consumer's stream.
-     *
-     * <p>Only called when work stealing is enabled and {@link #poll(ConsumerAdmission)} found nothing
-     * runnable. There are no per worker batches: every worker draws from the same queue, so this
-     * method walks the registered consumers starting at {@code thiefIndex} modulo the consumer
-     * count and returns at most one entry, in that consumer's own dispatch order, skipping any
-     * consumer whose admission check fails. The rotation only spreads idle thieves over different
-     * consumers; it does not change the order inside a consumer.
-     *
-     * <p>The returned entry is claimed and unlinked exactly like one returned by
-     * {@link #poll(ConsumerAdmission)}, and its consumer is charged the same dispatch turn.
-     *
-     * @param thiefIndex zero based index of the stealing worker, used only to rotate the starting
-     *                   consumer
-     * @param admission  admission check, typically the {@link QuotaController}
-     * @return a stolen entry, or {@code null} if stealing is disabled or nothing is both eligible and
-     *     admitted
-     */
-    @Nullable QueueEntry steal(int thiefIndex, ConsumerAdmission admission);
 
     /**
      * Returns the next runnable entry without removing it.
@@ -240,11 +220,11 @@ public interface ComputeQueue {
      *
      * <p>Rules, identical to {@link #drainTo(Collection, int)}:
      * <ul>
-     *     <li>moved entries are unlinked and are never returned by {@link #poll(ConsumerAdmission)} or
-     *     {@link #steal(int, ConsumerAdmission)} afterwards;</li>
+     *     <li>moved entries are unlinked and are never returned by {@link #poll(ConsumerAdmission)}
+     *     afterwards;</li>
      *     <li>ownership transfers to the caller, entries are appended to {@code target} in dispatch
      *     order;</li>
-     *     <li>safe against concurrent {@code offer}, {@code poll}, {@code steal}, {@code remove} and
+     *     <li>safe against concurrent {@code offer}, {@code poll}, {@code remove} and
      *     {@code unregisterConsumer}: an entry claimed by one of them is not returned here, an entry
      *     is never returned twice, and nothing is lost;</li>
      *     <li>the queue completes nothing itself and never calls the
@@ -316,7 +296,7 @@ public interface ComputeQueue {
      *
      * <p>The queue drops the consumer's policy and unlinks its queued entries. Ownership of the
      * returned entries transfers to the caller, which must complete every handle, normally with
-     * {@link kz.bejiihiu.tuff.compute.ComputeCancelledException.Reason#CONSUMER_DISABLED}.
+     * {@link kz.bejiihiu.tuff.compute.ComputeCancelledException.Reason#CONSUMER_UNREGISTERED}.
      *
      * @param consumerId consumer to remove
      * @return the entries that were queued for that consumer, in dispatch order
@@ -411,7 +391,7 @@ public interface ComputeQueue {
      * slot. Complete the handle before doing anything else, so a later metrics failure cannot leave a
      * future pending.
      *
-     * <p>The listener must not call back into the queue: {@code offer}, {@code poll}, {@code steal},
+     * <p>The listener must not call back into the queue: {@code offer}, {@code poll},
      * {@code remove}, {@code drainTo}, {@code clear}, {@code close}, {@code registerConsumer},
      * {@code updatePolicy}, {@code unregisterConsumer} and {@code setEvictionListener} are all
      * forbidden from inside a callback. Reading methods such as {@code size} and {@code snapshot} are

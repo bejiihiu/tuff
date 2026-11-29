@@ -25,7 +25,6 @@ class BoundedComputeQueueOrderingTest {
     void dispatchesHighestPriorityFirst() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         final QueueEntry low = this.entry("a", ComputePriority.LOW);
@@ -48,7 +47,6 @@ class BoundedComputeQueueOrderingTest {
     void equalPriorityIsFifoInsideOneConsumer() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         final QueueEntry first = this.entry("a", ComputePriority.NORMAL);
@@ -67,7 +65,6 @@ class BoundedComputeQueueOrderingTest {
     void agingLiftsAWaitingLowTaskAboveAFreshHighTask() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            true,
             3
         );
         final QueueEntry low = this.entry("a", ComputePriority.LOW);
@@ -86,7 +83,6 @@ class BoundedComputeQueueOrderingTest {
     void agingRaisesLowPriorityAcrossConsumersToo() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            true,
             3
         );
         final QueueEntry low = this.entry("a", ComputePriority.LOW);
@@ -104,7 +100,6 @@ class BoundedComputeQueueOrderingTest {
     void agingIsCappedByMaxAgingBoost() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            true,
             1
         );
         final QueueEntry low = this.entry("a", ComputePriority.LOW);
@@ -120,28 +115,28 @@ class BoundedComputeQueueOrderingTest {
     }
 
     @Test
-    void disabledAgingKeepsStrictPriority() {
+    void agingAppliesWithNoSwitchAndIsCappedAtTheTop() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             3
         );
         final QueueEntry low = this.entry("a", ComputePriority.LOW);
         queue.offer(low);
 
+        // ten minutes is far past the cap of three levels, so LOW sits at CRITICAL and outranks a
+        // fresh CRITICAL task because it is also the older sequence
         this.clock.advance(Duration.ofMinutes(10));
-        final QueueEntry high = this.entry("a", ComputePriority.HIGH);
-        queue.offer(high);
+        final QueueEntry critical = this.entry("a", ComputePriority.CRITICAL);
+        queue.offer(critical);
 
-        assertEquals(high, queue.poll(ADMIT_ALL));
-        assertEquals(low, queue.poll(ADMIT_ALL));
+        assertEquals(low, queue.poll(ADMIT_ALL), "aging is unconditional, so the waiting task wins");
+        assertEquals(critical, queue.poll(ADMIT_ALL));
     }
 
     @Test
     void weightedFairnessGivesTurnsInProportionToWeight() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         queue.registerConsumer("heavy", TestSupport.policy(-1, 2.0d, OverflowPolicy.REJECT));
@@ -177,7 +172,6 @@ class BoundedComputeQueueOrderingTest {
     void idleConsumerDoesNotGetAnUnboundedBurstWhenItReturns() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         for (int index = 0; index < 200; index++) {
@@ -199,7 +193,6 @@ class BoundedComputeQueueOrderingTest {
     void equalWeightsSplitTurnsEvenly() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         for (int index = 0; index < 500; index++) {
@@ -232,7 +225,6 @@ class BoundedComputeQueueOrderingTest {
     void fairnessNeverOverridesPriority() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         queue.registerConsumer("greedy", TestSupport.policy(-1, 100.0d, OverflowPolicy.REJECT));
@@ -251,7 +243,6 @@ class BoundedComputeQueueOrderingTest {
     void priorityStrategyIgnoresWeights() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.PRIORITY,
-            false,
             1
         );
         queue.registerConsumer("heavy", TestSupport.policy(-1, 2.0d, OverflowPolicy.REJECT));
@@ -275,7 +266,6 @@ class BoundedComputeQueueOrderingTest {
     void fifoStrategyIgnoresPriority() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.FIFO,
-            false,
             1
         );
         final QueueEntry normal = this.entry("a", ComputePriority.NORMAL);
@@ -291,7 +281,6 @@ class BoundedComputeQueueOrderingTest {
     void admissionSkipsTheWholeBlockedConsumerWithoutDroppingIt() {
         final BoundedComputeQueue queue = this.queue(
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            false,
             1
         );
         final QueueEntry blockedHigh = this.entry("blocked", ComputePriority.HIGH);
@@ -315,18 +304,16 @@ class BoundedComputeQueueOrderingTest {
      * Creates a queue with the default consumer policy and the given ordering configuration.
      *
      * @param strategy ordering strategy
-     * @param aging    whether aging is enabled
      * @param boost    maximum aging boost
      * @return the queue
      */
     private BoundedComputeQueue queue(
         final ComputeSettings.Scheduling.Strategy strategy,
-        final boolean aging,
         final int boost
     ) {
         return new BoundedComputeQueue(
             10_000,
-            TestSupport.scheduling(strategy, aging, boost, false),
+            TestSupport.scheduling(strategy, boost),
             ConsumerPolicy.defaults(),
             this.clock
         );

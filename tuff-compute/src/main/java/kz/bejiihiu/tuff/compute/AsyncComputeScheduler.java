@@ -64,7 +64,7 @@ public interface AsyncComputeScheduler {
      * @param <T>  type of the produced value
      * @return a future completed with the task result
      * @throws ComputeRejectedException if the submission is refused, for example because the queue is
-     *     full or the default consumer is disabled
+     *     full
      * @throws ComputeShutdownException if the scheduler is not running
      * @throws NullPointerException     if {@code task} is {@code null}
      */
@@ -142,9 +142,8 @@ public interface AsyncComputeScheduler {
      * Registers a consumer, or replaces the policy of an already registered one.
      *
      * <p>Registration is idempotent by id: registering the same id twice replaces the stored
-     * consumer and its policy, which makes repeated plugin enable/disable cycles safe. A consumer
-     * that is newly registered with a disabled policy is stored but refuses submissions until its
-     * policy is enabled again.
+     * consumer and its policy, which makes repeated plugin reloads safe. A consumer cannot be turned
+     * off; unregistering it is what stops it accepting work.
      *
      * @param consumer consumer to register
      * @return the consumer as stored by the scheduler
@@ -157,7 +156,7 @@ public interface AsyncComputeScheduler {
      * Unregisters a consumer.
      *
      * <p>Queued tasks of that consumer are cancelled with
-     * {@link ComputeCancelledException.Reason#CONSUMER_DISABLED}. Tasks that already started are not
+     * {@link ComputeCancelledException.Reason#CONSUMER_UNREGISTERED}. Tasks that already started are not
      * cancelled: workers are never interrupted, the task runs to completion and its future completes
      * normally with the produced value. New submissions for the id are handled as if the consumer
      * had never existed.
@@ -201,9 +200,9 @@ public interface AsyncComputeScheduler {
     /**
      * Returns the region relief service of this scheduler.
      *
-     * <p>The service is always present, even when relief is switched off or the whole scheduler is
-     * disabled by configuration: in both cases a submission simply runs its work inline. The empty
-     * default keeps third party implementations source compatible.
+     * <p>The service is always present: relief offloads whenever the scheduler is running, and a
+     * submission that the pool cannot take runs its work inline instead. The empty default keeps third
+     * party implementations source compatible.
      *
      * @return the relief service, or an empty optional when the implementation does not support relief
      */

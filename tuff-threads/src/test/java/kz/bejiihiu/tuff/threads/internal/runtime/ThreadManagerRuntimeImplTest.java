@@ -57,7 +57,9 @@ class ThreadManagerRuntimeImplTest {
 
         runtime.start();
 
-        assertEquals(UnifiedThreadManager.State.RUNNING, manager.state());
+        // no compute adapter is attached in this rig, so the managed compute pool reports the conflict;
+        // that is the honest always-on state, not a disabled manager
+        assertEquals(UnifiedThreadManager.State.DEGRADED, manager.state());
         assertEquals(
             Set.of(
                 PoolId.REGION_EXECUTION,
@@ -72,10 +74,10 @@ class ThreadManagerRuntimeImplTest {
             ),
             manager.pools().ids()
         );
-        for (final PoolSpec spec : manager.pools().specs()) {
-            assertEquals(CoverageLevel.L1, spec.coverage(), spec.id().value());
-        }
-        assertEquals(0, manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow().minThreads());
+        assertEquals(CoverageLevel.L2, manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow().coverage());
+        assertEquals(CoverageLevel.L2, manager.pools().spec(PoolId.CHUNK_WORKER).orElseThrow().coverage());
+        assertEquals(CoverageLevel.L2, manager.pools().spec(PoolId.NETWORK).orElseThrow().coverage());
+        assertEquals(1, manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow().minThreads());
         assertNotNull(manager.resources());
         assertNotNull(manager.threadFactory());
         assertNotNull(manager.metrics());
@@ -120,7 +122,8 @@ class ThreadManagerRuntimeImplTest {
         runtime.start();
         runtime.start();
 
-        assertEquals(UnifiedThreadManager.State.RUNNING, manager.state());
+        assertEquals(UnifiedThreadManager.State.DEGRADED, manager.state(),
+            "the rig has no compute adapter, so the managed compute pool reports its conflict");
         assertEquals(9, manager.pools().ids().size());
         assertEquals(0, this.sample(manager).totalThreads());
         assertEquals(0, this.sink.created().size());
@@ -177,36 +180,74 @@ class ThreadManagerRuntimeImplTest {
     }
 
     @Test
-    void coverageReasonsReachTheSnapshotWithoutDegrading() {
+    void defaultsManageEveryPoolAndNameTheSchedulerLimitation() {
         final ThreadManagerRuntime runtime = this.factory.create(ThreadManagementSettings.defaults());
         final UnifiedThreadManager manager = runtime.manager();
         runtime.start();
 
-        final ResourceSnapshot snapshot = manager.snapshot();
-        assertTrue(snapshot.degradedReasons().contains(DegradedReason.OBSERVE_ONLY));
-        assertTrue(snapshot.degradedReasons().contains(DegradedReason.FEATURE_DISABLED));
+        final PoolSpec region = manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow();
+        assertEquals(CoverageLevel.L2, region.coverage(), "region execution is always wrapped");
+        assertEquals(1, region.minThreads());
         assertTrue(
-            snapshot.pool(PoolId.COMPUTE).orElseThrow().degradedReasons()
-                .contains(DegradedReason.OBSERVE_ONLY)
+            manager.degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION),
+            "EDF cannot be resized, and the layer says so instead of pretending"
         );
-        assertEquals(UnifiedThreadManager.State.RUNNING, manager.state());
-        assertFalse(manager.degraded());
+        assertTrue(
+            manager.pools().spec(PoolId.CHUNK_WORKER).orElseThrow().coverage().managesThreads(),
+            "the chunk pool is managed with no switch to turn it off"
+        );
+
+        runtime.shutdown(Duration.ZERO);
+    }
+
+    @Test
+    void everyPoolTheLayerManagesReportsCoverageInsteadOfObserveOnly() {
+        final ThreadManagerRuntime runtime = this.factory.create(ThreadManagementSettings.defaults());
+        final UnifiedThreadManager manager = runtime.manager();
+        runtime.start();
+
+        for (final PoolId id : List.of(
+            PoolId.REGION_EXECUTION, PoolId.CHUNK_WORKER, PoolId.CHUNK_IO, PoolId.NETWORK
+        )) {
+            final PoolSpec spec = manager.pools().spec(id).orElseThrow();
+            assertEquals(CoverageLevel.L2, spec.coverage(), id + " is wrapped, not observed");
+            assertEquals(1, spec.minThreads(), id + " owns at least one managed thread");
+            assertFalse(
+                manager.snapshot().pool(id).orElseThrow().degradedReasons()
+                    .contains(DegradedReason.OBSERVE_ONLY),
+                id + " must never be reported as observe only"
+            );
+        }
+
+        // the compute placeholders are L1 only until the adapter registers them at L4: that is a gap
+        // the manager names as a conflict, never as "observed only"
+        for (final PoolId id : List.of(PoolId.COMPUTE, PoolId.COMPUTE_VIRTUAL)) {
+            assertEquals(CoverageLevel.L1, manager.pools().spec(id).orElseThrow().coverage());
+            assertFalse(
+                manager.snapshot().pool(id).orElseThrow().degradedReasons()
+                    .contains(DegradedReason.OBSERVE_ONLY),
+                id + " is always managed, just not by this runtime yet"
+            );
+        }
+
+        // the three pools Paper keeps entirely are the only honest observe-only entries
+        for (final PoolId id : List.of(PoolId.CHAT, PoolId.BACKGROUND, PoolId.SERVICE)) {
+            assertEquals(CoverageLevel.L1, manager.pools().spec(id).orElseThrow().coverage());
+            assertTrue(
+                manager.snapshot().pool(id).orElseThrow().degradedReasons()
+                    .contains(DegradedReason.OBSERVE_ONLY),
+                id + " is owned by Paper, not by the layer"
+            );
+        }
 
         runtime.shutdown(Duration.ZERO);
     }
 
     @Test
     void managementTheRuntimeCannotDeliverIsDegraded() {
-        final ThreadManagementSettings computeConfigured = new ThreadManagementSettings(
-            true,
-            ThreadManagementSettings.Resources.defaults(),
-            ThreadManagementSettings.Lifecycle.defaults(),
-            ThreadManagementSettings.RegionExecution.defaults(),
-            new ThreadManagementSettings.AsyncCompute(true, -1),
-            ThreadManagementSettings.Pools.defaults(),
-            ThreadManagementSettings.Metrics.defaults()
-        );
-        final ThreadManagerRuntime computeRuntime = this.factory.create(computeConfigured);
+        // no compute adapter is wired in this rig, so the L1 compute placeholder is the gap the
+        // manager has to name; there is no switch that could hide it
+        final ThreadManagerRuntime computeRuntime = this.factory.create(ThreadManagementSettings.defaults());
         computeRuntime.start();
         final UnifiedThreadManager computeManager = computeRuntime.manager();
 
@@ -214,40 +255,55 @@ class ThreadManagerRuntimeImplTest {
         assertTrue(computeManager.degradedReasons().contains(DegradedReason.CONFIG_CONFLICT));
         assertTrue(computeManager.snapshot().degradedReasons().contains(DegradedReason.CONFIG_CONFLICT));
         computeRuntime.shutdown(Duration.ZERO);
+    }
 
-        final ThreadManagementSettings regionConfigured = new ThreadManagementSettings(
-            true,
-            ThreadManagementSettings.Resources.defaults(),
-            ThreadManagementSettings.Lifecycle.defaults(),
-            new ThreadManagementSettings.RegionExecution(
-                true,
-                true,
-                ThreadManagementSettings.RegionScheduler.EDF,
-                -1,
-                4,
-                false
-            ),
-            ThreadManagementSettings.AsyncCompute.defaults(),
-            ThreadManagementSettings.Pools.defaults(),
-            ThreadManagementSettings.Metrics.defaults()
+    @Test
+    void anEdfResizeLimitIsALimitationNotADegradation() {
+        final ThreadManagerRuntime runtime = this.factory.create(ThreadManagementSettings.defaults());
+        final UnifiedThreadManager manager = runtime.manager();
+        runtime.start();
+        // close the only other gap this rig has: without a compute adapter the L1 placeholders report a
+        // conflict, and that conflict - not the EDF limit - is what must keep the state honest
+        final PoolSpec compute = new PoolSpec(
+            PoolId.COMPUTE, PoolKind.COMPUTE, "test", "managed compute lane", 1, -1,
+            CoverageLevel.L4, ResourceBudget.elastic(1.0d, 0)
         );
-        final ThreadManagerRuntime regionRuntime = this.factory.create(regionConfigured);
-        regionRuntime.start();
-        final UnifiedThreadManager regionManager = regionRuntime.manager();
+        manager.pools().register(compute);
+        manager.pools().register(new PoolSpec(
+            PoolId.COMPUTE_VIRTUAL, PoolKind.VIRTUAL, "test", "virtual lane", 1, -1,
+            CoverageLevel.L4, ResourceBudget.elastic(1.0d, 0)
+        ));
 
-        final PoolSpec region = regionManager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow();
-        assertEquals(CoverageLevel.L2, region.coverage());
-        assertEquals(1, region.minThreads());
-        assertEquals(UnifiedThreadManager.State.DEGRADED, regionManager.state());
-        assertTrue(regionManager.degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION));
+        final PoolSpec region = manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow();
         assertTrue(
-            regionManager.snapshot().degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION)
+            manager.degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION),
+            "EDF cannot be resized, and the layer still says so instead of hiding it"
+        );
+        assertEquals(
+            UnifiedThreadManager.State.RUNNING,
+            manager.state(),
+            "a resize limit is not a promise we broke, so it must not park the whole manager in DEGRADED"
+        );
+        assertTrue(
+            manager.snapshot().degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION),
+            "the reason stays visible in the snapshot an operator reads"
+        );
+        assertEquals(
+            CoverageLevel.L2, region.coverage(),
+            "the region pool is still reported at the depth the integration really has"
+        );
+        assertTrue(
+            manager.snapshot().pool(PoolId.REGION_EXECUTION).orElseThrow().degradedReasons()
+                .contains(DegradedReason.SCHEDULER_LIMITATION),
+            "the per pool entry keeps the limitation too"
         );
         assertFalse(
-            regionManager.snapshot().pool(PoolId.REGION_EXECUTION).orElseThrow().degradedReasons()
-                .contains(DegradedReason.OBSERVE_ONLY)
+            manager.snapshot().pool(PoolId.REGION_EXECUTION).orElseThrow().degradedReasons()
+                .contains(DegradedReason.OBSERVE_ONLY),
+            "the region pool is wrapped, never merely observed"
         );
-        regionRuntime.shutdown(Duration.ZERO);
+
+        runtime.shutdown(Duration.ZERO);
     }
 
     @Test
@@ -417,17 +473,30 @@ class ThreadManagerRuntimeImplTest {
                 () -> { }
             )
         );
+        // every shipped pool is managed now, so the "threads are not mine to create" case has to be
+        // built: an observed-only pool is still a legal registration, and the factory must refuse it
+        final PoolId observed = PoolId.of("observed-only");
+        manager.pools().register(new PoolSpec(
+            observed,
+            PoolKind.CHUNK,
+            "test",
+            "observed pool",
+            0,
+            -1,
+            CoverageLevel.L1,
+            ResourceBudget.defaults()
+        ));
         assertThrows(
             IllegalStateException.class,
             () -> manager.threadFactory().newThread(
-                ThreadSpec.of(PoolId.COMPUTE, "l1-thread", HANDLER),
+                ThreadSpec.of(observed, "l1-thread", HANDLER),
                 () -> { }
             )
         );
         assertThrows(
             IllegalStateException.class,
             () -> manager.threadFactory().wrap(
-                ThreadSpec.of(PoolId.REGION_EXECUTION, "l1-wrap", HANDLER),
+                ThreadSpec.of(observed, "l1-wrap", HANDLER),
                 () -> { }
             )
         );
@@ -490,6 +559,41 @@ class ThreadManagerRuntimeImplTest {
 
         release.countDown();
         thread.join(5_000L);
+    }
+
+    @Test
+    void aLedgerWithNoHeadroomDegradesTheManager() {
+        final DefaultThreadManagerFactory small = new DefaultThreadManagerFactory(
+            this.clock, new RuntimeFixtures.FixedTopology(1), this.sink, this.stopSteps::add
+        );
+        final ThreadManagerRuntime runtime = small.create(ThreadManagementSettings.defaults());
+        final UnifiedThreadManager manager = runtime.manager();
+        runtime.start();
+
+        assertTrue(
+            manager.degradedReasons().contains(DegradedReason.BUDGET_EXHAUSTED),
+            "one core cannot pay the reserve, so the ledger has to say it"
+        );
+        assertEquals(
+            UnifiedThreadManager.State.DEGRADED,
+            manager.state(),
+            "a broken budget promise is a reason, so the state must follow the snapshot"
+        );
+
+        runtime.shutdown(Duration.ZERO);
+    }
+
+    @Test
+    void theReasonsNothingProducesCannotBeNamedAgain() {
+        for (final String dead : List.of(
+            "TOPOLOGY_UNKNOWN", "THREAD_CREATION_FAILED", "POOL_UNRESPONSIVE", "NUMA_UNAVAILABLE"
+        )) {
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> DegradedReason.valueOf(dead),
+                dead + " had no producer and must not come back without one"
+            );
+        }
     }
 
     private ResourceSnapshot sample(final UnifiedThreadManager manager) {

@@ -49,13 +49,13 @@ class KairosSlotRecoveryTest {
     @Test
     void aDeadSlotDoesNotKeepItsPermitBit() throws InterruptedException {
         final FakeIdleSource source = new FakeIdleSource();
+        // ceiling == floor, so a dead runner is not replaced: this test is about the permit bit alone
         KairosGate.arm(
-            true,
-            new KairosTuning(false, -1, 5_000, 10, 20L),
+            new KairosTuning(2, 5_000, 10, 20L),
             new KairosServices(null, KairosSupervisorSource.plain(), source)
         );
         KairosGate.kernel(KairosKernel.defaults());
-        KairosGate.idleWork(new KairosIdleWork(true, false, true, 5, 5, 100));
+        KairosGate.idleWork(new KairosIdleWork(5, 5, 100));
         final KairosScheduler fund = this.scheduler =
             new KairosScheduler(2, this.threads, tick -> ((FakeTick) tick).deadline());
 
@@ -78,14 +78,13 @@ class KairosSlotRecoveryTest {
     @Test
     void aSpawnThatReusesADeadSlotTakesOverItsPendingTick() throws InterruptedException {
         KairosGate.arm(
-            true,
-            new KairosTuning(true, 2, 60_000, 100, 20L),
+            new KairosTuning(2, 60_000, 100, 20L),
             KairosServices.none()
         );
         KairosGate.kernel(new KairosKernel(1, 50, 4, 3, 0));
         // the mid-tick path is what runs on the runner while it waits for a deadline; a tick whose
         // task probe throws therefore kills the runner with the permit still attached to it
-        KairosGate.idleWork(new KairosIdleWork(true, true, false, 5, 5, 100));
+        KairosGate.idleWork(new KairosIdleWork(5, 5, 100));
         final QuietFactory factory = new QuietFactory();
         final KairosScheduler fund = this.scheduler =
             new KairosScheduler(1, factory, tick -> ((FakeTick) tick).deadline());
@@ -106,6 +105,38 @@ class KairosSlotRecoveryTest {
         assertEquals(2, kept.runs(), "the inherited tick runs exactly once");
     }
 
+    @Test
+    void aFullSlotArrayStillReusesADeadSlot() throws InterruptedException {
+        // grow to two, then let the surplus retire: the slot array stays at its maximum while live
+        // drops to the floor. The next spawn has to reuse the dead slot; the old guard compared
+        // slots.length with maxThreads and refused forever.
+        KairosGate.arm(new KairosTuning(2, 1, 50, 10L));
+        KairosGate.kernel(KairosKernel.defaults());
+        KairosGate.idleWork(KairosIdleWork.defaults());
+        final QuietFactory factory = new QuietFactory();
+        final KairosScheduler fund = this.scheduler =
+            new KairosScheduler(1, factory, tick -> ((FakeTick) tick).deadline());
+
+        final CountDownLatch first = new CountDownLatch(2);
+        final long now = System.nanoTime();
+        fund.schedule(new FakeTick("a", now, this.order, first).runFor(millis(100L)));
+        fund.schedule(new FakeTick("b", now, this.order, first).runFor(millis(100L)));
+        fund.start();
+        this.awaitLive(fund, 2, 5_000L);
+        assertTrue(first.await(5L, TimeUnit.SECONDS), "both runners must have started");
+
+        this.awaitLive(fund, 1, 10_000L);
+        this.awaitAnyTerminated(factory, 5_000L);
+
+        final CountDownLatch second = new CountDownLatch(2);
+        final long later = System.nanoTime();
+        fund.schedule(new FakeTick("c", later, this.order, second).runFor(millis(800L)));
+        fund.schedule(new FakeTick("d", later, this.order, second).runFor(millis(1L)));
+
+        this.awaitLive(fund, 2, 10_000L);
+        assertTrue(second.await(10L, TimeUnit.SECONDS), "the queued tick runs on the reused slot");
+    }
+
     private void awaitLive(final KairosScheduler fund, final int expected, final long waitMillis) {
         final long deadline = System.nanoTime() + millis(waitMillis);
         while (fund.liveThreads() != expected) {
@@ -121,6 +152,16 @@ class KairosSlotRecoveryTest {
         while (thread.getState() != Thread.State.TERMINATED) {
             if (System.nanoTime() - deadline >= 0L) {
                 throw new AssertionError("the runner thread never terminated");
+            }
+            Thread.onSpinWait();
+        }
+    }
+
+    private static void awaitAnyTerminated(final QuietFactory factory, final long waitMillis) {
+        final long deadline = System.nanoTime() + millis(waitMillis);
+        while (factory.created().stream().noneMatch(thread -> thread.getState() == Thread.State.TERMINATED)) {
+            if (System.nanoTime() - deadline >= 0L) {
+                throw new AssertionError("the retired runner never terminated");
             }
             Thread.onSpinWait();
         }
@@ -161,6 +202,7 @@ class KairosSlotRecoveryTest {
     private static final class QuietFactory implements ThreadFactory {
 
         private final AtomicInteger ids = new AtomicInteger();
+        private final List<Thread> created = Collections.synchronizedList(new ArrayList<>());
 
         @Override
         public Thread newThread(final Runnable run) {
@@ -169,7 +211,14 @@ class KairosSlotRecoveryTest {
             thread.setUncaughtExceptionHandler((ignored, failure) -> {
                 // the test decides what the death means; the default handler would print a stack trace
             });
+            this.created.add(thread);
             return thread;
+        }
+
+        List<Thread> created() {
+            synchronized (this.created) {
+                return List.copyOf(this.created);
+            }
         }
     }
 }

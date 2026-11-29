@@ -19,12 +19,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Behaviour of the fixed fund scheduler, without a server.
+ * Behaviour of the fund scheduler, without a server.
  *
- * <p>Every test is one of the guarantees the prototype promises to keep from EDF: deadline order,
- * the id tie break, a slow tick not starving the next deadline, halt/join, an honest no op on a
- * thread count change, and no thread left behind. The opt in is armed explicitly because a scheduler
- * that forgets it must refuse to start.
+ * <p>Every test is one of the guarantees the port promises to keep from EDF: deadline order,
+ * the id tie break, a slow tick not starving the next deadline, halt/join, a live thread count change
+ * and no thread left behind. Nothing has to be opted in: the region scheduler only exists when
+ * {@code paper-global.yml} selects Kairos.
  */
 @Timeout(120)
 class KairosSchedulerTest {
@@ -36,7 +36,7 @@ class KairosSchedulerTest {
 
     @BeforeEach
     void armTheGate() {
-        KairosGate.arm(true);
+        KairosGate.arm();
         this.threads = new RecordingThreadFactory();
     }
 
@@ -152,15 +152,18 @@ class KairosSchedulerTest {
     }
 
     @Test
-    void setThreadsIsAnHonestNoOpWhileTheFundIsFixed() throws InterruptedException {
+    void setThreadsResizesTheLiveFund() throws InterruptedException {
         this.scheduler = this.scheduler(2);
         this.scheduler.start();
         this.awaitAlive(2);
 
         this.scheduler.setThreads(4);
-        this.scheduler.setThreads(1);
+        assertEquals(4, this.scheduler.minThreads(), "the floor follows the live resize");
+        this.awaitAliveWithin(4, 20_000L);
 
-        assertEquals(2, this.scheduler.getAliveThreads().length, "a fixed fund cannot resize");
+        this.scheduler.setThreads(1);
+        assertEquals(1, this.scheduler.minThreads());
+        this.awaitAliveWithin(1, 20_000L);
     }
 
     @Test
@@ -198,15 +201,15 @@ class KairosSchedulerTest {
     }
 
     @Test
-    void theFundIsNotCreatedBeforeTheOptInIsKnown() {
-        KairosGate.disarm();
+    void aHaltedFundCannotBeStarted() {
         this.scheduler = this.scheduler(1);
+        this.scheduler.halt();
 
         final IllegalStateException refused = assertThrows(IllegalStateException.class, this.scheduler::start);
 
-        assertTrue(refused.getMessage().contains("kairos-unstable"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("halted before it started"), refused.getMessage());
         assertEquals(0, this.scheduler.getAliveThreads().length);
-        assertTrue(this.scheduler.join(1_000L), "a refused start leaves nothing to join");
+        assertTrue(this.scheduler.join(1_000L), "a halted scheduler leaves nothing to join");
         assertFalse(this.threads.anyAlive(), "a refused start must not start a thread");
     }
 
@@ -215,7 +218,7 @@ class KairosSchedulerTest {
         // the factory keeps a thread alive after its loop returns, which is the only way to hold a
         // retired runner in the state the shutdown contract is about: out of the fund, still running
         final SlowExitFactory factory = new SlowExitFactory();
-        KairosGate.arm(true, new KairosTuning(true, 2, 50, 50, 20L));
+        KairosGate.arm(new KairosTuning(2, 50, 50, 20L));
         final KairosScheduler elastic = this.scheduler =
             new KairosScheduler(1, factory, tick -> ((FakeTick) tick).deadline());
         final CountDownLatch done = new CountDownLatch(2);
@@ -247,7 +250,7 @@ class KairosSchedulerTest {
 
     @Test
     void noThreadIsStartedAfterHalt() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(true, 4, 5_000, 50, 20L));
+        KairosGate.arm(new KairosTuning(4, 5_000, 50, 20L));
         final KairosScheduler elastic = this.scheduler =
             new KairosScheduler(1, this.threads, tick -> ((FakeTick) tick).deadline());
         final CountDownLatch done = new CountDownLatch(8);
@@ -276,7 +279,11 @@ class KairosSchedulerTest {
     }
 
     private void awaitAlive(final int expected) throws InterruptedException {
-        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L);
+        this.awaitAliveWithin(expected, 2_000L);
+    }
+
+    private void awaitAliveWithin(final int expected, final long waitMillis) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
         while (this.scheduler.getAliveThreads().length != expected) {
             if (System.nanoTime() - deadline >= 0L) {
                 throw new AssertionError(

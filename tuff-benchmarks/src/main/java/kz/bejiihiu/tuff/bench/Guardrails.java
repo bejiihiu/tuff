@@ -40,6 +40,17 @@ final class Guardrails {
         map.put("uncaught_exception", List.of(
             "encountered an unexpected exception", "exception in thread", "uncaught exception"
         ));
+        // the profile is a command program: a command the server rejects means the load it promised was
+        // never built, so the run is evidence of nothing instead of evidence of a cheap tick
+        map.put("command_rejected", List.of(
+            "unknown or incomplete command",
+            "incorrect argument for command",
+            "expected whitespace-eol",
+            "cannot place block",
+            "that position is not loaded",
+            "the target block is not a container",
+            "no block entity found"
+        ));
         return Map.copyOf(map);
     }
 

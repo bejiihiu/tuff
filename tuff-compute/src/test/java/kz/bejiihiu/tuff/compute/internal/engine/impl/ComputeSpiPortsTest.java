@@ -2,6 +2,7 @@ package kz.bejiihiu.tuff.compute.internal.engine.impl;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ThreadFactory;
@@ -28,9 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(120)
 class ComputeSpiPortsTest {
 
+    /** Permits of the default lane, part of the quota capacity the assertions compare with. */
+    private static final int LANE_PERMITS = 64;
+
     @Test
     void defaultPortsKeepTheLegacyThreadNames() throws Exception {
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(2).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(2).defaultLane();
         final ComputeEngineImpl engine = new ComputeEngineImpl(builder.build(), new EngineTestSupport.FakeClock());
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
         compute.start();
@@ -66,37 +70,37 @@ class ComputeSpiPortsTest {
         };
         final EngineTestSupport.SettingsBuilder builder = settings()
             .autoWorkers(1, -1, Duration.ofSeconds(30))
-            .noVirtualLane();
+            .defaultLane();
         final ComputeSettings configured = builder.build();
         final ComputeSettings.Workers workers = configured.workers();
-        final int expectedCeiling = portBudget;
+        final int expectedWorkers = portBudget - 1;
         final ComputeEngineImpl engine = new ComputeEngineImpl(
             configured,
             new EngineTestSupport.FakeClock(),
-            budget,
-            ComputeThreadFactoryPort.legacy()
+            budget.processors(),
+            ComputeThreadFactoryPort.legacy(),
+            EngineTestSupport.NO_RELIEF_RESERVE,
+            false
         );
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
         assertEquals(1, asked.get(), "the port is the single budget source and is asked once");
         compute.start();
         final CountDownLatch release = new CountDownLatch(1);
         try {
-            for (int index = 0; index < expectedCeiling + 1; index++) {
-                compute.submit(() -> {
-                    release.await();
-                    return 1;
-                });
-            }
-            // growth stops at the port's budget; a leaked JVM count would stop at its own ceiling
-            assertEventually("the port budget caps pool growth", Duration.ofSeconds(10), () ->
-                engine.desiredWorkers() == expectedCeiling);
-            assertTrue(expectedCeiling > workers.resolveMaxThreads(Runtime.getRuntime().availableProcessors()));
-            assertEquals(1, asked.get(), "growing the pool never re-reads the port");
+            assertEquals(expectedWorkers, engine.desiredWorkers(),
+                "automatic sizing keeps one processor as headroom inside the port budget");
+            assertEquals(expectedWorkers, engine.adaptiveController().maxLimit(),
+                "the ceiling carries the same headroom unit, so a grow cannot spend it");
+            assertTrue(expectedWorkers > workers.resolveMaxThreads(Runtime.getRuntime().availableProcessors()));
+
+            final CompletableFuture<Integer> task = compute.submit(() -> 42);
+            assertEquals(42, task.get(10L, TimeUnit.SECONDS), "the pool runs work from the start");
+            assertEquals(1, asked.get(), "the ceiling never re-reads the port");
 
             // runtime updates still go through the documented path and keep the same formula
             engine.applyProcessorBudget(1);
             assertEventually("a smaller budget still applies", Duration.ofSeconds(5), () ->
-                engine.desiredWorkers() == 1 && engine.totalLimit() == 1);
+                engine.desiredWorkers() == 1 && engine.totalLimit() == 1 + LANE_PERMITS);
             assertEquals(1, asked.get(), "the runtime path takes a number, it does not re-read the port");
         } finally {
             release.countDown();
@@ -109,7 +113,7 @@ class ComputeSpiPortsTest {
     void customFactoryBuildsEveryEngineThread() throws Exception {
         final EngineTestSupport.SettingsBuilder builder = settings()
             .autoWorkers(1, 4, Duration.ofSeconds(30))
-            .adaptive(new ComputeSettings.Adaptive(true, 1, 4, millis(100L), 5, 0.5d, 0.5d, 0.9d))
+            .adaptive(new ComputeSettings.Adaptive(1, 4, millis(100L), 5, 0.5d, 0.5d, 0.9d))
             .grace(millis(100L));
         final RecordingThreads threads = new RecordingThreads();
         final ComputeEngineImpl engine = new ComputeEngineImpl(
@@ -141,7 +145,7 @@ class ComputeSpiPortsTest {
     @Test
     void portOverloadsAssembleAStoppedScheduler() {
         final AsyncComputeScheduler compute = ComputeSchedulers.create(
-            settings().fixedWorkers(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).defaultLane().build(),
             new EngineTestSupport.FakeClock(),
             ComputeBudgetPort.fixed(4, "test"),
             ComputeThreadFactoryPort.legacy()

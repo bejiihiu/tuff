@@ -45,7 +45,6 @@ class ThreadsConfigTest {
 
         assertFalse(result.missingFile());
         assertTrue(result.problems().isEmpty(), () -> "unexpected problems: " + result.problems());
-        assertFalse(result.settings().enabled());
         assertEquals(4, result.settings().regionExecution().threads());
     }
 

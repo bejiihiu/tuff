@@ -127,12 +127,12 @@ class FlightJfrRecorderTest {
             recording.enable(TaskRejectedEvent.class);
             recording.start();
             final ComputeMetricsCollector collector = new ComputeMetricsCollector(
-                MetricsFixtures.settings(true, true, Duration.ofSeconds(10), false, Duration.ofHours(1)),
+                MetricsFixtures.settings(true, Duration.ofSeconds(10), Duration.ofHours(1)),
                 new MetricsFixtures.FakeClock(),
                 new FlightJfrRecorder()
             );
             try {
-                collector.onRejected("chunk", ComputeRejectedException.Reason.CONSUMER_DISABLED);
+                collector.onRejected("chunk", ComputeRejectedException.Reason.CONSUMER_QUEUE_FULL);
             } finally {
                 collector.close();
             }
@@ -143,7 +143,7 @@ class FlightJfrRecorderTest {
                 "tuff.compute.TaskRejected"
             );
             assertEquals("chunk", rejected.getString("consumerId"));
-            assertEquals("CONSUMER_DISABLED", rejected.getString("reason"));
+            assertEquals("CONSUMER_QUEUE_FULL", rejected.getString("reason"));
         }
     }
 

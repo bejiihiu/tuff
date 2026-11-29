@@ -26,6 +26,7 @@ final class LeaseImpl implements Lease {
     private final long grantedNanos;
     private final long deadlineNanos;
     private final boolean global;
+    private final boolean capacity;
     private final Thread holder;
     private final AtomicBoolean released = new AtomicBoolean();
 
@@ -38,6 +39,7 @@ final class LeaseImpl implements Lease {
      * @param grantedNanos  grant moment on the manager clock
      * @param deadlineNanos deadline copied from the request
      * @param global        whether the permit also consumed shared background admission
+     * @param capacity      whether the permit also consumed one unit of the pool's capacity
      * @param holder        thread that asked for the permit
      */
     LeaseImpl(
@@ -47,6 +49,7 @@ final class LeaseImpl implements Lease {
         final long grantedNanos,
         final long deadlineNanos,
         final boolean global,
+        final boolean capacity,
         final Thread holder
     ) {
         this.owner = owner;
@@ -55,6 +58,7 @@ final class LeaseImpl implements Lease {
         this.grantedNanos = grantedNanos;
         this.deadlineNanos = deadlineNanos;
         this.global = global;
+        this.capacity = capacity;
         this.holder = holder;
     }
 
@@ -95,7 +99,7 @@ final class LeaseImpl implements Lease {
     @Override
     public void release() {
         if (this.released.compareAndSet(false, true)) {
-            this.owner.releasePermit(this.pool, this.global, this.holder);
+            this.owner.releasePermit(this.pool, this.global, this.capacity, this.holder);
         }
     }
 }

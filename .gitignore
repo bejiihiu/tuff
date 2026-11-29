@@ -18,6 +18,9 @@ build
 
 .idea/
 
+# local notes, not part of the repository
+/notes/
+
 # jvm crash dumps
 *.hprof
 *.log

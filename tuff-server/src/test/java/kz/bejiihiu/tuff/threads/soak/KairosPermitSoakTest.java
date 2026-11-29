@@ -44,7 +44,7 @@ class KairosPermitSoakTest {
 
     @Test
     void permitAccountingIsExactAcrossScheduleAndCancel() throws InterruptedException {
-        this.rig = new KairosRig(1, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null);
+        this.rig = new KairosRig(1, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null);
         this.rig.start();
         final long far = System.nanoTime() + TimeUnit.HOURS.toNanos(1L);
         final CountDownLatch never = new CountDownLatch(1);
@@ -73,7 +73,7 @@ class KairosPermitSoakTest {
     @Test
     void aConcurrentScheduleCancelStormLeavesNoPermitBehind() throws InterruptedException {
         final int permits = 4;
-        this.rig = new KairosRig(permits, KairosTuning.fixed(), SoakFixtures.FaultyThreadFactory.normal(), null);
+        this.rig = new KairosRig(permits, KairosTuning.defaults(), SoakFixtures.FaultyThreadFactory.normal(), null);
         this.rig.start();
         final long far = System.nanoTime() + TimeUnit.HOURS.toNanos(1L);
         final CountDownLatch never = new CountDownLatch(1);
@@ -125,13 +125,15 @@ class KairosPermitSoakTest {
         }
         this.rig.awaitQuiescent(15_000L);
         assertEquals(0, this.rig.permitsInUse(), "the storm must not leak a permit");
-        assertEquals(permits, this.rig.scheduler().liveThreads(), "a fixed fund keeps its size");
+        assertTrue(this.rig.scheduler().liveThreads() >= permits, "the floor is never retired");
+        assertTrue(this.rig.scheduler().liveThreads() <= this.rig.scheduler().maxThreads(),
+            "the fund never passes its ceiling");
     }
 
     @Test
     void reschedulingTicksRunExactlyOncePerGeneration() throws InterruptedException {
         this.rig = new KairosRig(
-            2, new KairosTuning(true, 4, 1_000, 100, 10L), SoakFixtures.FaultyThreadFactory.normal(), null
+            2, new KairosTuning(4, 1_000, 100, 10L), SoakFixtures.FaultyThreadFactory.normal(), null
         );
         this.rig.start();
         final int ticks = 20;

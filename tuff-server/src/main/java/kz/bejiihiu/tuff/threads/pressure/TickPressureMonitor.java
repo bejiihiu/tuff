@@ -99,7 +99,7 @@ public final class TickPressureMonitor implements TickSampleListener {
      * @param nowNanos monotonic timestamp
      */
     void evaluate(final TickSignal signal, final long nowNanos) {
-        if (!this.running || !this.settings.enabled()) {
+        if (!this.running) {
             return;
         }
         final int usable = Math.max(1, this.usableCores.getAsInt());
@@ -114,8 +114,12 @@ public final class TickPressureMonitor implements TickSampleListener {
             current == null ? 1 : Math.max(1, current.minBudget()),
             budgetFor(poolBudget, decision.reserve())
         );
+        final TickPressureSnapshot.Application application = current == null
+            ? TickPressureSnapshot.Application.UNBOUND
+            : current.adjustable() ? TickPressureSnapshot.Application.APPLIED
+                : TickPressureSnapshot.Application.FIXED_POOL;
         final TickPressureSnapshot snapshot = new TickPressureSnapshot(
-            true,
+            application,
             decision.state(),
             decision.reserve(),
             ceiling,
@@ -130,13 +134,12 @@ public final class TickPressureMonitor implements TickSampleListener {
         if (!decision.changed()) {
             return;
         }
-        LOGGER.info("{}; reserve {} of {} core(s), budget {} applied of {} pool core(s), {} usable "
+        LOGGER.info("{}; reserve {} of {} core(s), {}; {} usable "
                 + "({} region(s), lag {}%, min TPS {}, max MSPT {})",
             describe(decision.reason()),
             decision.reserve(),
             ceiling,
-            applied,
-            poolBudget,
+            describeApplication(snapshot),
             usable,
             signal.regions(),
             Math.round(signal.lagFraction() * 100.0d),
@@ -144,8 +147,8 @@ public final class TickPressureMonitor implements TickSampleListener {
             describeMspt(signal.maximumMspt()));
         TickPressureEvent.emit(snapshot);
         if (current == null) {
-            LOGGER.info("Tuff compute pressure: no managed compute pool is bound, so nothing was applied "
-                + "(enable execution-pools.compute.managed to let the pool yield)");
+            LOGGER.info("Tuff compute pressure: no managed compute pool is bound, so the reserve stays a "
+                + "measurement; the thread layer only reports it");
             return;
         }
         try {
@@ -153,6 +156,24 @@ public final class TickPressureMonitor implements TickSampleListener {
         } catch (RuntimeException ex) {
             LOGGER.warn("Tuff compute pressure: the pool refused the reserve of {} core(s)", decision.reserve(), ex);
         }
+    }
+
+    /**
+     * Describes what a decision did to the pool, in the words the log and the report use.
+     *
+     * <p>Only {@code APPLIED} says a budget; the other two name why the number never moved, because a
+     * log line claiming "applied" for a fixed pool is worse than no line at all.
+     *
+     * @param snapshot the decision
+     * @return the clause without a leading comma
+     */
+    public static String describeApplication(final TickPressureSnapshot snapshot) {
+        return switch (snapshot.application()) {
+            case APPLIED -> "budget " + snapshot.appliedBudget() + " applied of "
+                + snapshot.poolBudget() + " pool core(s)";
+            case FIXED_POOL -> "not applied: the pool runs a fixed worker count, so the budget cannot move it";
+            case UNBOUND -> "not applied: no managed compute pool is bound";
+        };
     }
 
     /**
@@ -219,7 +240,6 @@ public final class TickPressureMonitor implements TickSampleListener {
             case CALM_STEP_DOWN -> "Tuff compute pressure: regions are calm, returning a core";
             case CALM_EXIT -> "Tuff compute pressure: regions are calm, the pool has its whole budget back";
             case CEILING_REACHED -> "Tuff compute pressure: no headroom left to yield";
-            case DISABLED -> "Tuff compute pressure: disabled";
             case SIGNAL_UNAVAILABLE -> "Tuff compute pressure: the regions could not be read";
             case STARTUP -> "Tuff compute pressure: first decision";
         };

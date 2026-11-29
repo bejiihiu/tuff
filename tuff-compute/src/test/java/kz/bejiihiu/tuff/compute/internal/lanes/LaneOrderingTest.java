@@ -39,7 +39,7 @@ class LaneOrderingTest {
     @Test
     void lowTasksStartInSubmissionOrderOnOneVirtualSlot() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("lane-fifo").fixedWorkers(2).virtualLane(true, true, 1, millis(50L), 64));
+            SettingsBuilder.of("lane-fifo").fixedWorkers(2).virtualLane(1, millis(50L), 64));
         final int total = 6;
         final CountDownLatch[] releases = new CountDownLatch[total];
         for (int i = 0; i < total; i++) {
@@ -79,7 +79,7 @@ class LaneOrderingTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("lane-aging")
                 .fixedWorkers(1)
-                .virtualLane(true, true, 1, Duration.ofDays(1L), 1),
+                .virtualLane(1, Duration.ofDays(1L), 1),
             clock);
         compute.registerConsumer(ComputeConsumer.of("lane", absolute(2)));
         compute.registerConsumer(ComputeConsumer.of("spill", absolute(2)));

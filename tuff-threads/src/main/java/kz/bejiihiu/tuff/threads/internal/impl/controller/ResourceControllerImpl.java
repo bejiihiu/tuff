@@ -12,6 +12,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.ExecutionPoolRegistry;
 import kz.bejiihiu.tuff.threads.Lease;
@@ -73,13 +74,19 @@ import org.jspecify.annotations.Nullable;
  * with requests parked reports {@link DegradedReason#CRITICAL_POOL_PRESSURE}; the numbers are in
  * {@link #sheddingReport()}.
  *
- * <p>Load shedding is the temporary half of that protection, and it is opt in
- * ({@link ThreadManagementSettings.Resources#loadShedding()}). While a critical pool has a live parked
- * request and every non critical managed pool is at its capacity, the controller withholds one core more
- * from the non critical pools per cooldown period, lowest admission weight first, never below a pool's
- * declared minimum. When the critical queue has been quiet for a few evaluations it gives one core back
- * per cooldown, so a sawtooth cannot move the pools every second. Held permits are never revoked; only new
- * leases are refused. The policy is restart only, like the rest of the section.
+ * <p>The deductions are live, not configured. Region tick threads, chunk workers and chunk IO threads are
+ * read from the pools themselves through their probes, because they are the threads already running when
+ * the first lease is handed out. A lane that cannot report yet - the manager starts before the region
+ * scheduler exists - keeps its configured number and is marked provisional in the plan, and the first
+ * reading where every lane answers for itself is the one the ledger keeps.
+ *
+ * <p>Load shedding is the temporary half of that protection and it is always evaluated. While a
+ * critical pool has a live parked request and every non critical managed pool is at its capacity, the
+ * controller withholds one core more from the non critical pools per cooldown period, lowest
+ * admission weight first, never below a pool's declared minimum. When the critical queue has been quiet
+ * for a few evaluations it gives one core back per cooldown, so a sawtooth cannot move the pools every
+ * second. Held permits are never revoked; only new leases are refused. The policy is restart only, like
+ * the rest of the section.
  */
 public final class ResourceControllerImpl implements ThreadResourceController {
 
@@ -111,12 +118,11 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     private final TopologyView topology;
     private final ExecutionPoolRegistry registry;
     private final ThreadManagementSettings.Resources resources;
-    private final BudgetDeductions deductions;
+    private final Supplier<BudgetDeductions> deductionSource;
     private final RegionThreadDetector regionThreads;
     private final ThreadEventSink events;
     private final MonotonicClock clock;
     private final int globalLimit;
-    private final boolean loadShedding;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition permitFreed = this.lock.newCondition();
     private final List<Waiter> waiters = new ArrayList<>();
@@ -124,6 +130,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     private final List<Runnable> capacityListeners = new CopyOnWriteArrayList<>();
     private final AtomicLong uids = new AtomicLong();
     private volatile Ledger ledger;
+    private volatile BudgetDeductions deductions;
     private volatile Map<PoolId, Integer> shedShares = Map.of();
     private long sequence;
     private long shedVersion;
@@ -154,24 +161,67 @@ public final class ResourceControllerImpl implements ThreadResourceController {
         final MonotonicClock clock,
         final ThreadEventSink events
     ) {
+        this(topology, registry, threads, resources, () -> deductions, clock, events);
+    }
+
+    /**
+     * Builds the controller over a deduction source it can ask again.
+     *
+     * <p>The source is what makes the deductions honest. The manager is built before the region
+     * scheduler exists, so the first ledger can only use configured numbers; the pools answer for
+     * themselves a few seconds later, and the ledger takes the first reading where every lane reports
+     * its own size. That reading is final - pools do not resize after creation - so the source is never
+     * asked again once it settles, and the numbers never drift under a running engine.
+     *
+     * @param topology   processor topology to size against
+     * @param registry   pool registry, re-read whenever a spec changes
+     * @param threads    thread registry, used to recognise region tick threads
+     * @param resources  resource settings, providing the reserve and the global cap
+     * @param deductions source of the threads already claimed outside the managed budget
+     * @param clock      monotonic clock for grant and wait timestamps
+     * @param events     event sink for lease timeouts
+     * @throws NullPointerException if a reference is {@code null}
+     */
+    public ResourceControllerImpl(
+        final TopologyView topology,
+        final ExecutionPoolRegistry registry,
+        final ThreadRegistry threads,
+        final ThreadManagementSettings.Resources resources,
+        final Supplier<BudgetDeductions> deductions,
+        final MonotonicClock clock,
+        final ThreadEventSink events
+    ) {
         this.topology = Objects.requireNonNull(topology, "topology");
         this.registry = Objects.requireNonNull(registry, "registry");
         this.resources = Objects.requireNonNull(resources, "resources");
-        this.deductions = Objects.requireNonNull(deductions, "deductions");
+        this.deductionSource = Objects.requireNonNull(deductions, "deductions");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.events = Objects.requireNonNull(events, "events");
         this.globalLimit = resources.maxConcurrentTasks();
-        this.loadShedding = resources.loadShedding();
         this.regionThreads = RegionThreadDetector.registered(
             Objects.requireNonNull(threads, "threads"),
             RegionThreadDetector.byThreadName()
         );
+        this.deductions = Objects.requireNonNull(deductions.get(), "deductions.get()");
         this.installLedger(this.buildLedger(Map.of()));
     }
 
     @Override
     public int usableCores() {
+        this.settleDeductions();
         return this.ledger.plan().usableCores();
+    }
+
+    /**
+     * Returns the deductions the ledger is currently using.
+     *
+     * <p>Exposed so a report can print which lane was measured and which one is still on its configured
+     * fallback, instead of a bare thread count nobody can trace back to a pool.
+     *
+     * @return the deductions behind the current plan, never {@code null}
+     */
+    public BudgetDeductions deductions() {
+        return this.deductions;
     }
 
     @Override
@@ -185,6 +235,14 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     }
 
     @Override
+    public int regionCores() {
+        // the plan, not the file: -1 in the configuration means "ask the scheduler", so the configured
+        // value is no answer at all once the region probe has reported
+        this.settleDeductions();
+        return this.ledger.plan().regionCores();
+    }
+
+    @Override
     public SheddingReport sheddingReport() {
         this.lock.lock();
         try {
@@ -195,9 +253,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
                 .sorted()
                 .toList();
             final SheddingReport.State state;
-            if (!this.loadShedding) {
-                state = SheddingReport.State.OFF;
-            } else if (!this.criticalLanesManagedLocked()) {
+            if (!this.criticalLanesManagedLocked()) {
                 state = SheddingReport.State.DORMANT;
             } else if (this.shedCores > 0) {
                 state = SheddingReport.State.SHEDDING;
@@ -206,7 +262,6 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             }
             return new SheddingReport(
                 this.ledger.plan().criticalReserveCores(),
-                this.loadShedding,
                 state,
                 this.shedCores,
                 pools,
@@ -320,6 +375,49 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     }
 
     @Override
+    public Lease admit(final LeaseRequest request) {
+        Objects.requireNonNull(request, "request");
+        final PoolId poolId = request.pool();
+        if (!request.immediate()) {
+            throw new IllegalArgumentException(
+                "admission for pool '" + poolId + "' is a non blocking decision; send maxWait zero"
+            );
+        }
+        if (this.closed) {
+            throw new IllegalStateException(
+                "the thread manager is not running; pool '" + poolId + "' cannot admit work"
+            );
+        }
+        final @Nullable PoolState state = this.state(poolId);
+        if (state == null) {
+            throw new IllegalStateException("pool '" + poolId + "' is not registered with the thread manager");
+        }
+        if (!state.managed) {
+            throw new IllegalStateException(
+                "pool '" + poolId + "' is registered below capacity coverage; raise it to L3 before admitting work"
+            );
+        }
+        final Thread caller = Thread.currentThread();
+        final long now = this.clock.nanoTime();
+        this.lock.lock();
+        try {
+            if (this.closed) {
+                throw new IllegalStateException(
+                    "the thread manager stopped while pool '" + poolId + "' was admitting work"
+                );
+            }
+            final @Nullable LeaseImpl granted = this.tryGrantAdmissionLocked(state, request, now, caller);
+            if (granted != null) {
+                return granted;
+            }
+        } finally {
+            this.lock.unlock();
+        }
+        this.emitTimedOut(request);
+        throw new LeaseTimeoutException(poolId, Duration.ZERO);
+    }
+
+    @Override
     public void release(final Lease lease) {
         Objects.requireNonNull(lease, "lease");
         if (!(lease instanceof LeaseImpl impl) || impl.owner() != this) {
@@ -402,6 +500,42 @@ public final class ResourceControllerImpl implements ThreadResourceController {
     }
 
     /**
+     * Takes the live deductions once the pools can report them.
+     *
+     * <p>The cheap path is a volatile read: a settled set never asks again. While a lane is still on its
+     * configured fallback the source is asked, and the ledger is rebuilt when the answer changed. Two
+     * reasons keep that out of the hot path: a lane settles the first time its pool reports a size, and
+     * a pool does not resize its threads after creation, so the answer stops changing on the second read.
+     *
+     * <p>A region tick thread is never asked - reading a pool there would put a thread walk inside a tick,
+     * which is what the sampler exists to avoid. The upgrade then lands on the sampler thread a second
+     * later, and the capacity listener resizes the engine; nothing is lost, only delayed by one sample.
+     */
+    private void settleDeductions() {
+        final BudgetDeductions current = this.deductions;
+        if (current.settled() || this.regionThreads.isRegionThread(Thread.currentThread())) {
+            return;
+        }
+        final BudgetDeductions next = this.deductionSource.get();
+        if (next.equals(current)) {
+            return;
+        }
+        this.lock.lock();
+        try {
+            if (next.equals(this.deductions)) {
+                return;
+            }
+            this.deductions = next;
+            this.installLedger(this.buildLedger(this.ledger.states()));
+        } finally {
+            this.lock.unlock();
+        }
+        // a budget that shrank because the machine is already busy has to reach the engine now, not on
+        // the next pressure sample
+        this.fireCapacityChanged();
+    }
+
+    /**
      * Returns how many permits of a pool are currently held.
      *
      * @param pool pool id
@@ -478,16 +612,17 @@ public final class ResourceControllerImpl implements ThreadResourceController {
      * holder is the thread that requested the lease, not the one releasing it, so the nested acquire
      * bookkeeping stays correct when release happens on another thread.
      *
-     * @param pool   pool the permit belongs to
-     * @param global whether the permit also held shared background admission
-     * @param holder thread that asked for the lease
+     * @param pool     pool the permit belongs to
+     * @param global   whether the permit also held shared background admission
+     * @param capacity whether the permit consumed one unit of the pool's capacity
+     * @param holder   thread that asked for the lease
      */
-    void releasePermit(final PoolId pool, final boolean global, final Thread holder) {
+    void releasePermit(final PoolId pool, final boolean global, final boolean capacity, final Thread holder) {
         final boolean capacityChanged;
         this.lock.lock();
         try {
             final @Nullable PoolState state = this.ledger.states().get(pool);
-            if (state != null && state.inUse > 0) {
+            if (capacity && state != null && state.inUse > 0) {
                 state.inUse--;
             }
             if (global && this.globalInUse > 0) {
@@ -765,7 +900,39 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             this.globalInUse++;
         }
         this.heldPermits.merge(caller, 1, Integer::sum);
-        return new LeaseImpl(this, this.uids.incrementAndGet(), state.id, now, request.deadlineNanos(), global, caller);
+        return new LeaseImpl(
+            this, this.uids.incrementAndGet(), state.id, now, request.deadlineNanos(), global, true, caller
+        );
+    }
+
+    /**
+     * Grants one unit of the global admission counter without taking pool capacity.
+     *
+     * <p>That is the whole difference from {@link #tryGrantLocked}: a critical pool bypasses the
+     * global cap by policy, so it has nothing to admit against and is refused here; every other pool
+     * only has to see the global counter below its limit. The pool's own permits stay untouched,
+     * because the caller (the compute engine) already bounds its own concurrency.
+     *
+     * @param state   pool state
+     * @param request admission request
+     * @param now     grant moment
+     * @param caller  thread that asked for admission
+     * @return the lease, or {@code null} when the global cap is reached
+     */
+    private @Nullable LeaseImpl tryGrantAdmissionLocked(
+        final PoolState state,
+        final LeaseRequest request,
+        final long now,
+        final Thread caller
+    ) {
+        if (state.critical || (this.globalLimit >= 0 && this.globalInUse >= this.globalLimit)) {
+            return null;
+        }
+        this.globalInUse++;
+        this.heldPermits.merge(caller, 1, Integer::sum);
+        return new LeaseImpl(
+            this, this.uids.incrementAndGet(), state.id, now, request.deadlineNanos(), true, false, caller
+        );
     }
 
     /**
@@ -810,14 +977,6 @@ public final class ResourceControllerImpl implements ThreadResourceController {
      */
     private boolean evaluateSheddingLocked(final long now) {
         final long before = this.shedVersion;
-        if (!this.loadShedding) {
-            if (this.shedCores != 0 || !this.shedShares.isEmpty()) {
-                this.shedCores = 0;
-                this.calmEvaluations = 0;
-                this.publishShedSharesLocked();
-            }
-            return before != this.shedVersion;
-        }
         if (!this.criticalPressureLocked(now)) {
             if (this.shedCores == 0) {
                 this.calmEvaluations = 0;
@@ -1040,8 +1199,7 @@ public final class ResourceControllerImpl implements ThreadResourceController {
             ? reserve + " core(s) held for the critical lanes"
             : "no core held for the critical lanes";
         return switch (state) {
-            case OFF -> held + "; load shedding off";
-            case DORMANT -> held + "; load shedding on but dormant: no critical pool can lease capacity "
+            case DORMANT -> held + "; load shedding active but dormant: no critical pool can lease capacity "
                 + "(region and network are at most L2), so the trigger cannot fire";
             case ARMED -> held + "; load shedding on, nothing withheld";
             case SHEDDING -> {

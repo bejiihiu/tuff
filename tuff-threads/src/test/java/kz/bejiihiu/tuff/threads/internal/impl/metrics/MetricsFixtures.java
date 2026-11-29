@@ -375,6 +375,12 @@ final class MetricsFixtures {
         }
 
         @Override
+        public int regionCores() {
+            // this fake has no plan and no region lane; nothing was deducted
+            return 0;
+        }
+
+        @Override
         public SheddingReport sheddingReport() {
             return this.shedding;
         }
@@ -402,6 +408,11 @@ final class MetricsFixtures {
 
         @Override
         public Lease acquire(final LeaseRequest request) {
+            throw new UnsupportedOperationException("read only fixture");
+        }
+
+        @Override
+        public Lease admit(final LeaseRequest request) {
             throw new UnsupportedOperationException("read only fixture");
         }
 

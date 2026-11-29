@@ -62,10 +62,7 @@ public class QueueDepthDispatchBenchmark {
             65536,
             OverflowPolicy.REJECT,
             ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR,
-            true,
-            Duration.ofMillis(1L),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         ));
         this.scheduler.start();
         DrainFixture.registerConsumers(this.scheduler, this.consumers);

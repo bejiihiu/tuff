@@ -27,16 +27,18 @@ class PressureBudgetScenarioTest {
     @Test
     void aLaggingRegionTakesExactlyTheReserveAndGivesItBackWhenCalm() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, false, ScenarioFixtures.pressure(true), true
+            1, ScenarioFixtures.pressure()
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.network(1, 1)
         );
         final ComputeSettings compute = ComputeSettings.defaults();
         final TickPressureMonitor monitor = new TickPressureMonitor(
-            ScenarioFixtures.pressure(true), harness.controller::usableCores
+            ScenarioFixtures.pressure(), harness.controller::usableCores
         );
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(harness.runtime, compute, monitor);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            harness.runtime, compute, monitor, ScenarioFixtures.noReserve()
+        );
         harness.refresh();
         monitor.bind(adapter.pressureSink());
         final ScenarioFixtures.RecordingEngine engine = new ScenarioFixtures.RecordingEngine(compute);

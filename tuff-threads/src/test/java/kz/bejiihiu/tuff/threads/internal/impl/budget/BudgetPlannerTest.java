@@ -186,8 +186,8 @@ class BudgetPlannerTest {
 
         assertTrue(
             plan.degradedReasons().stream()
-                .anyMatch(reason -> reason.contains("shared pool caps reach 8")
-                    && reason.contains("only 4 are usable")),
+                .anyMatch(reason -> reason.contains("Σ caps of the shared pools reach 8")
+                    && reason.contains("above the 4 usable")),
             () -> "expected an overcommit reason with numbers, got " + plan.degradedReasons()
         );
     }
@@ -195,7 +195,7 @@ class BudgetPlannerTest {
     @Test
     void reserveIsNeverBelowOne() {
         final ThreadManagementSettings.Resources noReserve =
-            new ThreadManagementSettings.Resources(true, 0, -1);
+            new ThreadManagementSettings.Resources(0, -1);
         final BudgetPlanner planner = new BudgetPlanner(
             new FakeTopology(16), noReserve, BudgetDeductions.none()
         );
@@ -378,7 +378,7 @@ class BudgetPlannerTest {
             "compute gets what the fixed claims left");
         assertFalse(plan.degraded(), () -> "proportional division is not a shortfall: " + plan.degradedReasons());
         assertTrue(
-            plan.degradedReasons().stream().anyMatch(reason -> reason.contains("funding declared minimums first")),
+            plan.degradedReasons().stream().anyMatch(reason -> reason.contains("the declared minimums are funded first")),
             () -> "the division has to be explained, got " + plan.degradedReasons()
         );
     }

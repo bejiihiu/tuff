@@ -66,15 +66,20 @@ final class RunExecutor {
         TemplateBuilder.deleteTree(runDir);
         ServerConfig.copyTemplate(this.template, runDir);
         ServerConfig.writeServerFiles(runDir, port, "1337");
-        ServerConfig.writeTuffYml(runDir, this.arm, this.options.threads, this.options.maxThreads, 4, this.options.tickJfr);
+        ServerConfig.writeTuffYml(runDir, this.options.threads, this.options.maxThreads, this.options.tickJfr);
         ServerConfig.patchPaperGlobal(runDir, this.arm, this.options.threads, 4);
 
         final List<String> flags = BenchOptions.jvmFlags(runDir, this.options.heap, this.options.extraJvm);
+        final Arm.Plan plan = this.arm.plan(this.options.threads, this.options.maxThreads, this.options.tickJfr);
         final Map<String, Object> manifest = new LinkedHashMap<>(this.identity.toMap(this.options));
         manifest.put("run_id", runId);
         manifest.put("arm", this.arm.label());
+        manifest.put("arm_role", this.arm.role().name());
+        manifest.put("arm_plan", plan.toMap());
+        manifest.put("profile", this.options.profile.cli());
         manifest.put("scheduler", this.arm.scheduler());
-        manifest.put("elastic", this.arm.elastic());
+        manifest.put("elastic", this.arm.fundHasCeiling());
+        manifest.put("scenario_sha256", this.options.scenarioSha256());
         manifest.put("port", port);
         manifest.put("jvm_flags", flags);
         manifest.put("command", ServerProcess.describeCommand(this.java, flags, Path.of(this.identity.jarPath())));
@@ -265,13 +270,15 @@ final class RunExecutor {
         final long runStartEpoch
     ) throws IOException, InterruptedException {
         long seq = firstSeq;
+        final long steps = Scenario.samplesIn(seconds, this.options.sampleMillis);
         final long phaseStartMillis = System.currentTimeMillis();
-        while (true) {
-            final long elapsed = System.currentTimeMillis() - phaseStartMillis;
-            if (elapsed >= seconds * 1_000L) {
+        for (long step = 0L; step < steps; ++step) {
+            if (System.currentTimeMillis() - phaseStartMillis >= seconds * 1_000L) {
                 return seq;
             }
-            for (final String command : this.options.profile.periodic(this.options.loadSpec(), elapsed)) {
+            for (final String command : this.options.profile.periodic(
+                this.options.loadSpec(), step, this.options.sampleMillis
+            )) {
                 server.send(command);
             }
             marks.add(this.sample(server, seq, phase, runStartNanos, runStartEpoch));
@@ -281,6 +288,7 @@ final class RunExecutor {
                 Thread.sleep(Math.min(remaining, this.options.sampleMillis));
             }
         }
+        return seq;
     }
 
     private SampleParser.SampleMark sample(

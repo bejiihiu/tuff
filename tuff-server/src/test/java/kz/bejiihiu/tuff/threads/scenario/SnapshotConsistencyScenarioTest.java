@@ -3,6 +3,7 @@ package kz.bejiihiu.tuff.threads.scenario;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.bootstrap.ComputeUtmiAdapter;
 import kz.bejiihiu.tuff.threads.DegradedReason;
@@ -22,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -43,25 +43,27 @@ class SnapshotConsistencyScenarioTest {
     @Test
     void snapshotControllerAndPressureDecisionDescribeTheSameMoment() {
         final ThreadManagementSettings settings = ScenarioFixtures.settings(
-            true, 1, true, ScenarioFixtures.pressure(true), true
+            1, ScenarioFixtures.pressure()
         );
         final ScenarioFixtures.Harness harness = ScenarioFixtures.Harness.create(
             16, settings, ScenarioFixtures.network(1, 1), ScenarioFixtures.service()
         );
         final ComputeSettings compute = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(-1, 1, COMPUTE_CAP, Duration.ofSeconds(30), "Tuff Compute Worker"),
             ComputeSettings.QueueSettings.defaults(),
             ComputeSettings.Scheduling.defaults(),
             ComputeSettings.Consumers.defaults(),
             ComputeSettings.Metrics.defaults(),
             ComputeSettings.Adaptive.defaults(),
+            ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(30)
         );
         final TickPressureMonitor monitor = new TickPressureMonitor(
-            ScenarioFixtures.pressure(true), harness.controller::usableCores
+            ScenarioFixtures.pressure(), harness.controller::usableCores
         );
-        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(harness.runtime, compute, monitor);
+        final ComputeUtmiAdapter adapter = ComputeUtmiAdapter.attach(
+            harness.runtime, compute, monitor, ScenarioFixtures.noReserve()
+        );
         harness.refresh();
         monitor.bind(adapter.pressureSink());
         final ScenarioFixtures.RecordingEngine engine = new ScenarioFixtures.RecordingEngine(compute);
@@ -92,7 +94,7 @@ class SnapshotConsistencyScenarioTest {
         harness.clock.advanceSeconds(1);
         final ResourceSampler sampler = ScenarioFixtures.sampler(
             harness,
-            new MetricsConfig(true, true, true, Duration.ofSeconds(1L), Duration.ofSeconds(30L)),
+            new MetricsConfig(true, true, Duration.ofSeconds(1L), Duration.ofSeconds(30L)),
             List.of(probe),
             new ScenarioFixtures.FakeCounters()
         );
@@ -109,7 +111,7 @@ class SnapshotConsistencyScenarioTest {
 
         final SheddingReport live = harness.controller.sheddingReport();
         final SheddingReport published = snapshot.shedding();
-        assertEquals(live.enabled(), published.enabled());
+        assertEquals(live.state(), published.state(), "the policy state is one fact, printed twice");
         assertEquals(live.shedCores(), published.shedCores());
         assertEquals(live.pools(), published.pools());
         assertEquals(live.criticalReserveCores(), published.criticalReserveCores());
@@ -150,6 +152,12 @@ class SnapshotConsistencyScenarioTest {
                     "the union must contain " + reason + " from " + pool.id());
             }
         }
+        assertEquals(
+            snapshot.pools().stream().flatMap(pool -> pool.degradedReasons().stream())
+                .collect(Collectors.toSet()),
+            snapshot.degradedReasons(),
+            "the snapshot may not invent a degradation reason that no pool reported"
+        );
 
         // -1 only where there is no source: a probe gave the compute queue, the probe less pools did not
         assertEquals(5L, computePool.queuedTasks());
@@ -167,8 +175,8 @@ class SnapshotConsistencyScenarioTest {
             assertTrue(pool.queueCapacity() >= -1L);
             assertTrue(pool.submittedTasks() >= -1L);
         }
-        assertFalse(snapshot.degradedReasons().contains(DegradedReason.METRICS_UNAVAILABLE),
-            "counters support CPU time here, so the metrics are not unavailable");
+        assertTrue(snapshot.degradedReasons().size() >= 2,
+            "both the shed and the parked critical request are named, nothing was dropped");
 
         harness.controller.close();
         ScenarioFixtures.awaitFinished(waiter);

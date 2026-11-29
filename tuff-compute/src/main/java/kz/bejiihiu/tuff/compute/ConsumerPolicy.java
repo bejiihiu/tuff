@@ -12,7 +12,7 @@ import java.util.Objects;
  * policy from then on.
  *
  * <p>The relative concurrency limit is a share of the total execution capacity (the platform worker
- * pool plus the virtual lane permits when the lane is enabled), not a CPU reservation, so one
+ * pool plus the virtual lane permits (which always exist), not a CPU reservation, so one
  * consumer can use both lanes at the same time. An absolute limit is not a share and is never capped
  * by that capacity. The same limit is enforced across both lanes, so a virtual task holds a slot
  * exactly like a worker task. It only caps how many tasks of one consumer may run at the same time,
@@ -22,9 +22,9 @@ import java.util.Objects;
  * worker picks a task up, so expired work never stays in the bounded queue just because higher
  * priority work keeps winning.
  *
- * @param enabled            whether the consumer may submit at all; a disabled consumer rejects every
- *                           submission with {@link ComputeRejectedException.Reason#CONSUMER_DISABLED}
- *                           but keeps its metrics
+ * <p>A consumer cannot be disabled. It is registered or it is not: unregistering one cancels its
+ * queued work, and a registered consumer may always submit while the scheduler runs.
+ *
  * @param concurrencyLimit   how many tasks of this consumer may execute concurrently, across both
  *                           execution lanes
  * @param maxQueuedTasks     upper bound on queued (not running) tasks of this consumer, or {@code -1}
@@ -39,7 +39,6 @@ import java.util.Objects;
  *                           {@link Duration#ZERO} disables expiry
  */
 public record ConsumerPolicy(
-    boolean enabled,
     ConcurrencyLimit concurrencyLimit,
     int maxQueuedTasks,
     double fairShareWeight,
@@ -77,7 +76,7 @@ public record ConsumerPolicy(
      * @return the default policy
      */
     public static ConsumerPolicy defaults() {
-        return new ConsumerPolicy(true, ConcurrencyLimit.automatic(), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO);
+        return new ConsumerPolicy(ConcurrencyLimit.automatic(), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO);
     }
 
     /**
@@ -91,7 +90,7 @@ public record ConsumerPolicy(
      * @throws IllegalArgumentException if {@code permits} is not positive
      */
     public static ConsumerPolicy absolute(final int permits) {
-        return new ConsumerPolicy(true, ConcurrencyLimit.absolute(permits), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO);
+        return new ConsumerPolicy(ConcurrencyLimit.absolute(permits), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO);
     }
 
     /**
@@ -102,7 +101,7 @@ public record ConsumerPolicy(
      * @throws IllegalArgumentException if the fraction is outside {@code (0.0, 1.0]}
      */
     public static ConsumerPolicy relative(final double fraction) {
-        return new ConsumerPolicy(true, ConcurrencyLimit.relative(fraction), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO);
+        return new ConsumerPolicy(ConcurrencyLimit.relative(fraction), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO);
     }
 
     /**

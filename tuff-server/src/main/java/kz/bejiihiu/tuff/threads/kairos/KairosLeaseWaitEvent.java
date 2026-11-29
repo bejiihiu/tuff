@@ -13,9 +13,9 @@ import jdk.jfr.StackTrace;
  *
  * <p>Emitted only when the rate limited warning fires, so a recording holds the edges an operator
  * lines up with a TPS graph instead of one event per tick. Two waits are carried, because they
- * point at different causes: {@code queuedMillis} is the wait before a permit existed (too few tick
- * threads, the R5 signal), {@code parkedMillis} is the wait after it existed (the runner was parked
- * on its deadline or lost the CPU).
+ * point at different causes: {@code queuedNanos} is the wait before a permit existed (too few tick
+ * threads, the R5 signal), {@code parkedNanos} is the wait after it existed (the runner was parked
+ * on its deadline or lost the CPU). The region fields say who paid each wait.
  *
  * <p>JFR is off unless a recording asks for this event, so the object is cheap on a server that never
  * profiles; the {@code isEnabled} check still guards the field writes.
@@ -28,16 +28,40 @@ import jdk.jfr.StackTrace;
 public final class KairosLeaseWaitEvent extends Event {
 
     /**
-     * Longest wait between the tick deadline and the permit grant, in milliseconds.
+     * Region whose queued wait was the longest, or {@code -1} when it was not a region handle.
      */
-    @Label("Queued Wait (ms)")
-    public long queuedMillis;
+    @Label("Queued Region Id")
+    public long queuedRegionId;
 
     /**
-     * Longest wait between the permit grant and the tick start, in milliseconds.
+     * Region whose parked wait was the longest, or {@code -1} when it was not a region handle.
      */
-    @Label("Parked Wait (ms)")
-    public long parkedMillis;
+    @Label("Parked Region Id")
+    public long parkedRegionId;
+
+    /**
+     * Longest wait between the tick deadline and the permit grant, in nanoseconds.
+     */
+    @Label("Queued Wait (ns)")
+    public long queuedNanos;
+
+    /**
+     * Longest wait between the permit grant and the tick start, in nanoseconds.
+     */
+    @Label("Parked Wait (ns)")
+    public long parkedNanos;
+
+    /**
+     * Configured timeout that was exceeded, in nanoseconds.
+     */
+    @Label("Timeout (ns)")
+    public long timeoutNanos;
+
+    /**
+     * Observed tick period the warning was judged against, in nanoseconds.
+     */
+    @Label("Observed Period (ns)")
+    public long periodNanos;
 
     /**
      * Permits handed out since the process began.
@@ -52,12 +76,6 @@ public final class KairosLeaseWaitEvent extends Event {
     public long timeouts;
 
     /**
-     * Configured timeout that was exceeded, in milliseconds.
-     */
-    @Label("Timeout (ms)")
-    public long timeoutMillis;
-
-    /**
      * Live tick threads when the warning fired.
      */
     @Label("Live Threads")
@@ -66,21 +84,9 @@ public final class KairosLeaseWaitEvent extends Event {
     /**
      * Emits the event when a recording has it enabled.
      *
-     * @param queuedMillis  longest queued wait of the moment
-     * @param parkedMillis  longest parked wait of the moment
-     * @param grants        permits handed out so far
-     * @param timeouts      timeouts counted so far
-     * @param timeoutMillis configured timeout
-     * @param liveThreads   live runners
+     * @param sample the measured edge
      */
-    static void emit(
-        final long queuedMillis,
-        final long parkedMillis,
-        final long grants,
-        final long timeouts,
-        final long timeoutMillis,
-        final int liveThreads
-    ) {
+    static void emit(final KairosEventRecorder.LeaseWait sample) {
         try {
             if (!FlightRecorder.isInitialized()) {
                 // no recording was ever started, so there is not even a dormant event to fill
@@ -90,12 +96,15 @@ public final class KairosLeaseWaitEvent extends Event {
             if (!event.isEnabled()) {
                 return;
             }
-            event.queuedMillis = queuedMillis;
-            event.parkedMillis = parkedMillis;
-            event.grants = grants;
-            event.timeouts = timeouts;
-            event.timeoutMillis = timeoutMillis;
-            event.liveThreads = liveThreads;
+            event.queuedRegionId = sample.queuedRegionId();
+            event.parkedRegionId = sample.parkedRegionId();
+            event.queuedNanos = sample.queuedNanos();
+            event.parkedNanos = sample.parkedNanos();
+            event.timeoutNanos = sample.timeoutNanos();
+            event.periodNanos = sample.periodNanos();
+            event.grants = sample.grants();
+            event.timeouts = sample.timeouts();
+            event.liveThreads = sample.liveThreads();
             event.commit();
         } catch (Throwable _) {
             // profiling must never break the supervisor

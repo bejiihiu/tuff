@@ -47,7 +47,6 @@ public final class MetricsIdleSource implements IdleWorkSource {
     private static final long WARM_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(WARM_INTERVAL_MILLIS);
 
     private final BooleanSupplier running;
-    private final BooleanSupplier enabled;
     private final Runnable refresh;
     private final LongSupplier clock;
     private final long intervalNanos;
@@ -64,7 +63,6 @@ public final class MetricsIdleSource implements IdleWorkSource {
     public MetricsIdleSource(final UnifiedThreadManager manager) {
         this(
             manager::isRunning,
-            () -> manager.metrics().enabled(),
             forcedPass(manager),
             System::nanoTime,
             WARM_INTERVAL_NANOS
@@ -75,20 +73,17 @@ public final class MetricsIdleSource implements IdleWorkSource {
      * Creates the source with explicit seams, for tests.
      *
      * @param running       whether the layer may still be sampled
-     * @param enabled       whether metrics collection is on
      * @param refresh       the pass itself
      * @param clock         time source for the offer gap
      * @param intervalNanos shortest gap between two offers
      */
     MetricsIdleSource(
         final BooleanSupplier running,
-        final BooleanSupplier enabled,
         final Runnable refresh,
         final LongSupplier clock,
         final long intervalNanos
     ) {
         this.running = running;
-        this.enabled = enabled;
         this.refresh = refresh;
         this.clock = clock;
         this.intervalNanos = intervalNanos;
@@ -116,9 +111,9 @@ public final class MetricsIdleSource implements IdleWorkSource {
      * Offers one metrics pass when the warm gap has passed, or {@code null} otherwise.
      *
      * <p>The timestamp moves at offer time, not at completion, so two idle runners racing for the
-     * same window produce one pass and one {@code null}. A stopped layer and a layer with collection
-     * disabled are both inert: there is nothing to refresh and the structural snapshot they would
-     * return is not worth a tick thread.
+     * same window produce one pass and one {@code null}. A stopped layer is the only case that offers
+     * nothing: collection itself has no switch, so a running layer always has a sample worth
+     * refreshing.
      *
      * <p>The pass itself is a single atomic sample of the thread layer: it holds the sampler's own lock
      * for the whole walk and there is no cancellation point inside it. The returned unit therefore
@@ -131,7 +126,7 @@ public final class MetricsIdleSource implements IdleWorkSource {
      */
     @Override
     public @Nullable IdleWork poll() {
-        if (!this.running.getAsBoolean() || !this.enabled.getAsBoolean()) {
+        if (!this.running.getAsBoolean()) {
             return null;
         }
         final long now = this.clock.getAsLong();

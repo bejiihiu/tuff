@@ -23,10 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ReliefTriggerReportTest {
 
     @Test
-    void aDisabledTriggerIsStillPrinted() {
+    void aClosedTriggerIsStillPrinted() {
         final List<String> lines = ComputeReport.describeTrigger(ReliefTriggerSnapshot.empty());
 
-        assertTrue(String.join("\n", lines).contains("region relief trigger: off"), lines.toString());
+        assertTrue(String.join("\n", lines).contains("region relief trigger: stopped"), lines.toString());
     }
 
     @Test
@@ -112,13 +112,13 @@ class ReliefTriggerReportTest {
     private static AsyncComputeScheduler startScheduler() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         final ComputeSettings settings = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(2, 1, 2, Duration.ofSeconds(5L), "Tuff Compute Report Test"),
             new ComputeSettings.QueueSettings(64, OverflowPolicy.REJECT),
             defaults.scheduling(),
             defaults.consumers(),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             Duration.ofSeconds(1L)
         );
         final AsyncComputeScheduler scheduler = ComputeSchedulers.create(settings, ComputeClock.system(), 2);

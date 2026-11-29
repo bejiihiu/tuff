@@ -20,8 +20,11 @@ import kz.bejiihiu.tuff.compute.ComputeTaskHandle;
 import kz.bejiihiu.tuff.compute.ConsumerMetrics;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 
 /**
@@ -57,14 +60,21 @@ final class LaneTestSupport {
     }
 
     static AsyncComputeScheduler start(final SettingsBuilder settings, final ComputeClock clock) {
-        final AsyncComputeScheduler scheduler =
-            ComputeSchedulers.create(settings.build(), clock, settings.processorBudget());
+        final AsyncComputeScheduler scheduler = ComputeSchedulers.create(
+            settings.build(),
+            clock,
+            ComputeBudgetPort.fixed(settings.processorBudget(), "test"),
+            ComputeThreadFactoryPort.legacy(),
+            // no relief reserve: these tests are about lanes and sizing arithmetic, and the reserve has
+            // its own test in the engine package
+            new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy())
+        );
         scheduler.start();
         return scheduler;
     }
 
     static ConsumerPolicy weighted(final double weight) {
-        return new ConsumerPolicy(true, ConsumerPolicy.ConcurrencyLimit.automatic(), -1, weight,
+        return new ConsumerPolicy(ConsumerPolicy.ConcurrencyLimit.automatic(), -1, weight,
             OverflowPolicy.REJECT, Duration.ZERO);
     }
 
@@ -73,12 +83,12 @@ final class LaneTestSupport {
     }
 
     static ConsumerPolicy bounded(final int permits, final int maxQueued, final OverflowPolicy overflow) {
-        return new ConsumerPolicy(true, ConsumerPolicy.ConcurrencyLimit.absolute(permits), maxQueued, 1.0d,
+        return new ConsumerPolicy(ConsumerPolicy.ConcurrencyLimit.absolute(permits), maxQueued, 1.0d,
             overflow, Duration.ZERO);
     }
 
     static ConsumerPolicy expiring(final int permits, final Duration maxQueueWait) {
-        return new ConsumerPolicy(true, ConsumerPolicy.ConcurrencyLimit.absolute(permits), -1, 1.0d,
+        return new ConsumerPolicy(ConsumerPolicy.ConcurrencyLimit.absolute(permits), -1, 1.0d,
             OverflowPolicy.REJECT, maxQueueWait);
     }
 
@@ -403,10 +413,10 @@ final class LaneTestSupport {
             true
         );
         private ComputeSettings.Metrics metrics =
-            new ComputeSettings.Metrics(true, false, Duration.ofSeconds(10L), false, millis(10L));
+            new ComputeSettings.Metrics(false, Duration.ofSeconds(10L), millis(10L));
         private ComputeSettings.Adaptive adaptive = ComputeSettings.Adaptive.defaults();
         private ComputeSettings.Lanes lanes = new ComputeSettings.Lanes(
-            new ComputeSettings.Lanes.Virtual(true, true, true, 8, millis(50L), 64));
+            new ComputeSettings.Lanes.Virtual(8, millis(50L), 64));
         private Duration grace = Duration.ofSeconds(5L);
 
         SettingsBuilder(final String tag) {
@@ -473,15 +483,12 @@ final class LaneTestSupport {
         }
 
         SettingsBuilder virtualLane(
-            final boolean lowPriority,
-            final boolean normalSpill,
             final int maxConcurrent,
             final Duration spillWait,
             final int spillQueueDepth
         ) {
             this.lanes = new ComputeSettings.Lanes(
-                new ComputeSettings.Lanes.Virtual(true, lowPriority, normalSpill, maxConcurrent, spillWait,
-                    spillQueueDepth));
+                new ComputeSettings.Lanes.Virtual(maxConcurrent, spillWait, spillQueueDepth));
             return this;
         }
 
@@ -490,8 +497,14 @@ final class LaneTestSupport {
             return this;
         }
 
-        SettingsBuilder noVirtualLane() {
-            this.lanes = ComputeSettings.Lanes.withoutVirtual();
+        /**
+         * Uses the default virtual lane. The lane cannot be removed, so this is exactly the shipped
+         * configuration and the capacity includes its permits.
+         *
+         * @return this builder
+         */
+        SettingsBuilder defaultLane() {
+            this.lanes = ComputeSettings.Lanes.defaults();
             return this;
         }
 
@@ -502,7 +515,6 @@ final class LaneTestSupport {
 
         ComputeSettings build() {
             return new ComputeSettings(
-                true,
                 this.workers,
                 this.queue,
                 this.scheduling,

@@ -54,7 +54,7 @@ public class BlockingIoBaselineBenchmark {
     /** Tasks per producer per invocation. */
     static final int BATCH = 512;
 
-    /** Virtual lane limit; the quota still caps a single consumer at {@value #WORKERS}. */
+    /** Virtual lane limit; the quota resolves against workers plus lane permits and does not bind here. */
     static final int MAX_CONCURRENT = 64;
 
     /** Executor under test. */
@@ -74,7 +74,7 @@ public class BlockingIoBaselineBenchmark {
         switch (this.implementation) {
             case VT_LANE -> {
                 this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
-                    WORKERS, 65536, MAX_CONCURRENT, false, Duration.ZERO, 0
+                    WORKERS, 65536, MAX_CONCURRENT, Duration.ZERO, 0
                 ));
                 this.scheduler.start();
             }

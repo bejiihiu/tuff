@@ -21,7 +21,6 @@ import kz.bejiihiu.tuff.compute.config.ConfigLoadResult;
 import kz.bejiihiu.tuff.compute.config.ConfigProblem;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
-import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsReport;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsStatus;
 import org.junit.jupiter.api.Test;
@@ -39,13 +38,12 @@ class ComputeReportTest {
     private static final int QUEUE_CAPACITY = 128;
 
     @Test
-    void aDisabledEngineGetsAnExplanationInsteadOfNumbers() {
-        final List<String> lines = ComputeReport.overview(ComputeStatus.disabled());
+    void anEngineThatNeverStartedGetsAnExplanationInsteadOfNumbers() {
+        final List<String> lines = ComputeReport.overview(ComputeStatus.failed());
 
         assertEquals(2, lines.size());
-        assertTrue(lines.get(0).contains("disabled in config/tuff.yml"), lines.get(0));
-        assertTrue(lines.get(0).contains("async-compute.enabled: false"), lines.get(0));
-        assertTrue(lines.get(1).contains("restart"), lines.get(1));
+        assertTrue(lines.get(0).contains("failed to start"), lines.get(0));
+        assertTrue(lines.get(1).contains("Tuff/Compute"), lines.get(1));
     }
 
     @Test
@@ -90,6 +88,9 @@ class ComputeReportTest {
             assertTrue(report.contains("settings: workers requested 2, 2 live (min 1, max 2"), report);
             assertTrue(report.contains("queue " + QUEUE_CAPACITY + " REJECT"), report);
             assertTrue(report.contains("lane settings: virtual lane enabled, LOW on the virtual lane"), report);
+            assertTrue(report.contains("recipe cache: "), "the recipe counters are part of the overview: " + report);
+            assertTrue(report.contains(" hits, "), report);
+            assertTrue(report.contains(" invalidations"), report);
         } finally {
             stopScheduler(scheduler);
         }
@@ -115,7 +116,7 @@ class ComputeReportTest {
             final String report = String.join("\n", ComputeReport.consumers(ComputeStatus.running(scheduler)));
 
             assertTrue(report.contains("Tuff compute consumers ("), report);
-            assertTrue(report.contains("test-consumer (Test Consumer): enabled, 1 concurrent"), report);
+            assertTrue(report.contains("test-consumer (Test Consumer): 1 concurrent"), report);
             assertTrue(report.contains("active 0 / limit 1, queued 0 / unbounded"), report);
             assertTrue(report.contains("1 submitted, 1 completed, 0 failed, 0 rejected, 0 cancelled, 0 expired"), report);
             assertTrue(report.contains("queue wait avg "), report);
@@ -125,13 +126,16 @@ class ComputeReportTest {
     }
 
     @Test
-    void theConsumerBreakdownShowsTheReliefPathEvenWhenItIsOff() throws Exception {
+    void theConsumerBreakdownShowsTheReliefPathOnAHealthyEngine() throws Exception {
         final AsyncComputeScheduler scheduler = startScheduler();
         try {
             final String report = String.join("\n", ComputeReport.consumers(ComputeStatus.running(scheduler)));
 
             assertTrue(report.contains("region-relief"), report);
-            assertTrue(report.contains("region relief: off, every request runs inline"), report);
+            // there is no off state to print: the path exists for the life of the engine and its
+            // failure mode is a request that runs inline, not a mode
+            assertTrue(report.contains("region relief: enabled"), report);
+            assertFalse(report.contains("region relief: off"), report);
             assertTrue(report.contains("0 requests, 0 accepted, 0 completed, 0 stale, 0 inline fallbacks"), report);
         } finally {
             stopScheduler(scheduler);
@@ -152,11 +156,11 @@ class ComputeReportTest {
     }
 
     @Test
-    void tasksOfADisabledEngineExplainWhyThereAreNone() {
-        final List<String> lines = ComputeReport.tasks(ComputeStatus.disabled(), 10);
+    void tasksOfAnEngineThatNeverStartedExplainWhyThereAreNone() {
+        final List<String> lines = ComputeReport.tasks(ComputeStatus.failed(), 10);
 
         assertEquals(2, lines.size());
-        assertTrue(lines.get(0).contains("disabled in config/tuff.yml"), lines.get(0));
+        assertTrue(lines.get(0).contains("failed to start"), lines.get(0));
     }
 
     @Test
@@ -286,16 +290,14 @@ class ComputeReportTest {
     }
 
     @Test
-    void everyCommandSurfaceSurvivesBothSubsystemsBeingDisabled() {
-        // /tuff and /tuff compute with the engine off: the summary, consumer and task branches all
-        // fall back to an explanation instead of dereferencing a missing scheduler
-        assertFalse(ComputeReport.overview(ComputeStatus.disabled()).isEmpty());
-        assertFalse(ComputeReport.consumers(ComputeStatus.disabled()).isEmpty());
-        assertFalse(ComputeReport.tasks(ComputeStatus.disabled(), 5).isEmpty());
+    void everyCommandSurfaceSurvivesASubsystemThatNeverStarted() {
+        // /tuff and /tuff compute with no engine: the summary, consumer and task branches all fall
+        // back to an explanation instead of dereferencing a missing scheduler
+        assertFalse(ComputeReport.overview(ComputeStatus.failed()).isEmpty());
+        assertFalse(ComputeReport.consumers(ComputeStatus.failed()).isEmpty());
+        assertFalse(ComputeReport.tasks(ComputeStatus.failed(), 5).isEmpty());
 
-        // /tuff threads with UTMI disabled, and with a bootstrap that was never started
-        assertFalse(ThreadsReport.overview(
-            ThreadsStatus.disabled(ThreadManagementSettings.defaults())).isEmpty());
+        // /tuff threads with a bootstrap that was never started
         assertFalse(ThreadsReport.overview(ThreadsStatus.notInitialised()).isEmpty());
     }
 
@@ -349,7 +351,7 @@ class ComputeReportTest {
     }
 
     @Test
-    void laneLinesHandleAnIdleEngineAndADisabledLane() {
+    void laneLinesHandleAnIdleEngineAndALaneThatNeverStarted() {
         assertEquals(
             "  lanes: platform 0/1 (0 busy, 0 idle) | virtual 0/64 (0 queued, 0 spilled)",
             ComputeReport.describeLanes(
@@ -361,28 +363,26 @@ class ComputeReportTest {
             )
         );
         assertEquals(
-            "  lanes: platform 2/2 (0 busy, 2 idle) | virtual disabled (LOW tasks use the platform workers)",
+            "  lanes: platform 2/2 (0 busy, 2 idle) | virtual 0/0 (0 queued, 0 spilled)",
             ComputeReport.describeLanes(2, 0, 2, 2, SchedulerMetrics.VirtualLaneMetrics.disabled())
         );
     }
 
     @Test
-    void laneSettingsShowThresholdsAndTheDisabledDepthTrigger() {
+    void laneSettingsShowThresholdsAndTheRemovedSwitchesCannotTurnTheLaneOff() {
         assertEquals(
             "  lane settings: virtual lane enabled, LOW on the virtual lane, NORMAL spills when saturated, "
                 + "max-concurrent 64, spill after 50 ms or 64 queued NORMAL tasks",
             ComputeReport.describeLaneSettings(ComputeSettings.Lanes.Virtual.defaults())
         );
+        // the report describes the lane from its numbers alone: there is one lane and it always routes
+        // LOW and always spills above the thresholds
         assertEquals(
-            "  lane settings: virtual lane enabled, LOW on the platform workers, NORMAL never spills, "
-                + "max-concurrent 8, spill after 0 ms (queue depth trigger off)",
+            "  lane settings: virtual lane enabled, LOW on the virtual lane, NORMAL spills when saturated, "
+                + "max-concurrent 8, spill after 50 ms or 64 queued NORMAL tasks",
             ComputeReport.describeLaneSettings(
-                new ComputeSettings.Lanes.Virtual(true, false, false, 8, Duration.ZERO, 0)
+                new ComputeSettings.Lanes.Virtual(8, Duration.ofMillis(50L), 64)
             )
-        );
-        assertEquals(
-            "  lane settings: virtual lane disabled, LOW tasks run on the platform workers",
-            ComputeReport.describeLaneSettings(ComputeSettings.Lanes.Virtual.withoutVirtual())
         );
     }
 
@@ -434,10 +434,10 @@ class ComputeReportTest {
             final ComputeStatus running = ComputeStatus.running(scheduler);
             assertTrue(running.isRunning());
             assertEquals(scheduler, running.engine().orElseThrow());
-            assertFalse(ComputeStatus.disabled().isRunning());
-            assertTrue(ComputeStatus.disabled().engine().isEmpty());
+            assertFalse(ComputeStatus.failed().isRunning());
+            assertTrue(ComputeStatus.failed().engine().isEmpty());
             assertThrows(IllegalArgumentException.class, () -> new ComputeStatus(ComputeStatus.State.RUNNING, null));
-            assertThrows(IllegalArgumentException.class, () -> new ComputeStatus(ComputeStatus.State.DISABLED, scheduler));
+            assertThrows(IllegalArgumentException.class, () -> new ComputeStatus(ComputeStatus.State.FAILED, scheduler));
         } finally {
             scheduler.shutdown(Duration.ZERO);
         }
@@ -454,13 +454,13 @@ class ComputeReportTest {
     private static AsyncComputeScheduler startScheduler() {
         final ComputeSettings defaults = ComputeSettings.defaults();
         final ComputeSettings settings = new ComputeSettings(
-            true,
             new ComputeSettings.Workers(2, 1, 2, Duration.ofSeconds(5L), "Tuff Compute Test"),
             new ComputeSettings.QueueSettings(QUEUE_CAPACITY, OverflowPolicy.REJECT),
             defaults.scheduling(),
             defaults.consumers(),
             defaults.metrics(),
             defaults.adaptive(),
+            defaults.lanes(),
             Duration.ofSeconds(1L)
         );
         final AsyncComputeScheduler scheduler = ComputeSchedulers.create(settings, ComputeClock.system(), 2);

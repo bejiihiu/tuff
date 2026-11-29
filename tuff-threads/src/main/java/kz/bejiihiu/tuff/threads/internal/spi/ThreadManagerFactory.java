@@ -10,9 +10,8 @@ import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
  * the server bootstrap; plugins never see this interface.
  *
  * <p>Creating a runtime is side effect free: no thread is created, no pool is registered and no file is
- * touched. All of that happens in {@link ThreadManagerRuntime#start()}. A factory created with a
- * disabled configuration still returns a usable runtime in the NEW state; it just refuses work once
- * started.
+ * touched. All of that happens in {@link ThreadManagerRuntime#start()}. There is no disabled
+ * configuration to build: a runtime always starts with the pool set its configuration describes.
  */
 public interface ThreadManagerFactory {
 

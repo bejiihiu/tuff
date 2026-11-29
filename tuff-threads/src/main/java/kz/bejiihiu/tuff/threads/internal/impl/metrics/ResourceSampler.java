@@ -3,6 +3,7 @@ package kz.bejiihiu.tuff.threads.internal.impl.metrics;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -153,15 +154,6 @@ public final class ResourceSampler {
     }
 
     /**
-     * Checks whether sampling is enabled right now.
-     *
-     * @return {@code true} while the current policy allows sampling
-     */
-    public boolean enabled() {
-        return !this.closed && this.config.enabled();
-    }
-
-    /**
      * Returns the sampling policy in force.
      *
      * @return the policy
@@ -185,19 +177,15 @@ public final class ResourceSampler {
     /**
      * Returns the current snapshot, taking a new one when the interval has elapsed.
      *
-     * <p>With collection disabled the answer is a structural snapshot: the registered pools and the
-     * threads the registry accounts for, without probes, CPU or rates. That is what makes a disabled
-     * manager still report "7 pools registered" instead of a fake "0", while
-     * {@link DegradedReason#METRICS_UNAVAILABLE} and {@link #enabled()} say that nothing was measured.
+     * <p>A stopped sampler answers with the last snapshot that was taken - the manager contract says
+     * a stopped manager keeps answering with the last known values, and a fake zero is the one answer
+     * an incident responder cannot tell apart from health.
      *
      * @return the latest snapshot, never {@code null}
      */
     public ResourceSnapshot current() {
         if (this.closed) {
             return this.lastOrEmpty();
-        }
-        if (!this.enabled()) {
-            return this.structuralSnapshot();
         }
         if (this.latest == null) {
             return this.sampleNow();
@@ -217,9 +205,6 @@ public final class ResourceSampler {
         if (this.closed) {
             return this.lastOrEmpty();
         }
-        if (!this.enabled()) {
-            return this.structuralSnapshot();
-        }
         final ResourceSnapshot existing = this.latest;
         if (existing != null && this.clock.nanoTime() - this.lastSampleNanos < this.config.intervalNanos()) {
             return existing;
@@ -232,17 +217,13 @@ public final class ResourceSampler {
      *
      * <p>Used by commands that must show the present moment, and by tests. When another pass is running
      * this method does not wait: it returns the previous snapshot, because a metrics read must never block
-     * an operator's thread. With collection disabled it returns the structural snapshot instead of
-     * measuring anything.
+     * an operator's thread.
      *
      * @return the snapshot taken by this call, or the previous one when a pass was already running
      */
     public ResourceSnapshot sampleNow() {
         if (this.closed) {
             return this.lastOrEmpty();
-        }
-        if (!this.enabled()) {
-            return this.structuralSnapshot();
         }
         if (!this.lock.tryLock()) {
             return this.lastOrEmpty();
@@ -268,9 +249,6 @@ public final class ResourceSampler {
         if (this.closed) {
             return this.unregistered;
         }
-        if (!this.enabled()) {
-            return List.of();
-        }
         if (this.lastScanNanos != Long.MIN_VALUE
             && this.clock.nanoTime() - this.lastScanNanos < this.config.unregisteredIntervalNanos()) {
             return this.unregistered;
@@ -289,9 +267,6 @@ public final class ResourceSampler {
     public List<ThreadSnapshot> scanUnregistered() {
         if (this.closed) {
             return this.unregistered;
-        }
-        if (!this.enabled()) {
-            return List.of();
         }
         if (!this.lock.tryLock()) {
             return this.unregistered;
@@ -341,13 +316,11 @@ public final class ResourceSampler {
     /**
      * Builds a snapshot from registry bookkeeping only.
      *
-     * <p>Used when collection is disabled and by a stopped sampler that never took a pass. It answers
-     * what the registry knows without measuring anything: which pools are registered, how many threads
-     * each accounts for and what states those threads are in. Queues, capacity, task counters and CPU
-     * stay {@code -1}, saturation stays {@link SaturationReport#unknown(PoolId)}, the thread list is not
-     * published, and the peak equals the current total because no history is kept while collection is
-     * off. {@link DegradedReason#METRICS_UNAVAILABLE} at the top level is the explicit "metrics disabled"
-     * status.
+     * <p>Used by a stopped sampler that never took a pass. It answers what the registry knows without
+     * measuring anything: which pools are registered, how many threads each accounts for and what
+     * states those threads are in. Queues, capacity, task counters and CPU stay {@code -1}, saturation
+     * stays {@link SaturationReport#unknown(PoolId)}, the thread list is not published, and the peak
+     * equals the current total because no history was ever kept.
      *
      * @return a structural snapshot, never {@code null}
      */
@@ -404,7 +377,7 @@ public final class ResourceSampler {
             -1.0d,
             poolSnapshots,
             List.of(),
-            Set.of(DegradedReason.METRICS_UNAVAILABLE),
+            Set.of(),
             Optional.of(this.budget.budgetLedger()),
             this.shedding()
         );
@@ -508,7 +481,7 @@ public final class ResourceSampler {
             final SaturationReport saturation = saturation(
                 id, alive, active, queued, capacity, this.leaseWaitNanos(id)
             );
-            final List<DegradedReason> reasons = this.poolReasons(id, cpuSupported);
+            final List<DegradedReason> reasons = this.poolReasons(id);
             // region data comes from the probe itself: the sampler has no region view of its own, and a
             // pool that does not tick regions simply has nothing here
             final Optional<RegionPoolMetrics> regionMetrics = observation == null
@@ -605,22 +578,15 @@ public final class ResourceSampler {
     /**
      * Returns the reasons a pool carries after this pass.
      *
-     * <p>Two sources on purpose: the measurement (CPU accounting unsupported) and the controller (budget
-     * exhausted, a critical pool under pressure, capacity withheld by load shedding). Neither knows the
-     * other's reason, and an operator needs both to tell "we cannot measure it" from "we decided not to
-     * give it capacity".
+     * <p>The controller is the only source: budget exhausted, a critical pool under pressure, capacity
+     * withheld by load shedding. An operator reads them next to the numbers to tell "the ledger is
+     * short" from "we decided not to give it capacity".
      *
-     * @param pool         pool id
-     * @param cpuSupported whether the JVM exposes per thread CPU time
+     * @param pool pool id
      * @return an immutable reason list, empty when everything is fine
      */
-    private List<DegradedReason> poolReasons(final PoolId pool, final boolean cpuSupported) {
-        final Set<DegradedReason> reasons = new LinkedHashSet<>(2);
-        if (!cpuSupported) {
-            reasons.add(DegradedReason.METRICS_UNAVAILABLE);
-        }
-        reasons.addAll(this.controllerReasons(pool));
-        return List.copyOf(reasons);
+    private List<DegradedReason> poolReasons(final PoolId pool) {
+        return List.copyOf(this.controllerReasons(pool));
     }
 
     /**
@@ -878,9 +844,16 @@ public final class ResourceSampler {
 
     private List<ThreadSnapshot> scan() {
         final List<ThreadSnapshot> found = new ArrayList<>();
+        // a probe may name threads the registry never created (Folia's region pool, the compute
+        // engine, every wrapped foreign pool). those are accounted, so the unaccounted report must not
+        // list them again - and it must not depend on whether the per thread list was published
+        final Set<Long> observed = this.observedThreadIds();
         // the walk and the allow list live in the registry's report class; the sampler only shapes
         // the same threads into its snapshot record
         for (final Thread thread : UnregisteredThreads.unaccounted(this.registry, OUTSIDE_ALLOW_LIST)) {
+            if (observed.contains(thread.threadId())) {
+                continue;
+            }
             found.add(new ThreadSnapshot(
                 thread.threadId(),
                 nameOf(thread),
@@ -898,6 +871,41 @@ public final class ResourceSampler {
         }
         found.sort((left, right) -> Long.compare(left.threadId(), right.threadId()));
         return List.copyOf(found);
+    }
+
+    /**
+     * Collects the thread ids every attached probe listed in this pass.
+     *
+     * <p>This is the second accounting source next to the registry, and the reason the unaccounted
+     * report stays correct when {@code metrics.per-thread} is off: the publication switch decides
+     * what a snapshot carries, not what a probe observed. A probe that throws, or one that names no
+     * threads, contributes nothing - the same rule the sampling pass uses.
+     *
+     * @return thread ids the probes listed, possibly empty
+     */
+    private Set<Long> observedThreadIds() {
+        final List<PoolProbe> attached;
+        try {
+            attached = this.probes.probes();
+        } catch (RuntimeException _) {
+            return Set.of();
+        }
+        final Set<Long> ids = new HashSet<>();
+        for (final PoolProbe probe : attached) {
+            if (probe == null) {
+                continue;
+            }
+            final @Nullable PoolObservation observation = observe(probe);
+            if (observation == null) {
+                continue;
+            }
+            for (final Thread thread : observation.threads()) {
+                if (thread != null) {
+                    ids.add(thread.threadId());
+                }
+            }
+        }
+        return ids;
     }
 
     /**

@@ -43,7 +43,7 @@ class LaneMetricsTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("metrics-mixed")
                 .fixedWorkers(1)
-                .virtualLane(true, true, 2, Duration.ZERO, 1));
+                .virtualLane(2, Duration.ZERO, 1));
         // one low permit keeps the cancelled task below queued: with a free lane slot the pump could
         // claim it before cancel() runs, and "cancelled while queued" would be a coin flip
         compute.registerConsumer(ComputeConsumer.of("low", absolute(1)));
@@ -135,7 +135,7 @@ class LaneMetricsTest {
     @Test
     void runningLimitAndQueuedGaugesMatchTheLaneReality() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("metrics-gauges").fixedWorkers(4).virtualLane(true, true, 3, millis(50L), 64));
+            SettingsBuilder.of("metrics-gauges").fixedWorkers(4).virtualLane(3, millis(50L), 64));
         final CountDownLatch threeStarted = new CountDownLatch(3);
         final CountDownLatch release = new CountDownLatch(1);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
@@ -181,7 +181,7 @@ class LaneMetricsTest {
     @Test
     void queuedWorkIsNotPartOfTheLaneInvariant() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("metrics-queued").fixedWorkers(8).virtualLane(true, true, 2, millis(50L), 64));
+            SettingsBuilder.of("metrics-queued").fixedWorkers(8).virtualLane(2, millis(50L), 64));
         final CountDownLatch twoStarted = new CountDownLatch(2);
         final CountDownLatch release = new CountDownLatch(1);
         final List<CompletableFuture<String>> futures = new ArrayList<>();
@@ -219,7 +219,7 @@ class LaneMetricsTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("metrics-spilled")
                 .fixedWorkers(1)
-                .virtualLane(true, true, 4, Duration.ZERO, 1));
+                .virtualLane(4, Duration.ZERO, 1));
         compute.registerConsumer(ComputeConsumer.of("occupy", absolute(1)));
         compute.registerConsumer(ComputeConsumer.of("normal", absolute(2)));
         compute.registerConsumer(ComputeConsumer.of("low", absolute(2)));

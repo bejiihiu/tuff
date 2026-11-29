@@ -29,8 +29,6 @@ class ThreadsConfigParserTest {
 
         assertTrue(parsed.problems().isEmpty(), () -> "template must parse cleanly, got " + parsed.problems());
         assertEquals(ThreadManagementSettings.defaults(), parsed.settings());
-        assertTrue(parsed.settings().enabled());
-        assertFalse(parsed.settings().anyManagementEnabled());
     }
 
     @Test
@@ -74,27 +72,19 @@ class ThreadsConfigParserTest {
 
         assertTrue(parsed.problems().isEmpty(), () -> "unexpected problems: " + parsed.problems());
         final ThreadManagementSettings settings = parsed.settings();
-        assertFalse(settings.enabled());
-        assertEquals(new ThreadManagementSettings.Resources(false, 3, 12, true), settings.resources());
-        assertEquals(new ThreadManagementSettings.Lifecycle(false, false), settings.lifecycle());
+        assertEquals(new ThreadManagementSettings.Resources(3, 12), settings.resources());
+        assertEquals(new ThreadManagementSettings.Lifecycle(), settings.lifecycle());
+        assertEquals(6, settings.regionExecution().threads());
         assertEquals(
-            new ThreadManagementSettings.RegionExecution(
-                true, true, ThreadManagementSettings.RegionScheduler.WORK_STEALING, 6, 2, false
-            ),
-            settings.regionExecution()
+            SchedulerMirror.current(),
+            settings.regionExecution().scheduler(),
+            "the scheduler comes from paper-global.yml, never from a tuff key"
         );
-        assertEquals(new ThreadManagementSettings.AsyncCompute(true, 4), settings.asyncCompute());
-        assertEquals(
-            new ThreadManagementSettings.Pools(
-                new ThreadManagementSettings.PoolSettings(true, true),
-                new ThreadManagementSettings.PoolSettings(true, true),
-                new ThreadManagementSettings.PoolSettings(true, true)
-            ),
-            settings.executionPools()
-        );
-        assertEquals(new ThreadManagementSettings.Metrics(false, false, false), settings.metrics());
-        assertTrue(settings.anyManagementEnabled());
-        assertTrue(settings.computeManaged());
+        assertEquals(ThreadManagementSettings.AsyncCompute.defaults(), settings.asyncCompute(),
+            "the duplicate async-compute.max-threads ceiling is retired: only the pressure policy is left");
+        assertEquals(ThreadManagementSettings.Pools.defaults(), settings.executionPools(),
+            "the per pool switches are markers, so the section parses to the default tree");
+        assertEquals(new ThreadManagementSettings.Metrics(false, false), settings.metrics());
     }
 
     @Test
@@ -115,7 +105,7 @@ class ThreadsConfigParserTest {
 
         assertTrue(parsed.problems().isEmpty(), () -> "unexpected problems: " + parsed.problems());
         assertEquals(
-            new ThreadManagementSettings.AsyncCompute.TickPressure(true, 0.5d, 18.5d, 19.8d, 4, 9, 3, 2),
+            new ThreadManagementSettings.AsyncCompute.TickPressure(0.5d, 18.5d, 19.8d, 4, 9, 3, 2),
             parsed.settings().tickPressure()
         );
     }
@@ -145,13 +135,12 @@ class ThreadsConfigParserTest {
                   sparkles: true
             """);
 
-        assertTrue(parsed.settings().tickPressure().enabled());
         assertTrue(parsed.problems().stream().anyMatch(problem ->
             problem.key().equals("thread-management.async-compute.tick-pressure.sparkles")));
     }
 
     @Test
-    void theComputePoolKeyIsTheSameSwitchAsTheAsyncComputeAlias() {
+    void theRetiredComputeKeysCannotChangeTheAnswer() {
         final Parsed poolKey = parse("""
             thread-management:
               execution-pools:
@@ -159,45 +148,45 @@ class ThreadsConfigParserTest {
                   managed: true
             """);
         assertTrue(poolKey.problems().isEmpty(), () -> "unexpected problems: " + poolKey.problems());
-        assertTrue(poolKey.settings().computeManaged());
-        assertFalse(poolKey.settings().asyncCompute().managed());
-        assertTrue(poolKey.settings().anyManagementEnabled());
 
         final Parsed alias = parse("""
             thread-management:
               async-compute:
                 managed: true
             """);
-        assertTrue(alias.settings().computeManaged(), "the older key must keep working");
-        assertFalse(alias.settings().executionPools().compute().managed());
-        assertTrue(alias.settings().anyManagementEnabled());
 
         final Parsed neither = parse("""
             thread-management:
               enabled: true
             """);
-        assertFalse(neither.settings().computeManaged());
-        assertFalse(neither.settings().anyManagementEnabled());
+
+        for (final Parsed parsed : List.of(poolKey, alias, neither)) {
+            assertTrue(parsed.problems().isEmpty(),
+                () -> "a retired key is skipped, not reported: " + parsed.problems());
+            assertEquals(ThreadManagementSettings.defaults(), parsed.settings(),
+                "no retired key can move a single value, so the tree is still the defaults");
+        }
     }
 
     @Test
     void anUnreadableKeyFallsBackToItsDefaultAndIsReported() throws IOException, InvalidConfigurationException {
         final YamlConfiguration configuration = template();
-        configuration.set("thread-management.enabled", "maybe");
-        configuration.set("thread-management.region-execution.scheduler", "nonsense");
+        configuration.set("thread-management.resources.reserve-cores", "lots");
+        configuration.set("thread-management.region-execution.threads", "maybe");
 
         final List<ConfigProblem> problems = new ArrayList<>();
         final ThreadManagementSettings settings = ThreadsConfigParser.parse(configuration, problems);
 
-        assertTrue(settings.enabled(), "an unreadable switch must keep its default");
-        assertEquals(
-            ThreadManagementSettings.RegionScheduler.EDF,
-            settings.regionExecution().scheduler(),
-            "an unknown scheduler must keep the default variant"
-        );
+        final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
+        assertEquals(defaults.resources().reserveCores(), settings.resources().reserveCores(),
+            "an unreadable number must keep its default");
+        assertEquals(defaults.regionExecution().threads(), settings.regionExecution().threads(),
+            "an unreadable number must keep its default");
         assertEquals(2, problems.size(), () -> "expected two problems, got " + problems);
-        assertTrue(problems.stream().anyMatch(problem -> problem.key().equals("thread-management.enabled")));
-        assertTrue(problems.stream().anyMatch(problem -> problem.key().equals("thread-management.region-execution.scheduler")));
+        assertTrue(problems.stream().anyMatch(problem ->
+            problem.key().equals("thread-management.resources.reserve-cores")));
+        assertTrue(problems.stream().anyMatch(problem ->
+            problem.key().equals("thread-management.region-execution.threads")));
     }
 
     @Test
@@ -214,16 +203,14 @@ class ThreadsConfigParserTest {
     }
 
     @Test
-    void disablingFoliaSchedulingIsRejectedRatherThanHonoured() throws IOException, InvalidConfigurationException {
+    void theRetiredFoliaSchedulingKeyIsIgnoredRatherThanHonoured() throws IOException, InvalidConfigurationException {
         final YamlConfiguration configuration = template();
         configuration.set("thread-management.region-execution.preserve-folia-scheduling", false);
 
         final List<ConfigProblem> problems = new ArrayList<>();
-        final ThreadManagementSettings settings = ThreadsConfigParser.parse(configuration, problems);
+        ThreadsConfigParser.parse(configuration, problems);
 
-        assertTrue(settings.regionExecution().preserveFoliaScheduling());
-        assertEquals(1, problems.size(), () -> "expected one problem, got " + problems);
-        assertTrue(problems.getFirst().detail().contains("must stay true"), problems.getFirst().detail());
+        assertTrue(problems.isEmpty(), () -> "a retired key must not be reported, got " + problems);
     }
 
     @Test
@@ -253,21 +240,29 @@ class ThreadsConfigParserTest {
     void flattenCoversEveryKeyOfTheSection() throws IOException, InvalidConfigurationException {
         final Map<String, String> flat = ThreadsConfigParser.flatten(parse(template()).settings());
 
-        assertEquals(37, flat.size(), () -> "unexpected key count: " + flat.keySet());
-        assertEquals("true", flat.get("thread-management.enabled"));
-        assertEquals("false", flat.get("thread-management.resources.load-shedding"));
-        assertEquals("edf", flat.get("thread-management.region-execution.scheduler"));
+        assertEquals(16, flat.size(), () -> "unexpected key count: " + flat.keySet());
+        assertEquals("1", flat.get("thread-management.resources.reserve-cores"));
+        assertEquals("-1", flat.get("thread-management.resources.max-concurrent-tasks"));
         assertEquals("-1", flat.get("thread-management.region-execution.threads"));
         assertEquals("false", flat.get("thread-management.region-execution.metrics.jfr"));
-        assertEquals("false", flat.get("thread-management.region-execution.kairos.elastic"));
         assertEquals("-1", flat.get("thread-management.region-execution.kairos.max-threads"));
         assertEquals("30", flat.get("thread-management.region-execution.kairos.keep-alive-seconds"));
         assertEquals("10", flat.get("thread-management.region-execution.kairos.spawn-rate-per-second"));
-        assertEquals("true", flat.get("thread-management.execution-pools.network.preserve-specialization"));
-        assertEquals("false", flat.get("thread-management.execution-pools.compute.managed"));
-        assertEquals("false", flat.get("thread-management.async-compute.tick-pressure.enabled"));
+        assertEquals("true", flat.get("thread-management.metrics.per-pool"));
+        assertEquals("true", flat.get("thread-management.metrics.per-thread"));
         assertEquals("0.25", flat.get("thread-management.async-compute.tick-pressure.enter-lag-fraction"));
         assertEquals("19.5", flat.get("thread-management.async-compute.tick-pressure.exit-min-tps"));
+        // the retired switches are not part of the schema, so a diff can never report them again
+        for (final String retired : List.of(
+            "thread-management.enabled",
+            "thread-management.resources.load-shedding",
+            "thread-management.region-execution.managed",
+            "thread-management.region-execution.scheduler",
+            "thread-management.execution-pools.compute.managed",
+            "thread-management.async-compute.tick-pressure.enabled"
+        )) {
+            assertFalse(flat.containsKey(retired), retired + " must not be in the flattened view");
+        }
     }
 
     @Test
@@ -308,7 +303,7 @@ class ThreadsConfigParserTest {
 
         assertTrue(parsed.problems().isEmpty(), () -> "unexpected problems: " + parsed.problems());
         assertEquals(
-            new ThreadManagementSettings.RegionExecution.Kairos(true, 7, 5, 2),
+            new ThreadManagementSettings.RegionExecution.Kairos(7, 5, 2),
             parsed.settings().regionExecution().kairos()
         );
     }

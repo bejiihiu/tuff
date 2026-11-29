@@ -44,19 +44,22 @@ class KairosCatchUpTest {
     }
 
     @Test
-    void theDefaultCapRunsOneBodyAndWritesOffTheWholeBacklog() throws InterruptedException {
+    void theDefaultCapRunsFourBodiesAndSettlesTheRest() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        final KairosScheduler fixed = this.scheduler(KairosKernel.defaults(), clock);
-        final CatchUpTick tick = new CatchUpTick("late", PERIOD, 10L, clock, null, 0L).stopAfter(1);
-        fixed.schedule(tick);
-        fixed.start();
+        final KairosScheduler fund = this.scheduler(KairosKernel.defaults(), clock);
+        final CatchUpTick tick = new CatchUpTick("late", PERIOD, 10L, clock, null, 0L);
+        fund.schedule(tick);
+        fund.start();
 
-        assertTrue(tick.awaitBodies(1, 5_000L), "the late tick must run");
-        assertEquals(1, tick.executed(), "the stock behaviour is one body per acquisition");
-        assertEquals(10, tick.skippedPeriods(), "ten whole periods are written off in that body");
-        assertEquals(0, tick.limitCalls(), "catch-up off must not touch the handle at all");
-        assertEquals(0L, fixed.snapshot().catchUpTicks());
-        assertEquals(0L, fixed.snapshot().catchUpBursts());
+        assertTrue(tick.awaitBodies(4, 5_000L), "the shipped cap is four bodies");
+        Thread.sleep(100L);
+        assertEquals(4, tick.executed(), "the cap is the burst size, not a suggestion");
+        assertTrue(tick.skippedPeriods() > 0, "the last body settles the remaining backlog");
+        assertTrue(tick.limitCalls() >= 4, "every body of the burst asked the handle for its limit");
+
+        final KairosSnapshot snapshot = fund.snapshot();
+        assertEquals(1L, snapshot.catchUpBursts());
+        assertEquals(3L, snapshot.catchUpTicks(), "the bodies beyond the first are the recovered ticks");
     }
 
     @Test
@@ -131,7 +134,7 @@ class KairosCatchUpTest {
     }
 
     private KairosScheduler scheduler(final KairosKernel kernel, final MutableNanoClock clock) {
-        KairosGate.arm(true, new KairosTuning(false, -1, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(1, 5_000, 10, 20L));
         KairosGate.kernel(kernel);
         return this.scheduler = new KairosScheduler(
             1,

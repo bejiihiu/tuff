@@ -55,7 +55,7 @@ class KairosShutdownFenceTest {
 
     @Test
     void joinWaitsForASpawnThatHasNotStartedItsThreadYet() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(true, 3, 60_000, 100, 20L));
+        KairosGate.arm(new KairosTuning(3, 60_000, 100, 20L));
         final FencedFactory factory = this.fenced = new FencedFactory(1);
         final KairosScheduler elastic = this.scheduler =
             new KairosScheduler(1, factory, tick -> ((FakeTick) tick).deadline());

@@ -15,15 +15,9 @@ import java.time.Duration;
  * <p>The controller does not touch the pool. It exposes {@link #currentLimit()}, and the engine calls
  * {@link #evaluate()} on a timer and pushes the result into the worker pool and the quota controller.
  * Keeping the two apart makes the controller testable with a fake clock and a synthetic sample stream.
+ * There is no off mode: the engine always creates it and always lets it steer.
  */
 public interface AdaptiveConcurrencyController {
-
-    /**
-     * Checks whether the controller is allowed to move the limit.
-     *
-     * @return {@code true} if adaptive concurrency is enabled in the configuration
-     */
-    boolean enabled();
 
     /**
      * Starts the controller, for example by scheduling its evaluation timer.
@@ -85,6 +79,20 @@ public interface AdaptiveConcurrencyController {
     }
 
     /**
+     * Records the limit the engine actually applied when it had to differ from the decision.
+     *
+     * <p>The engine owns the pool and the quota, so it is the one that knows whether a requested size
+     * fitted the worker floor and the processor budget. Without this the controller would keep a
+     * number the pool never took and push it again on the next evaluation, which shows up as a resize
+     * nobody asked for.
+     *
+     * @param appliedLimit size the pool actually runs at, at least {@code 1}
+     */
+    default void syncAppliedLimit(final int appliedLimit) {
+        // a controller that cannot be out of step with the pool keeps its own number
+    }
+
+    /**
      * Records one finished task.
      *
      * <p>Samples are aggregated in a fixed size window. Samples for tasks that were cancelled after
@@ -107,10 +115,10 @@ public interface AdaptiveConcurrencyController {
     /**
      * Recomputes the desired limit from the samples collected since the previous evaluation.
      *
-     * <p>Does nothing and returns the current limit when the controller is disabled, when the sample
-     * window is not full yet, or when fewer than the configured minimum number of samples arrived.
-     * When it does move, the change is at most one additive increase step or one multiplicative
-     * decrease, and the result is clamped into {@code [minLimit, maxLimit]}.
+     * <p>Does nothing and returns the current limit when the sample window is not full yet, or when
+     * fewer than the configured minimum number of samples arrived. When it does move, the change is at
+     * most one additive increase step or one multiplicative decrease, and the result is clamped into
+     * {@code [minLimit, maxLimit]}.
      *
      * @return the limit that should now be applied to the pool
      */

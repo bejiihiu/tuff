@@ -7,6 +7,10 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import kz.bejiihiu.tuff.async.blockentity.HopperParkMetrics;
+import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
+import kz.bejiihiu.tuff.async.loot.LootUnpack;
+import kz.bejiihiu.tuff.async.paths.PathfindingSync;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -16,6 +20,7 @@ import kz.bejiihiu.tuff.compute.RegionReliefMetrics;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 import kz.bejiihiu.tuff.compute.config.ConfigLoadResult;
 import kz.bejiihiu.tuff.compute.config.ConfigProblem;
+import kz.bejiihiu.tuff.recipes.RecipeCaches;
 import kz.bejiihiu.tuff.threads.relief.ReliefTriggerSnapshot;
 import org.jspecify.annotations.Nullable;
 
@@ -47,10 +52,6 @@ public final class ComputeReport {
     public static List<String> unavailable(final ComputeStatus status) {
         return switch (status.state()) {
             case NOT_INITIALISED -> List.of("The Tuff compute engine has not been initialized yet.");
-            case DISABLED -> List.of(
-                "The Tuff compute engine is disabled in config/tuff.yml (async-compute.enabled: false).",
-                INDENT + "Set it to true and restart the server to enable the shared worker pool."
-            );
             case FAILED -> List.of(
                 "The Tuff compute engine failed to start; the server is running without it.",
                 INDENT + "The cause is in the server log, look for the \"Tuff/Compute\" logger."
@@ -73,8 +74,7 @@ public final class ComputeReport {
         final SchedulerMetrics metrics = scheduler.metrics();
         final ComputeSettings settings = scheduler.settings();
         final List<String> lines = new ArrayList<>();
-        lines.add("Tuff compute: " + describeState(scheduler.state())
-            + (metrics.enabled() ? "" : " (metrics collection is disabled, counters stay at zero)"));
+        lines.add("Tuff compute: " + describeState(scheduler.state()));
         lines.add(INDENT + "workers: " + metrics.totalWorkers() + " live (" + metrics.activeWorkers() + " busy, "
             + metrics.idleWorkers() + " idle), concurrency limit " + metrics.concurrencyLimit()
             + ", peak " + metrics.peakWorkers());
@@ -99,6 +99,9 @@ public final class ComputeReport {
             + ", queue " + settings.queue().capacity() + " " + settings.queue().overflowPolicy()
             + ", scheduling " + settings.scheduling().strategy());
         lines.add(describeLaneSettings(settings.lanes().virtual()));
+        // recipe counters belong to the same "what is this server doing" answer, and they are the only
+        // proof that the lookup cache is on the hot path instead of being a configuration promise
+        lines.addAll(RecipeCaches.snapshot().lines());
         return List.copyOf(lines);
     }
 
@@ -160,6 +163,11 @@ public final class ComputeReport {
                 + " / longest " + formatDuration(consumerMetrics.longestExecutionTime()));
         }
         metrics.regionRelief().ifPresent(relief -> lines.addAll(describeRelief(relief)));
+        // the container slot diff and the loot unpack keep their own counters next to the consumer numbers
+        lines.addAll(ContainerSlotSync.reportLines());
+        lines.addAll(LootUnpack.reportLines());
+        lines.addAll(PathfindingSync.reportLines());
+        lines.addAll(HopperParkMetrics.reportLines());
         trigger.ifPresent(snapshot -> lines.addAll(describeTrigger(snapshot)));
         return List.copyOf(lines);
     }
@@ -167,15 +175,15 @@ public final class ComputeReport {
     /**
      * Builds the region relief trigger lines shown below the relief block.
      *
-     * <p>A trigger that is switched off is still printed: an operator has to be able to see that the
-     * path exists and is off, instead of wondering whether the line is missing.
+     * <p>A closed trigger is printed as stopped: the server is shutting down and the path is no longer
+     * watching tick windows. There is no configured off state.
      *
      * @param trigger trigger snapshot
      * @return the lines of the trigger block
      */
     static List<String> describeTrigger(final ReliefTriggerSnapshot trigger) {
         if (!trigger.enabled()) {
-            return List.of(INDENT + "region relief trigger: off");
+            return List.of(INDENT + "region relief trigger: stopped (the server is shutting down)");
         }
         final List<String> lines = new ArrayList<>();
         lines.add(INDENT + "region relief trigger: on, " + describeUnits(trigger.registeredUnits(), trigger.unitIds())
@@ -221,16 +229,16 @@ public final class ComputeReport {
      * Builds the region relief lines shown below the consumer table.
      *
      * <p>Relief has counters the generic consumer snapshot cannot carry (stale results, inline
-     * fallbacks, estimated saved time), so they are printed as one block. A disabled relief path is
-     * still printed: an operator has to be able to see that the path exists and is switched off.
+     * fallbacks, estimated saved time), so they are printed as one block. The path exists for the life
+     * of the engine; inline fallbacks are failures, not a configured mode.
      *
      * @param relief relief snapshot
      * @return the lines of the relief block
      */
     static List<String> describeRelief(final RegionReliefMetrics relief) {
         return List.of(
-            INDENT + "region relief: " + (relief.enabled() ? "enabled" : "off, every request runs inline")
-                + ", " + relief.inFlight() + " in flight / " + relief.maxInFlightPerRegion() + " per region"
+            INDENT + "region relief: enabled, "
+                + relief.inFlight() + " in flight / " + relief.maxInFlightPerRegion() + " per region"
                 + ", reserve " + relief.reservedCores() + " core(s)",
             INDENT + INDENT + relief.requests() + " requests, " + relief.accepted() + " accepted, "
                 + relief.completed() + " completed, " + relief.stale() + " stale, "
@@ -434,9 +442,6 @@ public final class ComputeReport {
     ) {
         final String platform = "lanes: platform " + liveWorkers + "/" + concurrencyLimit
             + " (" + busyWorkers + " busy, " + idleWorkers + " idle)";
-        if (!virtual.enabled()) {
-            return INDENT + platform + " | virtual disabled (LOW tasks use the platform workers)";
-        }
         return INDENT + platform + " | virtual " + virtual.running() + "/" + virtual.limit()
             + " (" + virtual.queued() + " queued, " + virtual.spilled() + " spilled)";
     }
@@ -451,12 +456,9 @@ public final class ComputeReport {
      * @return the formatted line
      */
     static String describeLaneSettings(final ComputeSettings.Lanes.Virtual virtual) {
-        if (!virtual.enabled()) {
-            return INDENT + "lane settings: virtual lane disabled, LOW tasks run on the platform workers";
-        }
         final StringBuilder out = new StringBuilder(INDENT).append("lane settings: virtual lane enabled, ");
-        out.append(virtual.lowPriority() ? "LOW on the virtual lane" : "LOW on the platform workers");
-        out.append(", ").append(virtual.normalSpill() ? "NORMAL spills when saturated" : "NORMAL never spills");
+        out.append("LOW on the virtual lane");
+        out.append(", NORMAL spills when saturated");
         out.append(", max-concurrent ").append(virtual.maxConcurrent());
         out.append(", spill after ").append(virtual.spillWait().toMillis()).append(" ms");
         if (virtual.spillQueueDepth() == 0) {
@@ -484,7 +486,6 @@ public final class ComputeReport {
         }
         final ConsumerPolicy policy = consumer.policy();
         final List<String> parts = new ArrayList<>();
-        parts.add(policy.enabled() ? "enabled" : "disabled");
         parts.add(describeLimit(policy.concurrencyLimit()));
         parts.add("weight " + String.format(Locale.ROOT, "%.2f", policy.fairShareWeight()));
         parts.add("max queued " + describeQueueBound(policy.maxQueuedTasks()));

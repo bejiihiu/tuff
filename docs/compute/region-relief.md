@@ -5,8 +5,9 @@ apply the result back on its own thread. It does not move the tick: the region k
 state for the whole request, and the pool only computes a value from a snapshot.
 
 The path exists so a region that is behind can shed work instead of doing all of it inside its tick. It is
-**off by default**: the consumer, the service and the metrics are wired and usable, but every submission runs
-inline until `async-compute.relief.enabled` is set to `true`.
+always wired: the consumer, the service and the metrics are part of the engine, and a submission goes to the
+pool. Only when the pool genuinely cannot take the request — the engine is not running, the per-region or
+queue limit is reached, or the queued request expired — does the same work run inline on the region thread.
 
 ## The contract
 
@@ -85,10 +86,10 @@ twice.
 
 The service falls back to running the work inline, on the calling thread, when:
 
-- relief is switched off, or the whole compute engine is disabled;
-- the `region-relief` consumer is disabled or refuses the submission;
+- the compute engine is not taking work (not started, shutting down, terminated);
 - the queue is full, globally or for the consumer;
 - the region already has `max-in-flight-per-region` requests outstanding;
+- the submission is refused or fails before it reaches the pool;
 - an accepted request expired in the queue (`max-queue-wait-seconds`) before a worker took it, in which
   case the same work is rerun on the owner thread.
 
@@ -118,20 +119,16 @@ section overrides the whole policy, like any other consumer id.
 Tick pressure and relief would otherwise fight: a lagging region makes the pool yield cores, while that same
 region is asking for help. Two rules resolve it:
 
-1. **The reserve is not yieldable.** While relief is enabled, `reserved-cores` stay in the pool no matter what
-   tick pressure decides. The pressure controller's ceiling is lowered so that the pool still runs
-   `min-threads + reserved-cores` workers at maximum pressure: automatic sizing keeps one budget unit as
-   headroom, so the adapter reserves that unit too. The applied budget therefore never drops below
-   `min-threads + reserved-cores + 1`, which is exactly what resolves to the promised worker count.
+1. **The reserve is part of the worker floor.** `reserved-cores` is added to the pool's minimum, so the pool
+   runs at least `min-threads + reserved-cores` workers and neither keep-alive retirement nor an adaptive
+   shrink goes below that. Tick pressure lowers the budget the engine is given; the engine still refuses to
+   run fewer workers than its floor.
 2. **Relief never grows the pool.** The backlog of `region-relief` is excluded from the growth and autoscaling
    inputs. Relief work is work a region is trying to shed; letting it justify a bigger pool would defeat the
    point. It is still queued, still admitted and still visible in the queue gauges.
 
-With the trigger off, `effectiveReservedCores()` is zero: a server that does not use relief gives pressure
-exactly the same ceiling as before. The reserve also raises the pool's idle floor to
-`min-threads + reserved-cores`, so keep-alive retirement and the idle autoscaler cannot shrink it away. A
-fixed `workers.threads` count is never resized by pressure, so the reserve only matters for automatic
-sizing.
+The reserve also applies to a fixed `workers.threads` count, where it is a plain floor: a fixed pool is never
+resized by pressure or by the adaptive controller.
 
 ## The overload trigger
 
@@ -206,9 +203,9 @@ must be short: capture a snapshot, submit, return. A unit that throws is isolate
 `unitFailures`; the tick and the other units continue. A unit that wants to know whether a region still
 has a window can call `trigger.windowEpoch(regionId)`, which returns zero when the region is calm.
 
-**No built-in work unit ships in vanilla.** Nothing in the server is registered by default, so an
-enabled trigger on a plain server opens windows that nobody listens to and only moves the counters. A
-plugin or a server subsystem has to register a unit before relief does anything.
+**No built-in work unit ships in vanilla.** Nothing in the server is registered by default, so the trigger on
+a plain server opens windows that nobody listens to and only moves the counters. A plugin or a server
+subsystem has to register a unit before relief offloads anything.
 
 ### Regions that stop ticking
 
@@ -222,39 +219,34 @@ a unit from a different region's thread would break the ownership rule the rest 
 A unit that needs to cancel work when a region dies must do it from its own region or plugin lifecycle,
 not from the trigger. This is the honest gap of the current seam.
 
-### Which keys switch it on
+### When the trigger acts
 
-The trigger only acts when **both** switches are on:
+The trigger runs with the engine; there is no key that disables it, and a plain server with no registered
+unit keeps it near zero cost: it reads the tick feed, updates one counter per region and opens windows that
+no unit listens to.
 
 ```yaml
 async-compute:
   relief:
-    enabled: true          # offloading is allowed at all
     trigger:
-      enabled: true        # windows may open
+      overrun-millis: 40
+      enter-overruns: 3
 ```
-
-With `relief.enabled: false` a window would only move work to the end of a tick, because every
-submission would fall back to running inline. The trigger therefore stays off in that combination, and
-the server log says so at start.
 
 ## Configuration
 
 ```yaml
 async-compute:
   relief:
-    enabled: false                   # off by default; the consumer still exists
     max-in-flight-per-region: 8
-    reserved-cores: 1                # only applied while enabled
+    reserved-cores: 1
     consumer:
-      enabled: true
       max-concurrent: 0.25
       fair-share-weight: 0.5
       max-queued-tasks: 64
       overflow-policy: reject
       max-queue-wait-seconds: 2
     trigger:
-      enabled: false                 # off by default; no built-in unit ships anyway
       overrun-millis: 40
       enter-overruns: 3
       exit-calm-ticks: 6
@@ -266,11 +258,9 @@ async-compute:
 
 | Key | Type | Default | Allowed | Effect |
 | --- | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | `true`/`false` | Offload relief work at all. `false` runs every submission inline |
 | `max-in-flight-per-region` | integer | `8` | `>= 1` | Accepted relief requests one region may have outstanding |
-| `reserved-cores` | integer | `1` | `>= 0` | Cores the pool keeps for relief under tick pressure; only applied while `enabled` |
+| `reserved-cores` | integer | `1` | `>= 0` | Worker-equivalents added to the pool's floor for relief |
 | `consumer.*` | policy | see above | the consumer policy keys | Policy of the `region-relief` consumer |
-| `trigger.enabled` | boolean | `false` | `true`/`false` | Open relief windows at all. Off costs one flag check per tick |
 | `trigger.overrun-millis` | integer | `40` | `>= 1` | Body duration, or start lag past the deadline, that counts as an overrun |
 | `trigger.enter-overruns` | integer | `3` | `>= 1` | Consecutive overrun bodies that open a window |
 | `trigger.exit-calm-ticks` | integer | `6` | `>= 1` | Consecutive calm bodies that close an open window |
@@ -295,6 +285,10 @@ The relief counters are part of `SchedulerMetrics#regionRelief()` and printed by
     suppressed 2 by cooldown, 0 by rate
     top offenders: region 5 (11 overrun, 2 windows, open), region 7 (4 overrun, 1 window)
 ```
+
+The word `enabled` on the first line is the report's label for "the path exists on this engine", not a
+state an operator can change: there is no key that turns relief off, and the line reads the same on an
+idle server and on a busy one. What varies is the counters below it.
 
 | Metric | Meaning |
 | --- | --- |
@@ -321,7 +315,7 @@ The trigger block carries its own counters:
 | `lastWindowAgeNanos` | Age of the most recent window opening, or `-1` when none opened yet |
 | `topOffenders` | Regions with the most overrun bodies, at most five |
 
-The consumer line itself (`region-relief: enabled, 25% of the pool, ...`) carries the usual submitted,
+The consumer line itself (`region-relief: 25% of the pool, ...`) carries the usual submitted,
 completed, rejected, expired and timing counters of the pool.
 
 `peakWorkers` on the `/tuff compute` line records the pool the engine actually ran with: with an automatic
@@ -330,9 +324,8 @@ the startup placeholder never shows up as a peak.
 
 ## Operational notes
 
-- Keep the trigger off unless there is a region subsystem that actually registers offloadable work. The
-  service and the consumer cost nothing when nothing submits, and an enabled trigger with no unit only
-  moves counters.
+- The service and the consumer cost nothing when nothing submits. Register a unit only when there is a
+  region subsystem with genuinely offloadable work; without one the trigger only moves counters.
 - Watch `inlineFallbacks` against `accepted`: a high fallback rate means the pool is too small for the relief
   share, the per-region cap is too low, or the queue wait is too short. All three are configuration, not
   corruption.
@@ -344,17 +337,16 @@ the startup placeholder never shows up as a peak.
 - `windowsAbandoned` above zero is normal after a region unloads while it was behind. It is a state cleanup,
   not an error.
 
-## Rollback
+## Removing relief from a subsystem
 
-The trigger is a restart-only feature with a single switch:
+There is no switch that turns relief off; the path is part of the engine and a submission that the pool
+cannot take falls back to the region thread. What an operator can change:
 
-1. Set `async-compute.relief.trigger.enabled: false` and restart. Windows stop opening, the tick feed
-   costs one flag check, and the registered units simply stop being called. Registered units stay
-   harmless: nothing else invokes them.
-2. If the offloading itself is the problem, set `async-compute.relief.enabled: false` as well. Every
-   submission then runs inline again and the reserve drops to zero, which is exactly the behaviour of a
-   server that never opted in.
-3. Removing a unit at runtime is `trigger.unregister(unit)`; the trigger keeps counting but no longer
-   calls it.
+1. Deregister the work unit with `trigger.unregister(unit)`. Windows keep being counted, but no callback
+   runs and nothing is submitted.
+2. A subsystem that stops calling `RegionRelief#submit` simply stops offloading. Queued requests of a region
+   are cancelled through `RegionRelief#cancel(owner)` when the region stops.
+3. `reserved-cores: 0` removes the relief reserve from the pool floor; the relief consumer keeps its share of
+   the capacity, which only matters while something submits.
 
-No state survives the restart: the window epoch, the counters and the cooldown are rebuilt from zero.
+No state survives a restart: the window epoch, the counters and the cooldown are rebuilt from zero.

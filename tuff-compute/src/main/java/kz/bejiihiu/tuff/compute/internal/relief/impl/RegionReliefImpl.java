@@ -105,9 +105,18 @@ public final class RegionReliefImpl implements RegionRelief {
         this.clock = Objects.requireNonNull(clock, "clock");
     }
 
+    /**
+     * Reports that the relief path is wired.
+     *
+     * <p>Offloading is unconditional; the inline path is what happens when the pool cannot take the
+     * request, not a configured mode. The value stays on the public contract until the server moves
+     * off it, so it always answers {@code true}.
+     *
+     * @return always {@code true}
+     */
     @Override
     public boolean enabled() {
-        return this.settings.enabled() && this.engine.settings().enabled();
+        return true;
     }
 
     @Override
@@ -129,7 +138,9 @@ public final class RegionReliefImpl implements RegionRelief {
             notifyDiscard(work, Reason.DROPPED);
             return false;
         }
-        if (!this.enabled() || this.engine.state() != AsyncComputeScheduler.SchedulerState.RUNNING) {
+        if (this.engine.state() != AsyncComputeScheduler.SchedulerState.RUNNING) {
+            // the engine is not taking work right now (not started, shutting down, terminated): the
+            // owner thread runs the body itself, which is the documented fallback
             return this.runInline(owner, work);
         }
         final RegionState state = this.owners.computeIfAbsent(owner, ignored -> new RegionState());

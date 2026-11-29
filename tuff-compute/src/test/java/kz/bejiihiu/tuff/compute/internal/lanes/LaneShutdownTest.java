@@ -42,7 +42,7 @@ class LaneShutdownTest {
             .fixedWorkers(2)
             // exactly two lane slots: the two running tasks fill them, so the rest stays queued and
             // is still queued when the shutdown starts
-            .virtualLane(true, true, 2, millis(50L), 64);
+            .virtualLane(2, millis(50L), 64);
         final AsyncComputeScheduler compute = start(settings);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         final CountDownLatch twoStarted = new CountDownLatch(2);
@@ -108,7 +108,7 @@ class LaneShutdownTest {
     void graceExpiryTerminatesOnTimeAndNeverInterruptsTheBody() throws Exception {
         final SettingsBuilder settings = SettingsBuilder.of("shutdown-abandon")
             .fixedWorkers(1)
-            .virtualLane(true, true, 1, millis(50L), 64);
+            .virtualLane(1, millis(50L), 64);
         final AsyncComputeScheduler compute = start(settings);
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         final CountDownLatch started = new CountDownLatch(1);
@@ -151,7 +151,7 @@ class LaneShutdownTest {
     void blockingContinuationCannotWedgeShutdownOfVirtualWork() throws Exception {
         final SettingsBuilder settings = SettingsBuilder.of("shutdown-continuation")
             .fixedWorkers(1)
-            .virtualLane(true, true, 1, millis(50L), 64);
+            .virtualLane(1, millis(50L), 64);
         final AsyncComputeScheduler compute = start(settings);
         final CountDownLatch blockerStarted = new CountDownLatch(1);
         final CountDownLatch releaseBlocker = new CountDownLatch(1);

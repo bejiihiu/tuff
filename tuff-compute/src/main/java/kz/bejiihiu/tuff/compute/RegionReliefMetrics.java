@@ -15,10 +15,10 @@ package kz.bejiihiu.tuff.compute;
  *     <li>an accepted result dropped because the epoch moved on adds one to {@link #stale()};</li>
  *     <li>a result dropped because the region stopped, or because the schedule ran it off the owner
  *     thread, adds one to {@link #dropped()};</li>
- *     <li>work that ran inline instead of on the pool - because relief is switched off, the pool is
- *     disabled, the queue is full, the per-region in-flight cap is reached or the queued request
- *     expired - adds one to {@link #inlineFallbacks()}; {@link #expired()} is the subset that was
- *     accepted first and expired afterwards;</li>
+ *     <li>work that ran inline instead of on the pool - because the engine was not running, the queue
+ *     was full, the per-region in-flight cap was reached or the queued request expired - adds one to
+ *     {@link #inlineFallbacks()}; {@link #expired()} is the subset that was accepted first and expired
+ *     afterwards;</li>
  *     <li>a compute body that threw adds one to {@link #failed()}.</li>
  * </ul>
  *
@@ -26,7 +26,7 @@ package kz.bejiihiu.tuff.compute;
  * compute bodies of applied results spent off the region thread. The applicator still runs on the
  * region, so the real saving is the difference between that time and the apply time.
  *
- * @param enabled               whether relief offloads at all
+ * @param enabled               whether relief offloads at all, always {@code true} at runtime
  * @param consumerRegistered    whether the {@code region-relief} consumer is registered
  * @param inFlight              accepted requests of all regions that have not been applied, dropped
  *                              or failed yet

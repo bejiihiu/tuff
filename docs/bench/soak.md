@@ -6,8 +6,13 @@ the normal server test task, and are tagged `soak`; the server test task already
 in `TestSuite`, and `TuffSoakTestSuite` selects this package.
 
 ```bash
-./gradlew :tuff-server:test --tests "kz.bejiihiu.tuff.threads.soak.*"
+./gradlew :tuff-server:test
 ```
+
+There is no working way to filter a single suite from the command line here: the test task only
+registers `*TestSuite` classes, and Gradle's `--tests` pattern does not select a JUnit Platform Suite, so
+it reports "no tests found" even with a fully qualified name. Run the module, or narrow the classes with
+a temporary init script.
 
 Each class has a 150 second timeout and every wait is bounded by a deadline, never by a fixed sleep. No
 test starts a server: they instantiate the scheduler the server uses and give it a test thread factory
@@ -22,7 +27,7 @@ and, when needed, a supervisor source.
 | halt during spawn | the factory blocks inside `newThread`; the test halts while the allocation is in flight, then releases it |
 | halt during retire | the fund is grown, then shrunk by a fast keep-alive; the test halts on the first observed retire |
 | repeated halt | four threads call `halt()` fifty times each while a tick is looping |
-| re-arm of the gate | the first fund is halted and joined, the gate is disarmed, a fresh fund is armed and started |
+| re-arm of the gate | the first fund is halted and joined, its services are released, and a fresh fund is started |
 | churn storm | four threads issue four hundred schedule/cancel pairs each against a live fund |
 | halt during tick | a tick burns for 300 ms while the halt happens |
 | profiler on | every tick body reads the tick thread's CPU time on entry and exit |
@@ -56,8 +61,8 @@ The scheduler's own unit tests live in its package and may use package-private s
 deliberately outside it: they are the layer that treats the scheduler as a black box, so a refactor
 inside the scheduler cannot quietly delete the evidence that its shutdown and accounting promises still
 hold. Everything they need is public: the constructor takes a `ThreadFactory` and a deadline reader,
-`KairosGate.arm` takes the tuning and the runtime services, and `KairosSnapshot` exposes the permit
-counters and the supervisor state.
+the scheduler is started with the tuning and the runtime services, and `KairosSnapshot` exposes the
+permit counters and the supervisor state.
 
 ## Scope
 

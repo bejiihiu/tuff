@@ -23,7 +23,7 @@ import kz.bejiihiu.tuff.compute.SchedulerMetrics.LaneMetrics;
  * construction, so a caller can never mutate the collector's view afterwards.
  *
  * @param capturedAt                moment the snapshot was taken
- * @param enabled                   whether collection is enabled
+ * @param enabled                   whether collection is on, always {@code true}
  * @param submittedTasks            accepted submissions
  * @param completedTasks            successfully completed tasks
  * @param failedTasks               tasks that finished with a throwable

@@ -2,7 +2,6 @@ package kz.bejiihiu.tuff.threads.config;
 
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import kz.bejiihiu.tuff.compute.config.ConfigProblem;
@@ -25,40 +24,38 @@ import org.jspecify.annotations.Nullable;
  * configuration makes, for the same reason: a server that refuses to boot over one typo is worse than a
  * server that says which typo it ignored.
  *
+ * <p>Every feature is always on, so there are no switches left to read. What the section describes is
+ * limits; the only booleans that survive are diagnostics ({@code region-execution.metrics.jfr},
+ * {@code kairos.metrics.jfr}) and metric detail ({@code metrics.per-pool}, {@code metrics.per-thread}).
+ *
+ * <p>Keys that used to be switches are retired, not unknown: a file that still carries
+ * {@code enabled: false} or {@code region-execution.managed: false} loads without a single warning and
+ * the value simply has no effect, because it is no longer part of the schema. The retired list lives in
+ * {@link ThreadsConfigSchema}.
+ *
  * <p>Enums are written in kebab case ({@code work-stealing} for {@code WORK_STEALING}), counts use
- * {@code -1} for "let the owner decide" and every boolean is literal {@code true}/{@code false}.
+ * {@code -1} for "let the owner decide".
  */
 final class ThreadsConfigParser {
 
     static final String SECTION = "thread-management";
 
     private static final String RESOURCES_PATH = SECTION + ".resources";
-    private static final String LIFECYCLE_PATH = SECTION + ".lifecycle";
     private static final String REGION_PATH = SECTION + ".region-execution";
     private static final String ASYNC_COMPUTE_PATH = SECTION + ".async-compute";
-    private static final String POOLS_PATH = SECTION + ".execution-pools";
-    private static final String NETWORK_PATH = POOLS_PATH + ".network";
-    private static final String CHUNK_PATH = POOLS_PATH + ".chunk-system";
-    private static final String COMPUTE_POOL_PATH = POOLS_PATH + ".compute";
     private static final String TICK_PRESSURE_PATH = ASYNC_COMPUTE_PATH + ".tick-pressure";
     private static final String METRICS_PATH = SECTION + ".metrics";
 
     private static final Set<String> SETTINGS_KEYS = Set.of(
-        "enabled", "resources", "lifecycle", "region-execution", "async-compute", "execution-pools", "metrics"
+        "resources", "region-execution", "async-compute", "metrics"
     );
-    private static final Set<String> RESOURCE_KEYS = Set.of(
-        "cpu-aware", "reserve-cores", "max-concurrent-tasks", "load-shedding"
-    );
-    private static final Set<String> LIFECYCLE_KEYS = Set.of("centralized-thread-factory", "monitor-threads");
-    private static final Set<String> REGION_KEYS = Set.of(
-        "managed", "preserve-folia-scheduling", "scheduler", "threads", "grid-exponent", "kairos-unstable",
-        "kairos", "metrics"
-    );
+    private static final Set<String> RESOURCE_KEYS = Set.of("reserve-cores", "max-concurrent-tasks");
+    private static final Set<String> REGION_KEYS = Set.of("threads", "kairos", "metrics");
     private static final String REGION_METRICS_PATH = REGION_PATH + ".metrics";
     private static final Set<String> REGION_METRICS_KEYS = Set.of("jfr");
     private static final String KAIROS_PATH = REGION_PATH + ".kairos";
     private static final Set<String> KAIROS_KEYS = Set.of(
-        "elastic", "max-threads", "keep-alive-seconds", "spawn-rate-per-second",
+        "max-threads", "keep-alive-seconds", "spawn-rate-per-second",
         "catch-up", "steal", "affinity", "lease", "metrics", "idle-work"
     );
     private static final String CATCH_UP_PATH = KAIROS_PATH + ".catch-up";
@@ -73,11 +70,10 @@ final class ThreadsConfigParser {
     private static final Set<String> KAIROS_METRICS_KEYS = Set.of("jfr");
     private static final String IDLE_PATH = KAIROS_PATH + ".idle-work";
     private static final Set<String> IDLE_KEYS = Set.of(
-        "enabled", "mid-tick", "utmi-jobs", "slice-millis", "max-added-lag-millis", "max-share-percent"
+        "slice-millis", "max-added-lag-millis", "max-share-percent"
     );
-    private static final Set<String> ASYNC_COMPUTE_KEYS = Set.of("managed", "max-threads", "tick-pressure");
+    private static final Set<String> ASYNC_COMPUTE_KEYS = Set.of("tick-pressure");
     private static final Set<String> TICK_PRESSURE_KEYS = Set.of(
-        "enabled",
         "enter-lag-fraction",
         "enter-min-tps",
         "exit-min-tps",
@@ -86,8 +82,7 @@ final class ThreadsConfigParser {
         "max-reserve-cores",
         "step-cores"
     );
-    private static final Set<String> POOL_KEYS = Set.of("managed", "preserve-specialization");
-    private static final Set<String> METRICS_KEYS = Set.of("enabled", "per-pool", "per-thread");
+    private static final Set<String> METRICS_KEYS = Set.of("per-pool", "per-thread");
 
     private ThreadsConfigParser() {
     }
@@ -101,22 +96,18 @@ final class ThreadsConfigParser {
      */
     static ThreadManagementSettings parse(final Configuration configuration, final List<ConfigProblem> problems) {
         final ThreadManagementSettings defaults = ThreadManagementSettings.defaults();
-        // a read that has no kairos block still has an answer for the scheduler: the stock behaviour
+        // a read that has no kairos block still has an answer for the scheduler: the shipped knobs
         KairosGate.kernel(KairosKernel.defaults());
-        KairosGate.idleWork(KairosIdleWork.off());
+        KairosGate.idleWork(KairosIdleWork.defaults());
         final ConfigurationSection root = configuration.getConfigurationSection(SECTION);
         if (root == null) {
-            problems.add(new ConfigProblem(SECTION, "section is missing, using the observe-only defaults"));
+            problems.add(new ConfigProblem(SECTION, "section is missing, using the defaults"));
             return defaults;
         }
         reportUnknownKeys(root, problems);
 
-        final boolean enabled = readBoolean(root, "enabled", defaults.enabled(), SECTION + ".enabled", problems);
         final ThreadManagementSettings.Resources resources = parseResources(
             readSection(root, "resources", RESOURCES_PATH, problems), defaults.resources(), problems
-        );
-        final ThreadManagementSettings.Lifecycle lifecycle = parseLifecycle(
-            readSection(root, "lifecycle", LIFECYCLE_PATH, problems), defaults.lifecycle(), problems
         );
         final ThreadManagementSettings.RegionExecution region = parseRegion(
             readSection(root, "region-execution", REGION_PATH, problems), defaults.regionExecution(), problems
@@ -124,57 +115,45 @@ final class ThreadsConfigParser {
         final ThreadManagementSettings.AsyncCompute asyncCompute = parseAsyncCompute(
             readSection(root, "async-compute", ASYNC_COMPUTE_PATH, problems), defaults.asyncCompute(), problems
         );
-        final ThreadManagementSettings.Pools pools = parsePools(
-            readSection(root, "execution-pools", POOLS_PATH, problems), defaults.executionPools(), problems
-        );
         final ThreadManagementSettings.Metrics metrics = parseMetrics(
             readSection(root, "metrics", METRICS_PATH, problems), defaults.metrics(), problems
         );
-        return new ThreadManagementSettings(enabled, resources, lifecycle, region, asyncCompute, pools, metrics);
+        return new ThreadManagementSettings(
+            resources,
+            ThreadManagementSettings.Lifecycle.defaults(),
+            region,
+            asyncCompute,
+            ThreadManagementSettings.Pools.defaults(),
+            metrics
+        );
     }
 
     /**
      * Renders settings as dotted keys of {@code config/tuff.yml}.
      *
      * <p>Used by tests and by anything that wants to compare two snapshots; the section has no live
-     * reload, so the runtime itself does not flatten it.
+     * reload, so the runtime itself does not flatten it. Only keys that still exist are rendered: a
+     * retired key must not show up in a diff, because it is not part of the schema.
      *
      * @param settings settings to render
      * @return ordered map of dotted key to display value
      */
     static Map<String, String> flatten(final ThreadManagementSettings settings) {
         final Map<String, String> flat = new LinkedHashMap<>();
-        flat.put(SECTION + ".enabled", Boolean.toString(settings.enabled()));
 
         final ThreadManagementSettings.Resources resources = settings.resources();
-        flat.put(RESOURCES_PATH + ".cpu-aware", Boolean.toString(resources.cpuAware()));
         flat.put(RESOURCES_PATH + ".reserve-cores", Integer.toString(resources.reserveCores()));
         flat.put(RESOURCES_PATH + ".max-concurrent-tasks", Integer.toString(resources.maxConcurrentTasks()));
-        flat.put(RESOURCES_PATH + ".load-shedding", Boolean.toString(resources.loadShedding()));
-
-        final ThreadManagementSettings.Lifecycle lifecycle = settings.lifecycle();
-        flat.put(LIFECYCLE_PATH + ".centralized-thread-factory", Boolean.toString(lifecycle.centralizedThreadFactory()));
-        flat.put(LIFECYCLE_PATH + ".monitor-threads", Boolean.toString(lifecycle.monitorThreads()));
 
         final ThreadManagementSettings.RegionExecution region = settings.regionExecution();
-        flat.put(REGION_PATH + ".managed", Boolean.toString(region.managed()));
-        flat.put(REGION_PATH + ".preserve-folia-scheduling", Boolean.toString(region.preserveFoliaScheduling()));
-        flat.put(REGION_PATH + ".scheduler", formatScheduler(region.scheduler()));
         flat.put(REGION_PATH + ".threads", Integer.toString(region.threads()));
-        flat.put(REGION_PATH + ".grid-exponent", Integer.toString(region.gridExponent()));
-        flat.put(REGION_PATH + ".kairos-unstable", Boolean.toString(region.kairosUnstable()));
         flat.put(REGION_METRICS_PATH + ".jfr", Boolean.toString(region.metricsJfr()));
         final ThreadManagementSettings.RegionExecution.Kairos kairos = region.kairos();
-        flat.put(KAIROS_PATH + ".elastic", Boolean.toString(kairos.elastic()));
         flat.put(KAIROS_PATH + ".max-threads", Integer.toString(kairos.maxThreads()));
         flat.put(KAIROS_PATH + ".keep-alive-seconds", Integer.toString(kairos.keepAliveSeconds()));
         flat.put(KAIROS_PATH + ".spawn-rate-per-second", Integer.toString(kairos.spawnRatePerSecond()));
 
-        final ThreadManagementSettings.AsyncCompute asyncCompute = settings.asyncCompute();
-        flat.put(ASYNC_COMPUTE_PATH + ".managed", Boolean.toString(asyncCompute.managed()));
-        flat.put(ASYNC_COMPUTE_PATH + ".max-threads", Integer.toString(asyncCompute.maxThreads()));
-        final ThreadManagementSettings.AsyncCompute.TickPressure pressure = asyncCompute.tickPressure();
-        flat.put(TICK_PRESSURE_PATH + ".enabled", Boolean.toString(pressure.enabled()));
+        final ThreadManagementSettings.AsyncCompute.TickPressure pressure = settings.tickPressure();
         flat.put(TICK_PRESSURE_PATH + ".enter-lag-fraction", Double.toString(pressure.enterLagFraction()));
         flat.put(TICK_PRESSURE_PATH + ".enter-min-tps", Double.toString(pressure.enterMinTps()));
         flat.put(TICK_PRESSURE_PATH + ".exit-min-tps", Double.toString(pressure.exitMinTps()));
@@ -183,16 +162,7 @@ final class ThreadsConfigParser {
         flat.put(TICK_PRESSURE_PATH + ".max-reserve-cores", Integer.toString(pressure.maxReserveCores()));
         flat.put(TICK_PRESSURE_PATH + ".step-cores", Integer.toString(pressure.stepCores()));
 
-        final ThreadManagementSettings.Pools pools = settings.executionPools();
-        flat.put(NETWORK_PATH + ".managed", Boolean.toString(pools.network().managed()));
-        flat.put(NETWORK_PATH + ".preserve-specialization", Boolean.toString(pools.network().preserveSpecialization()));
-        flat.put(CHUNK_PATH + ".managed", Boolean.toString(pools.chunkSystem().managed()));
-        flat.put(CHUNK_PATH + ".preserve-specialization", Boolean.toString(pools.chunkSystem().preserveSpecialization()));
-        flat.put(COMPUTE_POOL_PATH + ".managed", Boolean.toString(pools.compute().managed()));
-        flat.put(COMPUTE_POOL_PATH + ".preserve-specialization", Boolean.toString(pools.compute().preserveSpecialization()));
-
         final ThreadManagementSettings.Metrics metrics = settings.metrics();
-        flat.put(METRICS_PATH + ".enabled", Boolean.toString(metrics.enabled()));
         flat.put(METRICS_PATH + ".per-pool", Boolean.toString(metrics.perPool()));
         flat.put(METRICS_PATH + ".per-thread", Boolean.toString(metrics.perThread()));
         return flat;
@@ -206,38 +176,16 @@ final class ThreadsConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean cpuAware = readBoolean(section, "cpu-aware", fallback.cpuAware(), RESOURCES_PATH + ".cpu-aware", problems);
         final int reserve = readInt(section, "reserve-cores", fallback.reserveCores(), RESOURCES_PATH + ".reserve-cores", problems);
         final int maxTasks = readInt(
             section, "max-concurrent-tasks", fallback.maxConcurrentTasks(), RESOURCES_PATH + ".max-concurrent-tasks", problems
         );
-        final boolean loadShedding = readBoolean(
-            section, "load-shedding", fallback.loadShedding(), RESOURCES_PATH + ".load-shedding", problems
-        );
         try {
-            return new ThreadManagementSettings.Resources(cpuAware, reserve, maxTasks, loadShedding);
+            return new ThreadManagementSettings.Resources(reserve, maxTasks);
         } catch (final IllegalArgumentException ex) {
             problems.add(new ConfigProblem(RESOURCES_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
         }
-    }
-
-    private static ThreadManagementSettings.Lifecycle parseLifecycle(
-        final @Nullable ConfigurationSection section,
-        final ThreadManagementSettings.Lifecycle fallback,
-        final List<ConfigProblem> problems
-    ) {
-        if (section == null) {
-            return fallback;
-        }
-        final boolean factory = readBoolean(
-            section, "centralized-thread-factory", fallback.centralizedThreadFactory(),
-            LIFECYCLE_PATH + ".centralized-thread-factory", problems
-        );
-        final boolean monitor = readBoolean(
-            section, "monitor-threads", fallback.monitorThreads(), LIFECYCLE_PATH + ".monitor-threads", problems
-        );
-        return new ThreadManagementSettings.Lifecycle(factory, monitor);
     }
 
     private static ThreadManagementSettings.RegionExecution parseRegion(
@@ -248,21 +196,7 @@ final class ThreadsConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean managed = readBoolean(section, "managed", fallback.managed(), REGION_PATH + ".managed", problems);
-        final boolean preserve = readBoolean(
-            section, "preserve-folia-scheduling", fallback.preserveFoliaScheduling(),
-            REGION_PATH + ".preserve-folia-scheduling", problems
-        );
-        final ThreadManagementSettings.RegionScheduler scheduler = readScheduler(
-            section, fallback.scheduler(), problems
-        );
         final int threads = readInt(section, "threads", fallback.threads(), REGION_PATH + ".threads", problems);
-        final int gridExponent = readInt(
-            section, "grid-exponent", fallback.gridExponent(), REGION_PATH + ".grid-exponent", problems
-        );
-        final boolean kairos = readBoolean(
-            section, "kairos-unstable", fallback.kairosUnstable(), REGION_PATH + ".kairos-unstable", problems
-        );
         final boolean metricsJfr = parseRegionMetrics(
             readSection(section, "metrics", REGION_METRICS_PATH, problems), problems
         );
@@ -270,8 +204,10 @@ final class ThreadsConfigParser {
             readSection(section, "kairos", KAIROS_PATH, problems), fallback.kairos(), problems
         );
         try {
+            // the scheduler is not a tuff key any more: paper-global.yml selects it, and the mirror
+            // reports what that file chose instead of letting two files disagree
             return new ThreadManagementSettings.RegionExecution(
-                managed, preserve, scheduler, threads, gridExponent, kairos, kairosLimits, metricsJfr
+                SchedulerMirror.current(), threads, kairosLimits, metricsJfr
             );
         } catch (final IllegalArgumentException | NullPointerException ex) {
             problems.add(new ConfigProblem(REGION_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
@@ -307,10 +243,9 @@ final class ThreadsConfigParser {
     ) {
         if (section == null) {
             KairosGate.kernel(KairosKernel.defaults());
-            KairosGate.idleWork(KairosIdleWork.off());
+            KairosGate.idleWork(KairosIdleWork.defaults());
             return fallback;
         }
-        final boolean elastic = readBoolean(section, "elastic", fallback.elastic(), KAIROS_PATH + ".elastic", problems);
         final int maxThreads = readInt(
             section, "max-threads", fallback.maxThreads(), KAIROS_PATH + ".max-threads", problems
         );
@@ -321,25 +256,31 @@ final class ThreadsConfigParser {
             section, "spawn-rate-per-second", fallback.spawnRatePerSecond(),
             KAIROS_PATH + ".spawn-rate-per-second", problems
         );
-        // the tick level knobs are published to the scheduler's opt-in gate instead of travelling
-        // through the settings record: that record belongs to the thread layer and is shared with
-        // pools that have no idea what a tick is. the gate is already the value that crosses this
-        // window, so the knobs arrive at the scheduler start with the rest of the kairos block
-        KairosGate.kernel(parseKernel(section, problems));
-        KairosGate.idleWork(parseIdleWork(section, problems));
+        // the tick level knobs are published to the scheduler's gate instead of travelling through the
+        // settings record: that record belongs to the thread layer and is shared with pools that have
+        // no idea what a tick is. the gate is already the value that crosses this window, so the knobs
+        // arrive at the scheduler start with the rest of the kairos block
+        final KairosKernel kernel = parseKernel(section, problems);
+        final KairosIdleWork idle = parseIdleWork(section, problems);
+        final ThreadManagementSettings.RegionExecution.Kairos limits;
         try {
-            return new ThreadManagementSettings.RegionExecution.Kairos(elastic, maxThreads, keepAlive, spawnRate);
+            limits = new ThreadManagementSettings.RegionExecution.Kairos(maxThreads, keepAlive, spawnRate);
         } catch (final IllegalArgumentException ex) {
             problems.add(new ConfigProblem(KAIROS_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
         }
+        // published only once the whole section is accepted: a rejected fund limit must not leave the
+        // scheduler running the new tick knobs against the old ones
+        KairosGate.kernel(kernel);
+        KairosGate.idleWork(idle);
+        return limits;
     }
 
     /**
      * Reads the knobs that act on a single tick or permit and publishes them to the scheduler.
      *
-     * <p>A value outside its range is reported and replaced by the stock behaviour rather than by the
-     * neighbouring field, so one bad number cannot quietly change two behaviours at once.
+     * <p>A value outside its range is reported and replaced by the documented default rather than by
+     * the neighbouring field, so one bad number cannot quietly change two behaviours at once.
      *
      * @param kairos   the {@code kairos} section
      * @param problems problem sink, appended to in place
@@ -390,10 +331,9 @@ final class ThreadsConfigParser {
     /**
      * Reads the idle path knobs and publishes them to the scheduler.
      *
-     * <p>The block is optional and off when absent. A value outside its range is reported and the
-     * whole idle path falls back to off, not to a neighbour's value: a slice of zero milliseconds
-     * would mean "run without a bound", which is the one thing this feature must never do by
-     * accident.
+     * <p>The block is optional. A value outside its range is reported and the whole idle path falls
+     * back to the shipped limits, not to a neighbour's value: a slice of zero milliseconds would mean
+     * "run without a bound", which is the one thing this feature must never do by accident.
      *
      * @param kairos   the {@code kairos} section, never {@code null}
      * @param problems problem sink, appended to in place
@@ -403,16 +343,11 @@ final class ThreadsConfigParser {
         final ConfigurationSection kairos,
         final List<ConfigProblem> problems
     ) {
-        final KairosIdleWork defaults = KairosIdleWork.off();
+        final KairosIdleWork defaults = KairosIdleWork.defaults();
         final ConfigurationSection section = readSection(kairos, "idle-work", IDLE_PATH, problems);
         if (section == null) {
             return defaults;
         }
-        final boolean enabled = readBoolean(section, "enabled", defaults.enabled(), IDLE_PATH + ".enabled", problems);
-        final boolean midTick = readBoolean(section, "mid-tick", defaults.midTick(), IDLE_PATH + ".mid-tick", problems);
-        final boolean utmiJobs = readBoolean(
-            section, "utmi-jobs", defaults.utmiJobs(), IDLE_PATH + ".utmi-jobs", problems
-        );
         final int slice = readInt(
             section, "slice-millis", defaults.sliceMillis(), IDLE_PATH + ".slice-millis", problems
         );
@@ -424,9 +359,9 @@ final class ThreadsConfigParser {
             section, "max-share-percent", defaults.maxSharePercent(), IDLE_PATH + ".max-share-percent", problems
         );
         try {
-            return new KairosIdleWork(enabled, midTick, utmiJobs, slice, lag, share);
+            return new KairosIdleWork(slice, lag, share);
         } catch (final IllegalArgumentException ex) {
-            problems.add(new ConfigProblem(IDLE_PATH, "rejected (" + ex.getMessage() + "), using off"));
+            problems.add(new ConfigProblem(IDLE_PATH, "rejected (" + ex.getMessage() + "), using the defaults"));
             return defaults;
         }
     }
@@ -439,19 +374,10 @@ final class ThreadsConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean managed = readBoolean(section, "managed", fallback.managed(), ASYNC_COMPUTE_PATH + ".managed", problems);
-        final int maxThreads = readInt(
-            section, "max-threads", fallback.maxThreads(), ASYNC_COMPUTE_PATH + ".max-threads", problems
-        );
         final ThreadManagementSettings.AsyncCompute.TickPressure pressure = parseTickPressure(
             readSection(section, "tick-pressure", TICK_PRESSURE_PATH, problems), fallback.tickPressure(), problems
         );
-        try {
-            return new ThreadManagementSettings.AsyncCompute(managed, maxThreads, pressure);
-        } catch (final IllegalArgumentException ex) {
-            problems.add(new ConfigProblem(ASYNC_COMPUTE_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
-            return fallback;
-        }
+        return new ThreadManagementSettings.AsyncCompute(pressure);
     }
 
     private static ThreadManagementSettings.AsyncCompute.TickPressure parseTickPressure(
@@ -462,9 +388,6 @@ final class ThreadsConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(
-            section, "enabled", fallback.enabled(), TICK_PRESSURE_PATH + ".enabled", problems
-        );
         final double lagFraction = readDouble(
             section, "enter-lag-fraction", fallback.enterLagFraction(),
             TICK_PRESSURE_PATH + ".enter-lag-fraction", problems
@@ -489,51 +412,10 @@ final class ThreadsConfigParser {
         );
         try {
             return new ThreadManagementSettings.AsyncCompute.TickPressure(
-                enabled, lagFraction, enterMinTps, exitMinTps, exitWindows, cooldown, maxReserve, step
+                lagFraction, enterMinTps, exitMinTps, exitWindows, cooldown, maxReserve, step
             );
         } catch (final IllegalArgumentException ex) {
             problems.add(new ConfigProblem(TICK_PRESSURE_PATH, "rejected (" + ex.getMessage() + "), using defaults"));
-            return fallback;
-        }
-    }
-
-    private static ThreadManagementSettings.Pools parsePools(
-        final @Nullable ConfigurationSection section,
-        final ThreadManagementSettings.Pools fallback,
-        final List<ConfigProblem> problems
-    ) {
-        if (section == null) {
-            return fallback;
-        }
-        final ThreadManagementSettings.PoolSettings network = parsePool(
-            readSection(section, "network", NETWORK_PATH, problems), fallback.network(), NETWORK_PATH, problems
-        );
-        final ThreadManagementSettings.PoolSettings chunk = parsePool(
-            readSection(section, "chunk-system", CHUNK_PATH, problems), fallback.chunkSystem(), CHUNK_PATH, problems
-        );
-        final ThreadManagementSettings.PoolSettings compute = parsePool(
-            readSection(section, "compute", COMPUTE_POOL_PATH, problems), fallback.compute(), COMPUTE_POOL_PATH, problems
-        );
-        return new ThreadManagementSettings.Pools(network, chunk, compute);
-    }
-
-    private static ThreadManagementSettings.PoolSettings parsePool(
-        final @Nullable ConfigurationSection section,
-        final ThreadManagementSettings.PoolSettings fallback,
-        final String path,
-        final List<ConfigProblem> problems
-    ) {
-        if (section == null) {
-            return fallback;
-        }
-        final boolean managed = readBoolean(section, "managed", fallback.managed(), path + ".managed", problems);
-        final boolean preserve = readBoolean(
-            section, "preserve-specialization", fallback.preserveSpecialization(), path + ".preserve-specialization", problems
-        );
-        try {
-            return new ThreadManagementSettings.PoolSettings(managed, preserve);
-        } catch (final IllegalArgumentException ex) {
-            problems.add(new ConfigProblem(path, "rejected (" + ex.getMessage() + "), using defaults"));
             return fallback;
         }
     }
@@ -546,38 +428,9 @@ final class ThreadsConfigParser {
         if (section == null) {
             return fallback;
         }
-        final boolean enabled = readBoolean(section, "enabled", fallback.enabled(), METRICS_PATH + ".enabled", problems);
         final boolean perPool = readBoolean(section, "per-pool", fallback.perPool(), METRICS_PATH + ".per-pool", problems);
         final boolean perThread = readBoolean(section, "per-thread", fallback.perThread(), METRICS_PATH + ".per-thread", problems);
-        return new ThreadManagementSettings.Metrics(enabled, perPool, perThread);
-    }
-
-    private static String formatScheduler(final ThreadManagementSettings.RegionScheduler scheduler) {
-        return scheduler.name().toLowerCase(Locale.ROOT).replace('_', '-');
-    }
-
-    private static ThreadManagementSettings.RegionScheduler readScheduler(
-        final ConfigurationSection section,
-        final ThreadManagementSettings.RegionScheduler fallback,
-        final List<ConfigProblem> problems
-    ) {
-        final Object raw = section.get("scheduler");
-        if (raw == null) {
-            return fallback;
-        }
-        if (raw instanceof String text) {
-            final String normalized = text.trim().toUpperCase(Locale.ROOT).replace('-', '_');
-            for (final ThreadManagementSettings.RegionScheduler scheduler : ThreadManagementSettings.RegionScheduler.values()) {
-                if (scheduler.name().equals(normalized)) {
-                    return scheduler;
-                }
-            }
-        }
-        problems.add(new ConfigProblem(
-            REGION_PATH + ".scheduler",
-            "expected edf, work-stealing or kairos, got '" + raw + "'; using " + formatScheduler(fallback)
-        ));
-        return fallback;
+        return new ThreadManagementSettings.Metrics(perPool, perThread);
     }
 
     private static boolean readBoolean(
@@ -734,9 +587,8 @@ final class ThreadsConfigParser {
     private static void reportUnknownKeys(final ConfigurationSection root, final List<ConfigProblem> problems) {
         reportUnknownIn(root, SECTION, SETTINGS_KEYS, problems);
         reportUnknownIn(root.getConfigurationSection("resources"), RESOURCES_PATH, RESOURCE_KEYS, problems);
-        reportUnknownIn(root.getConfigurationSection("lifecycle"), LIFECYCLE_PATH, LIFECYCLE_KEYS, problems);
-        reportUnknownIn(root.getConfigurationSection("region-execution"), REGION_PATH, REGION_KEYS, problems);
         final ConfigurationSection region = root.getConfigurationSection("region-execution");
+        reportUnknownIn(region, REGION_PATH, REGION_KEYS, problems);
         if (region != null) {
             reportUnknownIn(region.getConfigurationSection("metrics"), REGION_METRICS_PATH, REGION_METRICS_KEYS, problems);
             final ConfigurationSection kairos = region.getConfigurationSection("kairos");
@@ -754,21 +606,12 @@ final class ThreadsConfigParser {
                 );
             }
         }
-        reportUnknownIn(root.getConfigurationSection("async-compute"), ASYNC_COMPUTE_PATH, ASYNC_COMPUTE_KEYS, problems);
         final ConfigurationSection asyncCompute = root.getConfigurationSection("async-compute");
+        reportUnknownIn(asyncCompute, ASYNC_COMPUTE_PATH, ASYNC_COMPUTE_KEYS, problems);
         if (asyncCompute != null) {
             reportUnknownIn(asyncCompute.getConfigurationSection("tick-pressure"), TICK_PRESSURE_PATH, TICK_PRESSURE_KEYS, problems);
         }
         reportUnknownIn(root.getConfigurationSection("metrics"), METRICS_PATH, METRICS_KEYS, problems);
-
-        final ConfigurationSection pools = root.getConfigurationSection("execution-pools");
-        if (pools == null) {
-            return;
-        }
-        reportUnknownIn(pools, POOLS_PATH, Set.of("network", "chunk-system", "compute"), problems);
-        reportUnknownIn(pools.getConfigurationSection("network"), NETWORK_PATH, POOL_KEYS, problems);
-        reportUnknownIn(pools.getConfigurationSection("chunk-system"), CHUNK_PATH, POOL_KEYS, problems);
-        reportUnknownIn(pools.getConfigurationSection("compute"), COMPUTE_POOL_PATH, POOL_KEYS, problems);
     }
 
     private static void reportUnknownIn(
@@ -781,9 +624,11 @@ final class ThreadsConfigParser {
             return;
         }
         for (final String key : section.getKeys(false)) {
-            if (!known.contains(key)) {
-                problems.add(new ConfigProblem(path + "." + key, "unknown key, ignored"));
+            final String full = path + "." + key;
+            if (known.contains(key) || ThreadsConfigSchema.isRetired(full)) {
+                continue;
             }
+            problems.add(new ConfigProblem(full, "unknown key, ignored"));
         }
     }
 }

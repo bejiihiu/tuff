@@ -15,8 +15,8 @@ import kz.bejiihiu.tuff.threads.internal.spi.ThreadRegistry;
  * <p>The decision is a seam rather than a class check on purpose. This module cannot see Folia's thread
  * classes, so the primary answer comes from the thread registry: whatever is accounted to
  * {@code region-execution} is a tick thread, no matter what it is called. The name check exists only as
- * a fallback for threads nobody registered yet - the default integration level is observe-only, so Folia
- * threads are not in the ledger until the region pool is actually managed.
+ * a fallback for threads nobody registered yet - region threads are accounted only once the server
+ * wraps the tick body, and a tick can reach the controller before that has happened.
  */
 @FunctionalInterface
 public interface RegionThreadDetector {

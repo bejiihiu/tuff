@@ -38,7 +38,7 @@ final class PoolTestSupport {
 
     static ComputeSettings.Scheduling scheduling(final Duration idleWait) {
         return new ComputeSettings.Scheduling(
-            ComputeSettings.Scheduling.Strategy.FIFO, false, false,
+            ComputeSettings.Scheduling.Strategy.FIFO,
             Duration.ofSeconds(1), 1, idleWait);
     }
 

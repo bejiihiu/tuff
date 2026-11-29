@@ -60,7 +60,7 @@ class EngineSubmissionTest {
         final ConcurrentLinkedQueue<String> order = new ConcurrentLinkedQueue<>();
         final AsyncComputeScheduler compute = startedScheduler(
             // priority order is a platform lane property; LOW work goes to the virtual lane
-            settings().fixedWorkers(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -94,7 +94,11 @@ class EngineSubmissionTest {
             high.get(10L, TimeUnit.SECONDS);
             first.get(10L, TimeUnit.SECONDS);
             second.get(10L, TimeUnit.SECONDS);
-            assertEquals(List.of("blocker", "high", "normal-a", "normal-b", "low"), List.copyOf(order));
+            // the virtual lane always exists now, so LOW never takes a platform slot and the queue order
+            // is what the four platform tasks prove
+            final List<String> platformOrder = order.stream().filter(entry -> !"low".equals(entry)).toList();
+            assertEquals(List.of("blocker", "high", "normal-a", "normal-b"), platformOrder);
+            assertTrue(order.contains("low"), "LOW ran on the virtual lane");
         } finally {
             compute.shutdown();
         }
@@ -105,7 +109,7 @@ class EngineSubmissionTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(2).dynamicRegistration(false).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(2).dynamicRegistration(false).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -114,10 +118,6 @@ class EngineSubmissionTest {
                 Set.of(ComputeTaskType.GENERAL),
                 ComputePriority.NORMAL,
                 ConsumerPolicy.defaults()
-            ));
-            compute.registerConsumer(ComputeConsumer.of(
-                "off",
-                new ConsumerPolicy(false, ConsumerPolicy.defaults().concurrencyLimit(), -1, 1.0d, OverflowPolicy.REJECT, Duration.ZERO)
             ));
 
             final CompletableFuture<String> blocker = compute.submit("strict", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> {
@@ -132,15 +132,13 @@ class EngineSubmissionTest {
 
             assertReason(compute, ComputeRejectedException.Reason.CONSUMER_UNKNOWN, () ->
                 compute.submit("ghost", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> "ghost"));
-            assertReason(compute, ComputeRejectedException.Reason.CONSUMER_DISABLED, () ->
-                compute.submit("off", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> "off"));
             assertReason(compute, ComputeRejectedException.Reason.TASK_TYPE_NOT_ALLOWED, () ->
                 compute.submit("strict", ComputeTaskType.PATHFINDING, ComputePriority.NORMAL, () -> "type"));
             assertReason(compute, ComputeRejectedException.Reason.PRIORITY_NOT_ALLOWED, () ->
                 compute.submit("strict", ComputeTaskType.GENERAL, ComputePriority.HIGH, () -> "priority"));
             assertReason(compute, ComputeRejectedException.Reason.QUEUE_FULL, () ->
                 compute.submit("strict", ComputeTaskType.GENERAL, ComputePriority.NORMAL, () -> "overflow"));
-            assertEquals(5L, compute.metrics().rejectedTasks());
+            assertEquals(4L, compute.metrics().rejectedTasks());
 
             release.countDown();
             assertEquals("blocked", blocker.get(10L, TimeUnit.SECONDS));
@@ -157,7 +155,6 @@ class EngineSubmissionTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final ConsumerPolicy bounded = new ConsumerPolicy(
-            true,
             ConsumerPolicy.defaults().concurrencyLimit(),
             1,
             1.0d,
@@ -165,7 +162,7 @@ class EngineSubmissionTest {
             Duration.ZERO
         );
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(100).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(100).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {

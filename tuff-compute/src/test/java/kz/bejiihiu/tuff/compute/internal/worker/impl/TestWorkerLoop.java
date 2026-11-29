@@ -23,14 +23,11 @@ final class TestWorkerLoop implements WorkerLoop {
     final Set<Long> threadIds = ConcurrentHashMap.newKeySet();
     final Set<Integer> workerIndexes = ConcurrentHashMap.newKeySet();
     final AtomicInteger escapedFailuresRemaining = new AtomicInteger();
-    final AtomicInteger steals = new AtomicInteger();
     private final TestTaskQueue queue;
-    private final boolean workStealing;
     private volatile DynamicWorkerPool pool;
 
-    TestWorkerLoop(final TestTaskQueue queue, final boolean workStealing) {
+    TestWorkerLoop(final TestTaskQueue queue) {
         this.queue = queue;
-        this.workStealing = workStealing;
     }
 
     /**
@@ -58,16 +55,7 @@ final class TestWorkerLoop implements WorkerLoop {
         if (this.escapedFailuresRemaining.getAndUpdate(value -> value > 0 ? value - 1 : 0) > 0) {
             throw new IllegalStateException("synthetic loop failure");
         }
-        QueueEntry entry = null;
-        if (this.workStealing) {
-            entry = this.queue.steal(workerIndex);
-            if (entry != null) {
-                this.steals.incrementAndGet();
-            }
-        }
-        if (entry == null) {
-            entry = this.queue.poll(workerIndex);
-        }
+        QueueEntry entry = this.queue.poll();
         if (entry == null) {
             return false;
         }

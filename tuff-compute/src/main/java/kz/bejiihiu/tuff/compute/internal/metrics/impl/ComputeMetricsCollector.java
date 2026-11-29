@@ -40,8 +40,9 @@ import org.jspecify.annotations.Nullable;
  *     <li>counters are {@link LongAdder}s, latency samples go into {@link LatencyHistogram} slots, so
  *     no hook allocates and none blocks;</li>
  *     <li>per consumer state is looked up once per event from a concurrent map;</li>
- *     <li>JFR is only touched after an {@link JfrRecorder#enabled()} style check, and only when the
- *     configuration asks for it.</li>
+ *     <li>JFR is only touched after an {@link JfrRecorder#enabled()} check, and only when the
+ *     {@code metrics.jfr} diagnostic switch asks for it; counters and gauges themselves have no
+ *     switch.</li>
  * </ul>
  *
  * <p>Queue depth is reported two ways. The global depth is whatever the engine last reported through
@@ -93,9 +94,7 @@ public final class ComputeMetricsCollector implements MetricsCollector {
 
     private final ComputeClock clock;
     private final JfrRecorder recorder;
-    private final boolean metricsEnabled;
     private final boolean jfrEnabled;
-    private final boolean cpuSampling;
     private final int configuredCapacity;
     private final Duration throughputWindow;
     private final Supplier<SchedulerMetrics.LaneMetrics> lanes;
@@ -207,8 +206,8 @@ public final class ComputeMetricsCollector implements MetricsCollector {
      * Creates a collector that also takes its sampler thread from a thread port.
      *
      * <p>The engine passes its own port so that a manager which owns compute threads sees the
-     * sampler too. The port is only consulted when metrics are enabled; the sampler name stays the
-     * same as before, because operators and tests search for it.
+     * sampler too. Collection itself has no switch: the sampler name stays the same as before,
+     * because operators and tests search for it.
      *
      * @param settings          scheduler settings, the metrics section drives what is collected
      * @param clock             clock used for snapshot timestamps and throughput sampling
@@ -271,19 +270,12 @@ public final class ComputeMetricsCollector implements MetricsCollector {
         this.reliefMetrics = Objects.requireNonNull(reliefMetrics, "reliefMetrics");
         this.threads = Objects.requireNonNull(threads, "threads");
         final ComputeSettings.Metrics metrics = settings.metrics();
-        this.metricsEnabled = metrics.enabled();
         this.jfrEnabled = metrics.jfrEnabled();
-        this.cpuSampling = this.metricsEnabled && metrics.sampleCpuUtilization();
         this.configuredCapacity = settings.queue().capacity();
         this.queueCapacity = this.configuredCapacity;
         this.throughputWindow = metrics.throughputWindow();
-        this.counters = this.metricsEnabled ? new GlobalCounters(clock, this.throughputWindow) : null;
-        this.sampler = this.metricsEnabled ? this.startSampler(metrics.sampleInterval()) : null;
-    }
-
-    @Override
-    public boolean enabled() {
-        return this.metricsEnabled;
+        this.counters = new GlobalCounters(clock, this.throughputWindow);
+        this.sampler = this.startSampler(metrics.sampleInterval());
     }
 
     @Override
@@ -502,25 +494,16 @@ public final class ComputeMetricsCollector implements MetricsCollector {
 
     @Override
     public void onConsumerRegistered(final ComputeConsumer consumer, final int concurrencyLimit) {
-        if (!this.metricsEnabled) {
-            return;
-        }
         this.consumerState(consumer).applyPolicy(consumer, concurrencyLimit);
     }
 
     @Override
     public void onConsumerPolicyUpdated(final ComputeConsumer consumer, final int concurrencyLimit) {
-        if (!this.metricsEnabled) {
-            return;
-        }
         this.consumerState(consumer).applyPolicy(consumer, concurrencyLimit);
     }
 
     @Override
     public void onConsumerUnregistered(final String consumerId) {
-        if (!this.metricsEnabled) {
-            return;
-        }
         final ConsumerState state = this.consumers.get(consumerId);
         if (state != null) {
             state.registered = false;
@@ -532,7 +515,7 @@ public final class ComputeMetricsCollector implements MetricsCollector {
         final Instant capturedAt = this.clock.instant();
         final GlobalCounters current = this.counters;
         if (current == null) {
-            return this.disabledSnapshot(capturedAt);
+            return this.emptySnapshot(capturedAt);
         }
         final Map<String, ConsumerMetrics> consumerSnapshots = new HashMap<>();
         final int capacity = this.executionCapacity.getAsInt();
@@ -560,7 +543,7 @@ public final class ComputeMetricsCollector implements MetricsCollector {
             this.concurrencyLimit,
             current.throughput.perSecond(),
             current.throughput.lastSecondPerSecond(),
-            this.cpuSampling ? this.cpuUtilization : Double.NaN,
+            this.cpuUtilization,
             queueWaitStats.mean(),
             queueWaitStats.max(),
             executionStats.mean(),
@@ -579,69 +562,9 @@ public final class ComputeMetricsCollector implements MetricsCollector {
     }
 
     @Override
-    public Map<String, ConsumerMetrics> consumerMetrics() {
-        if (this.counters == null) {
-            return Map.of();
-        }
-        final Instant capturedAt = this.clock.instant();
-        final Map<String, ConsumerMetrics> snapshots = new HashMap<>();
-        final int capacity = this.executionCapacity.getAsInt();
-        for (final ConsumerState state : this.consumers.values()) {
-            snapshots.put(state.consumerId, state.snapshot(capturedAt, capacity));
-        }
-        return Map.copyOf(snapshots);
-    }
-
-    @Override
     public @Nullable ConsumerMetrics consumerMetrics(final String consumerId) {
         final ConsumerState state = this.consumers.get(consumerId);
         return state == null ? null : state.snapshot(this.clock.instant(), this.executionCapacity.getAsInt());
-    }
-
-    @Override
-    public synchronized void reset() {
-        if (this.hasLiveTasks()) {
-            // zeroing a live counter makes every later decrement wrong, so refuse instead of
-            // silently breaking the invariant until the next restart
-            throw new IllegalStateException(
-                "cannot reset compute metrics while tasks are queued or running; stop the scheduler first"
-            );
-        }
-        this.counters = this.metricsEnabled ? new GlobalCounters(this.clock, this.throughputWindow) : null;
-        this.consumers.clear();
-        this.queuedTasks = 0;
-        this.queueCapacity = this.configuredCapacity;
-        this.totalWorkers = 0;
-        this.activeWorkers = 0;
-        this.idleWorkers = 0;
-        this.concurrencyLimit = 0;
-        this.peakWorkers = 0;
-        this.cpuUtilization = Double.NaN;
-    }
-
-    /**
-     * Checks whether any lifecycle-derived counter still describes live work.
-     *
-     * <p>Sampled gauges are deliberately ignored: a stale queue depth sample is harmless, a zeroed
-     * active counter is not.
-     *
-     * @return {@code true} if a task is queued or running according to this collector
-     */
-    private boolean hasLiveTasks() {
-        final GlobalCounters current = this.counters;
-        if (current != null) {
-            for (final LongAdder depth : current.queuedByPriority) {
-                if (depth.sum() != 0L) {
-                    return true;
-                }
-            }
-        }
-        for (final ConsumerState state : this.consumers.values()) {
-            if (state.active.sum() != 0L || state.queued.sum() != 0L) {
-                return true;
-            }
-        }
-        return false;
     }
 
     @Override
@@ -666,9 +589,6 @@ public final class ComputeMetricsCollector implements MetricsCollector {
      * is what tests and a metrics command use.
      */
     public synchronized void sampleNow() {
-        if (!this.metricsEnabled) {
-            return;
-        }
         final GlobalCounters current = this.counters;
         if (current == null) {
             return;
@@ -677,9 +597,7 @@ public final class ComputeMetricsCollector implements MetricsCollector {
         for (final ConsumerState state : this.consumers.values()) {
             state.throughput.sample(state.completed.sum() + state.failed.sum());
         }
-        if (this.cpuSampling) {
-            this.cpuUtilization = CpuUtilizationProbe.sample().orElse(Double.NaN);
-        }
+        this.cpuUtilization = CpuUtilizationProbe.sample().orElse(Double.NaN);
     }
 
     /**
@@ -836,12 +754,15 @@ public final class ComputeMetricsCollector implements MetricsCollector {
     }
 
     /**
-     * Builds the snapshot of a disabled collector.
+     * Builds the snapshot of a collector that has no counters yet.
+     *
+     * <p>The counters are created eagerly, so this shape is unreachable in practice; it exists so a
+     * snapshot taken from a subclass that cleared them cannot throw.
      *
      * @param capturedAt snapshot instant
      * @return an all zero snapshot
      */
-    private SchedulerMetrics disabledSnapshot(final Instant capturedAt) {
+    private SchedulerMetrics emptySnapshot(final Instant capturedAt) {
         return new SchedulerMetricsSnapshot(
             capturedAt,
             false,
@@ -943,7 +864,6 @@ public final class ComputeMetricsCollector implements MetricsCollector {
         final LatencyHistogram execution = new LatencyHistogram();
         final ThroughputMeter throughput;
 
-        volatile boolean policyEnabled = true;
         volatile boolean registered = true;
         volatile int concurrencyLimit;
         volatile int maxQueuedTasks = -1;
@@ -972,7 +892,6 @@ public final class ComputeMetricsCollector implements MetricsCollector {
          */
         void applyPolicy(final ComputeConsumer consumer, final int concurrencyLimit) {
             this.policy = consumer.policy();
-            this.policyEnabled = consumer.policy().enabled();
             this.concurrencyLimit = concurrencyLimit;
             this.maxQueuedTasks = consumer.policy().maxQueuedTasks();
             this.registered = true;
@@ -1005,7 +924,7 @@ public final class ComputeMetricsCollector implements MetricsCollector {
             return new ConsumerMetricsSnapshot(
                 capturedAt,
                 this.consumerId,
-                this.registered && this.policyEnabled,
+                this.registered,
                 (int) Math.max(0L, Math.min(Integer.MAX_VALUE, this.active.sum())),
                 (int) Math.max(0L, Math.min(Integer.MAX_VALUE, this.queued.sum())),
                 limit,

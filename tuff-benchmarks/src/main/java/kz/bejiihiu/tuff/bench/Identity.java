@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -135,18 +136,19 @@ record Identity(
         map.put("host_tag", this.hostTag);
         map.put("host", this.host);
         map.put("jvm", this.jdkFacts);
-        map.put("profile", options.profile.cli());
         map.put("threads", options.threads);
         map.put("max_threads", options.maxThreads);
-        map.put("warmup_s", options.warmupSeconds);
-        map.put("measure_s", options.measureSeconds);
-        map.put("sample_ms", options.sampleMillis);
-        map.put("load", Map.of(
-            "areas", options.areas,
-            "area_chunks", options.areaChunks,
-            "area_step", options.areaStep,
-            "entities_per_area", options.entitiesPerArea,
-            "entity_type", options.entityType
+        final List<Map<String, Object>> arms = new ArrayList<>(Arm.suite().size());
+        for (final Arm arm : Arm.suite()) {
+            arms.add(arm.plan(options.threads, options.maxThreads, options.tickJfr).toMap());
+        }
+        map.put("arms", List.copyOf(arms));
+        map.put("load", Scenario.describe(
+            options.loadSpec(),
+            options.profile,
+            options.warmupSeconds,
+            options.measureSeconds,
+            options.sampleMillis
         ));
         return map;
     }

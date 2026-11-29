@@ -66,7 +66,6 @@ public class VirtualLaneEvictBenchmark {
     @Setup(Level.Trial)
     public void setUp() throws InterruptedException {
         final ConsumerPolicy bounded = new ConsumerPolicy(
-            true,
             ConsumerPolicy.ConcurrencyLimit.automatic(),
             QUEUE_BOUND,
             1.0d,
@@ -78,11 +77,10 @@ public class VirtualLaneEvictBenchmark {
             65536,
             OverflowPolicy.DROP_OLDEST,
             new ComputeSettings.Lanes(new ComputeSettings.Lanes.Virtual(
-                true, true, false, MAX_CONCURRENT, Duration.ZERO, 0
+                MAX_CONCURRENT, Duration.ZERO, 0
             )),
             Map.of(Fixtures.CONSUMER, bounded),
-            Duration.ofMillis(1L),
-            false
+            Duration.ofMillis(1L)
         ));
         this.scheduler.start();
         this.gate = new CountDownLatch(1);

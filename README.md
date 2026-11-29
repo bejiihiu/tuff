@@ -18,8 +18,12 @@ Folia internals are exactly the same as upstream. No renames, no "hidden" Folia.
 On top of that, Tuff ships:
 
 - its own server identity (`Brand-Name: Tuff`, `Brand-Id: kz.bejiihiu:tuff`, `tuff-bundler` / `tuff-paperclip` jars);
-- an update checker that talks to [our GitHub releases](https://github.com/bejiihiu/tuff/releases) instead of PaperMC's fill API;
-- bStats submissions disabled by default (Folia's page is not ours). Opt in with `-Dtuff.bstats=true` if you really want them;
+- an update checker that asks [our GitHub releases](https://github.com/bejiihiu/tuff/releases) instead of PaperMC's fill API.
+  This is egress, so it is opt-out: `-Dtuff.disableVersionCheck=true` stops every request, and Paper's own
+  `update-checker.enabled` still gates the startup line - see [`docs/update-checker.md`](docs/update-checker.md);
+- bStats reporting pointed at Tuff's own service id, never another server's page. It is egress too, and the
+  shipped `bstats.plugin-id` is `0`, which means no request, no thread and no folder. Set the id in
+  `config/tuff.yml` to send data - see [`docs/bstats.md`](docs/bstats.md);
 - a home for new systems in the `kz.bejiihiu.tuff` package. That code lives in `tuff-server/src/main/java`, outside of the patch stack,
   so it never gets in the way of upstream updates.
 
@@ -52,7 +56,9 @@ jar, smoke run, rollback) is documented in [`docs/upstream.md`](docs/upstream.md
 
 ## Using the API
 
-`tuff-api` is published to GitHub Packages:
+`tuff-api` is published to GitHub Packages, but only from a release. The version on Packages is the release
+build number: `26.3.build.<N>-stable`, where `<N>` matches the release tag `v26.3.build.<N>`. There is no
+`-SNAPSHOT` coordinate on Packages.
 
 ```kotlin
 repositories {
@@ -65,37 +71,43 @@ repositories {
 }
 
 dependencies {
-    compileOnly("kz.bejiihiu.tuff:tuff-api:26.3.local-SNAPSHOT")
+    compileOnly("kz.bejiihiu.tuff:tuff-api:26.3.build.<N>-stable")
 }
 ```
 
-For local plugin development the simplest option is:
+`tuff-api` depends on `tuff-compute` through `api`, so that one coordinate pulls the engine in too.
+
+For local plugin development, skip Packages entirely:
 
 ```bash
 ./gradlew publishToMavenLocal
 ```
 
-and then use `mavenLocal()` with the same coordinates. Publishing from CI uses the `tuffUsername` / `tuffPassword`
-Gradle properties (see `.github/workflows/release.yml`).
+That publishes the working tree into `~/.m2` as `26.3.local-SNAPSHOT`; point `mavenLocal()` at it and use the
+same coordinates. That version comes from `BUILD_NUMBER` being unset, which is the local default — the release
+workflow always sets it, so a `-SNAPSHOT` build only exists on your machine unless you push it somewhere.
+
+Publishing from CI happens in `.github/workflows/release.yml` and uses the `tuffUsername` / `tuffPassword`
+Gradle properties (`GITHUB_TOKEN` under the hood).
 
 ## Tuff compute
 
 Tuff has a shared compute scheduler for CPU-bound work: priorities with aging, per-consumer quotas and
-fair-share weights, a bounded queue, an optional virtual-thread lane for blocking work, metrics and JFR.
+fair-share weights, a bounded queue, a virtual-thread lane for blocking work, metrics and JFR.
 Plugins reach it through `TuffCompute` and hand results back to the owning region with `ComputeHandoff`; the
-configuration lives in `config/tuff.yml`. Built-in consumers are not part of this build yet; `/tuff` shows
-the engine state and controls its JFR recording. The chunk system keeps its own ordered-stream executors —
+configuration lives in `config/tuff.yml`. The engine is not a switch: it starts with the server and every
+key in its section is a limit. The chunk system keeps its own ordered-stream executors —
 see [why](docs/compute/chunk-system.md). Start with [`docs/compute/`](docs/compute/README.md) and the
 server presets in [`tuning.md`](docs/compute/tuning.md).
 
 ## Thread management (UTMI)
 
 Tuff also has a unified thread layer: one registry of every execution pool, one CPU budget ledger, a
-central thread factory and one metrics view over the threads the server already runs. It is observe-only
-by default and does not change how Folia ticks regions or how the compute engine orders tasks.
-`region-execution.managed: true` raises the region pool to L2, where each tick body is accounted by the
-factory while the thread itself stays Folia's. The `/tuff threads` command lists the registered pools
-with their coverage level and the reason a pool is not managed yet; the configuration is the
+central thread factory and one metrics view over the threads the server already runs. It manages the
+region pool and the compute pool and observes the rest: Folia's tick threads keep their class and their
+scheduling, the compute engine keeps its queue and priorities, and each tick body is accounted by the
+factory while the thread stays Folia's. The `/tuff threads` command lists the registered pools
+with their coverage level and the reason a pool is not managed; the limits are the
 `thread-management` section of `config/tuff.yml`. Start with
 [`docs/utmi/`](docs/utmi/README.md): [architecture](docs/utmi/architecture.md),
 [configuration](docs/utmi/configuration.md), [coverage](docs/utmi/coverage.md),

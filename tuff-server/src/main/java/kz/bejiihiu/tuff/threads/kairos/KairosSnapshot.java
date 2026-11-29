@@ -21,7 +21,6 @@ import java.util.Objects;
  * scheduler starts; printing the operator's ceiling there instead of a resolved one would hide a
  * degraded budget behind a number that was never applied.
  *
- * @param elastic                 whether the fund may grow and shrink at all
  * @param minThreads              floor of the fund
  * @param maxThreads              ceiling the scheduler resolved at start
  * @param liveThreads             started and not yet exited runners
@@ -54,7 +53,6 @@ import java.util.Objects;
  * @param suppressedOverdueWarns  overdue passes the quiet window swallowed since the last warning
  */
 public record KairosSnapshot(
-    boolean elastic,
     int minThreads,
     int maxThreads,
     int liveThreads,
@@ -133,12 +131,12 @@ public record KairosSnapshot(
     public enum SupervisorState {
 
         /**
-         * The fund is fixed, so there is no supervisor by design.
+         * The resolved ceiling is not above the floor, so there is no control thread to run.
          */
         OFF,
 
         /**
-         * Elastic, but the scheduler has not started.
+         * The scheduler has not started.
          */
         NOT_STARTED,
 
@@ -185,12 +183,12 @@ public record KairosSnapshot(
     public enum Degraded {
 
         /**
-         * The resolved ceiling is not above the floor, so elasticity cannot do anything.
+         * The resolved ceiling is not above the floor, so the fund has no room to grow into.
          */
         NO_HEADROOM,
 
         /**
-         * The fund is elastic, started, and its supervisor thread is not alive.
+         * The fund started and its supervisor thread is not alive.
          */
         SUPERVISOR_DEAD,
 
@@ -277,18 +275,15 @@ public record KairosSnapshot(
     /**
      * State and cost of the idle path: the work a tick thread may do while it has nothing to tick.
      *
-     * <p>Off is the default and reads as zero everywhere: no source is polled, no intermediate task is
-     * drained and the counters stay at zero. When the path is on, the counters are what a measurement
-     * needs to judge it: how much work was taken, how often a due tick interrupted it, and how much
-     * lateness it caused. {@code addedTickLagMaxMillis} is measured only across a body that actually
-     * followed idle work, so an unrelated slow tick is not blamed on it.
+     * <p>The counters are what a measurement needs to judge the path: how much work was taken, how
+     * often a due tick interrupted it, and how much lateness it caused.
+     * {@code addedTickLagMaxMillis} is measured only across a body that actually followed idle work,
+     * so an unrelated slow tick is not blamed on it.
      *
      * <p>{@code disabled} is the self-protection, not the configuration: {@link Disabled#LAG_BUDGET}
      * means the path ran and added more lateness than {@code max-added-lag-millis}, so it turned itself
-     * off until the region was stable again. A path that is off by configuration reports
-     * {@link Disabled#NONE} and {@code enabled == false}.
+     * off until the region was stable again.
      *
-     * @param enabled               master switch from the configuration
      * @param midTick               whether a waiting runner may drain its region's intermediate tasks
      * @param utmiJobs              whether a parked runner may take jobs from an idle-safe source
      * @param sourcePresent         whether an idle-safe source is wired at all
@@ -301,7 +296,6 @@ public record KairosSnapshot(
      * @param disabled              why the self-protection turned the path off
      */
     public record IdleWork(
-        boolean enabled,
         boolean midTick,
         boolean utmiJobs,
         boolean sourcePresent,
@@ -329,7 +323,7 @@ public record KairosSnapshot(
         public enum Disabled {
 
             /**
-             * The path is allowed to run, or was never on.
+             * The path is allowed to run right now.
              */
             NONE,
 

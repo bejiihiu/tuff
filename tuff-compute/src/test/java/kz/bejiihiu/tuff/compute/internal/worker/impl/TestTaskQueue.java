@@ -14,8 +14,8 @@ import org.jspecify.annotations.Nullable;
 /**
  * Thin adapter over the real {@link BoundedComputeQueue}.
  *
- * <p>Tests use the production queue so the pool is exercised against the same ordering, capacity
- * and stealing code the engine will use. The adapter only assigns ids/sequences and builds the
+ * <p>Tests use the production queue so the pool is exercised against the same ordering, capacity and
+ * dispatch code the engine will use. The adapter only assigns ids/sequences and builds the
  * {@link QueueEntry} the queue needs.
  */
 final class TestTaskQueue {
@@ -28,14 +28,8 @@ final class TestTaskQueue {
     private final AtomicLong sequences = new AtomicLong();
 
     TestTaskQueue() {
-        this(false);
-    }
-
-    TestTaskQueue(final boolean workStealing) {
         final ComputeSettings.Scheduling scheduling = new ComputeSettings.Scheduling(
             ComputeSettings.Scheduling.Strategy.FIFO,
-            workStealing,
-            false,
             Duration.ofSeconds(1),
             1,
             Duration.ofMillis(1));
@@ -59,11 +53,7 @@ final class TestTaskQueue {
         }
     }
 
-    @Nullable QueueEntry poll(final int workerIndex) {
+    @Nullable QueueEntry poll() {
         return this.queue.poll(ALWAYS_ADMIT);
-    }
-
-    @Nullable QueueEntry steal(final int thiefIndex) {
-        return this.queue.steal(thiefIndex, ALWAYS_ADMIT);
     }
 }

@@ -9,12 +9,13 @@ import java.util.Locale;
  * Parsed command line of the stand.
  *
  * <p>Every knob has a safe default so a short command still produces a complete, valid run: the arm
- * defaults to the EDF baseline, the profile to {@code steady} and the windows to the policy values
- * (ten minutes of warm-up, thirty minutes of measurement). Durations are seconds on the command line
- * and milliseconds inside the artifacts.
+ * defaults to the EDF baseline, the profile to {@code farm} and the windows to the policy values (ten
+ * minutes of warm-up, thirty minutes of measurement). Durations are seconds on the command line and
+ * milliseconds inside the artifacts.
  *
  * <p>Only the fields the run actually needs are mutable through the CLI; anything that could silently
- * change two factors at once (for example a second scheduler key) is derived from the arm.
+ * change two factors at once (for example a second scheduler key, or a feature switch that no longer
+ * exists) is not an option at all.
  */
 final class BenchOptions {
 
@@ -24,6 +25,7 @@ final class BenchOptions {
         SUITE,
         ANALYZE,
         PREPARE,
+        PLAN,
         SELF_CHECK,
         HELP
     }
@@ -32,10 +34,9 @@ final class BenchOptions {
     Path repoRoot = Path.of("").toAbsolutePath();
     Path jar;
     Path outRoot = Path.of("run", "bench");
-    Arm arm = Arm.A;
-    Arm baseline = Arm.A;
-    LoadProfile profile = LoadProfile.STEADY;
-    List<Arm> suiteArms = List.of(Arm.A, Arm.A2, Arm.B, Arm.C);
+    Arm arm = Arm.baseline();
+    LoadProfile profile = LoadProfile.FARM;
+    List<Arm> suiteArms = Arm.suite();
     int threads = 2;
     int maxThreads = 6;
     int warmupSeconds = 600;
@@ -46,8 +47,14 @@ final class BenchOptions {
     int areas = 4;
     int areaChunks = 9;
     int areaStep = 1_000;
-    int entitiesPerArea = 600;
-    String entityType = "villager";
+    int farmUnits = 8;
+    int pathMobs = 32;
+    int mapFrames = 12;
+    int mapChests = 2;
+    int mapCarriers = 4;
+    int trackEntities = 32;
+    int churnEntities = 48;
+    String churnEntityType = "villager";
     int blocks = 10;
     int bootstrapSamples = 10_000;
     long seed = 1_337L;
@@ -67,10 +74,33 @@ final class BenchOptions {
     /**
      * Returns the load shape described by the options.
      *
-     * @return the spec written into the manifest
+     * @return the spec written into the manifest and used to build every command
      */
     LoadSpec loadSpec() {
-        return new LoadSpec(this.areas, this.areaChunks, this.areaStep, this.entitiesPerArea, this.entityType);
+        return new LoadSpec(
+            this.areas,
+            this.areaChunks,
+            this.areaStep,
+            this.farmUnits,
+            this.pathMobs,
+            this.mapFrames,
+            this.mapChests,
+            this.mapCarriers,
+            this.trackEntities,
+            this.churnEntities,
+            this.churnEntityType
+        );
+    }
+
+    /**
+     * Returns the digest of the full command program of this run.
+     *
+     * @return lowercase hex SHA-256, frozen before the server starts
+     */
+    String scenarioSha256() {
+        return Scenario.fingerprint(
+            this.loadSpec(), this.profile, this.warmupSeconds, this.measureSeconds, this.sampleMillis
+        );
     }
 
     /**
@@ -91,10 +121,11 @@ final class BenchOptions {
             case "suite" -> Command.SUITE;
             case "analyze" -> Command.ANALYZE;
             case "prepare" -> Command.PREPARE;
+            case "plan" -> Command.PLAN;
             case "self-check" -> Command.SELF_CHECK;
             case "help", "--help", "-h" -> Command.HELP;
             default -> throw new IllegalArgumentException(
-                "unknown command '" + args[0] + "'; expected run, suite, analyze, prepare, self-check or help"
+                "unknown command '" + args[0] + "'; expected run, suite, analyze, prepare, plan, self-check or help"
             );
         };
         for (int index = 1; index < args.length; ++index) {
@@ -111,9 +142,6 @@ final class BenchOptions {
                 }
                 case "--arm" -> {
                     options.arm = Arm.parse(value(args, ++index, flag));
-                }
-                case "--baseline" -> {
-                    options.baseline = Arm.parse(value(args, ++index, flag));
                 }
                 case "--arms" -> {
                     options.suiteArms = List.of(value(args, ++index, flag).split(","))
@@ -154,11 +182,29 @@ final class BenchOptions {
                 case "--area-step" -> {
                     options.areaStep = integer(args, ++index, flag);
                 }
-                case "--entities" -> {
-                    options.entitiesPerArea = integer(args, ++index, flag);
+                case "--farm-units" -> {
+                    options.farmUnits = integer(args, ++index, flag);
+                }
+                case "--path-mobs" -> {
+                    options.pathMobs = integer(args, ++index, flag);
+                }
+                case "--map-frames" -> {
+                    options.mapFrames = integer(args, ++index, flag);
+                }
+                case "--map-chests" -> {
+                    options.mapChests = integer(args, ++index, flag);
+                }
+                case "--map-carriers" -> {
+                    options.mapCarriers = integer(args, ++index, flag);
+                }
+                case "--track-entities" -> {
+                    options.trackEntities = integer(args, ++index, flag);
+                }
+                case "--churn-entities" -> {
+                    options.churnEntities = integer(args, ++index, flag);
                 }
                 case "--entity" -> {
-                    options.entityType = value(args, ++index, flag);
+                    options.churnEntityType = value(args, ++index, flag);
                 }
                 case "--blocks" -> {
                     options.blocks = integer(args, ++index, flag);
@@ -213,13 +259,23 @@ final class BenchOptions {
         if (this.threads < 1) {
             throw new IllegalArgumentException("--threads must be positive");
         }
-        if (this.arm.elastic() && this.maxThreads <= this.threads) {
+        final List<Arm> selected = this.command == Command.SUITE ? this.suiteArms : List.of(this.arm);
+        final boolean ceilingNeeded = selected.stream().anyMatch(Arm::fundHasCeiling);
+        if (ceilingNeeded && this.maxThreads <= this.threads) {
             throw new IllegalArgumentException(
-                "arm C needs --max-threads above --threads; without headroom it is arm B with a different label"
+                "kairos needs --max-threads above --threads: without headroom the fund sits on its floor, which is "
+                    + "the fixed-fund setting the product removed"
             );
         }
         if (this.blocks < 1) {
             throw new IllegalArgumentException("--blocks must be positive");
+        }
+        // the maps profile only exists to drive MapItem.update, and only a main-hand map does that:
+        // running it without carriers would measure a world where the band never runs
+        if (this.profile == LoadProfile.MAPS && this.mapCarriers < 1) {
+            throw new IllegalArgumentException(
+                "--map-carriers must be at least 1 for the maps profile: frames and chests never tick a map"
+            );
         }
         if (this.bootstrapSamples < 100) {
             throw new IllegalArgumentException("--bootstrap must be at least 100");
@@ -229,6 +285,8 @@ final class BenchOptions {
                 throw new IllegalArgumentException("--jar is required: point it at the built paperclip jar");
             }
         }
+        // the record validates the counts; touching it here keeps the failure at parse time
+        this.loadSpec();
     }
 
     private static String value(final String[] args, final int index, final String flag) {
@@ -249,6 +307,7 @@ final class BenchOptions {
      * cannot be removed by an operator: a run without them would look complete and be unanalyzable.
      *
      * @param runDir      run directory, which receives {@code gc.log} and {@code jfr/recording.jfr}
+     * @param heap        value for {@code -Xms} and {@code -Xmx}
      * @param extraFlags  operator supplied flags
      * @return the full flag list, without the java executable and the jar
      */

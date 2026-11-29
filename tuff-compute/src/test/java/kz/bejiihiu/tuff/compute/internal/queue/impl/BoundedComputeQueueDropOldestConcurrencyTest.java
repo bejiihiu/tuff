@@ -34,7 +34,7 @@ class BoundedComputeQueueDropOldestConcurrencyTest {
     void oneOfferEvictsAtMostOneEntryPerProducerThread() throws Exception {
         final BoundedComputeQueue queue = new BoundedComputeQueue(
             4096,
-            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, false, 1, false),
+            TestSupport.scheduling(ComputeSettings.Scheduling.Strategy.WEIGHTED_FAIR, 1),
             TestSupport.policy(8, 1.0d, OverflowPolicy.DROP_OLDEST),
             ComputeClock.system()
         );

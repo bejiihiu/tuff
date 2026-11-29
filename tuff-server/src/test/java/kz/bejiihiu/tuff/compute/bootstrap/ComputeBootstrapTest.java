@@ -2,8 +2,9 @@ package kz.bejiihiu.tuff.compute.bootstrap;
 
 import java.time.Duration;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
-import kz.bejiihiu.tuff.compute.config.ComputeThreadBudget;
+import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
+import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,6 +14,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ComputeBootstrapTest {
 
     private static final Duration KEEP_ALIVE = Duration.ofSeconds(30L);
+
+    private static final ComputeSettings COMPUTE = ComputeSettings.defaults();
+
+    private static final RegionReliefSettings RELIEF = RegionReliefSettings.defaults();
+
+    private static final ThreadManagementSettings THREADS = ThreadManagementSettings.defaults();
 
     @Test
     void aRequestAboveTheBudgetIsReportedAsClamped() {
@@ -43,11 +50,19 @@ class ComputeBootstrapTest {
     void theStartupBudgetHasExactlyOneSource() {
         final CountingBudget managed = new CountingBudget(3);
 
-        assertEquals(3, ComputeBootstrap.startupBudget(managed, 64));
+        assertEquals(3, ComputeBootstrap.startupBudget(managed, COMPUTE, RELIEF, THREADS, 64));
         assertEquals(1, managed.calls(), "the managed port is the only source that was asked");
-        // the legacy formula is a different number here, so the assertion above is not a coincidence
-        assertEquals(ComputeThreadBudget.resolve(64), ComputeBootstrap.startupBudget(null, 64));
-        assertTrue(ComputeThreadBudget.resolve(64) > 3);
+
+        // without a manager the same ledger answers over the same pool set. 64 cores give a ceiling of
+        // floor(64 * 0.8) = 51, minus one core of reserve and the two critical guarantees (one region
+        // thread, one network loop) = 48 usable; the fixed service (0) and virtual pump (1) are funded
+        // first, then the compute lane takes its minimum (2) and the whole remainder above it. The number
+        // is pinned so a second formula, or a changed division, fails right here.
+        assertEquals(47, ComputeBootstrap.startupBudget(null, COMPUTE, RELIEF, THREADS, 64));
+
+        // and it really counts the live threads: four region, six chunk and two IO threads cost twelve
+        // cores of the ceiling, and the compute lane answers the smaller remainder
+        assertEquals(36, ComputeBootstrap.liveBudget(null, COMPUTE, RELIEF, THREADS, 64, 4, 6, 2));
     }
 
     @Test
@@ -56,17 +71,21 @@ class ComputeBootstrapTest {
         final CountingBudget busy = new CountingBudget(7);
 
         // the live thread counts must not be taken off a number that already excludes them
-        assertEquals(7, ComputeBootstrap.liveBudget(quiet, 64, 0, 0, 0));
-        assertEquals(7, ComputeBootstrap.liveBudget(busy, 64, 4, 6, 2));
+        assertEquals(7, ComputeBootstrap.liveBudget(quiet, COMPUTE, RELIEF, THREADS, 64, 0, 0, 0));
+        assertEquals(7, ComputeBootstrap.liveBudget(busy, COMPUTE, RELIEF, THREADS, 64, 4, 6, 2));
         assertEquals(1, quiet.calls());
         assertEquals(1, busy.calls());
 
-        // the legacy branch keeps doing exactly what it did before
+        // the standalone ledger subtracts them itself, and only once: one extra chunk worker costs one
+        // core, not two
+        final int without = ComputeBootstrap.liveBudget(null, COMPUTE, RELIEF, THREADS, 64, 4, 6, 2);
+        final int oneMoreChunkWorker = ComputeBootstrap.liveBudget(null, COMPUTE, RELIEF, THREADS, 64, 4, 7, 2);
         assertEquals(
-            ComputeThreadBudget.resolve(64, 4, 6, 2),
-            ComputeBootstrap.liveBudget(null, 64, 4, 6, 2)
+            StandaloneThreadBudget.processors(COMPUTE, RELIEF, THREADS, 64, 4, 6, 2),
+            without,
+            "the live branch is the standalone ledger, not a second formula"
         );
-        assertTrue(ComputeThreadBudget.resolve(64, 4, 6, 2) < ComputeThreadBudget.resolve(64));
+        assertEquals(without - 1, oneMoreChunkWorker, "one thread costs one core");
     }
 
     private static ComputeSettings.Workers workers(final int threads, final int minThreads, final int maxThreads) {

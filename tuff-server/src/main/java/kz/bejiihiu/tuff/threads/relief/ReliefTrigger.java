@@ -56,7 +56,6 @@ public final class ReliefTrigger implements TickObserver {
      */
     private static final long SWEEP_CAP_NANOS = 1_000_000_000L;
 
-    private final boolean enabled;
     private final int enterOverruns;
     private final int exitCalm;
     private final int maxWindows;
@@ -84,34 +83,27 @@ public final class ReliefTrigger implements TickObserver {
     /**
      * Creates a trigger for the configured policy.
      *
-     * <p>The trigger only acts when both its own switch and the relief switch are on: with relief off
-     * a unit's submission would run inline, which would move work into the end of a tick instead of
-     * out of it. The combination is decided once, because both keys are restart only.
+     * <p>The trigger always runs: it watches the feed for overruns and opens a window when the policy
+     * says so. A window does nothing until a subsystem registers a unit, which is a fact about the
+     * workloads, not a switch.
      *
-     * @param settings      trigger policy
-     * @param reliefEnabled whether the relief path may offload work at all
+     * @param settings trigger policy
      * @throws NullPointerException if {@code settings} is {@code null}
      */
-    public ReliefTrigger(final RegionReliefSettings.Trigger settings, final boolean reliefEnabled) {
-        this(settings, reliefEnabled, System::nanoTime);
+    public ReliefTrigger(final RegionReliefSettings.Trigger settings) {
+        this(settings, System::nanoTime);
     }
 
     /**
      * Creates a trigger with an explicit clock, used by tests to keep time deterministic.
      *
-     * @param settings      trigger policy
-     * @param reliefEnabled whether the relief path may offload work at all
-     * @param nanoClock     source of the current time for snapshot ages
+     * @param settings  trigger policy
+     * @param nanoClock source of the current time for snapshot ages
      * @throws NullPointerException if {@code settings} or {@code nanoClock} is {@code null}
      */
-    ReliefTrigger(
-        final RegionReliefSettings.Trigger settings,
-        final boolean reliefEnabled,
-        final LongSupplier nanoClock
-    ) {
+    ReliefTrigger(final RegionReliefSettings.Trigger settings, final LongSupplier nanoClock) {
         Objects.requireNonNull(settings, "settings");
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        this.enabled = settings.enabled() && reliefEnabled;
         this.enterOverruns = settings.enterOverruns();
         this.exitCalm = settings.exitCalm();
         this.maxWindows = settings.maxWindows();
@@ -125,13 +117,14 @@ public final class ReliefTrigger implements TickObserver {
     /**
      * Checks whether the trigger is acting.
      *
-     * <p>This is the first thing the tick callback reads. {@code false} means the feed costs one flag
-     * check and returns; nothing is counted and no unit is called.
+     * <p>This is the first thing the tick callback reads. {@code false} means the trigger was closed on
+     * shutdown: the feed then costs one flag check and returns, nothing is counted and no unit is
+     * called.
      *
-     * @return {@code true} when overrun bodies may open windows
+     * @return {@code true} while the trigger is open
      */
     public boolean enabled() {
-        return this.enabled && !this.closed;
+        return !this.closed;
     }
 
     /**
@@ -225,7 +218,7 @@ public final class ReliefTrigger implements TickObserver {
         final long periodsAhead,
         final long tickCount
     ) {
-        if (!this.enabled || this.closed) {
+        if (this.closed) {
             return;
         }
         if (regionId < 0L) {

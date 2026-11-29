@@ -72,6 +72,12 @@ jobs:
       - name: Guard applied tree
         run: bash .github/scripts/guard-applied.sh
 
+      # same check as build.yml: a release must not ship a patch stack that no longer
+      # rebuilds from the sources it was tested on.
+      - name: Verify patches reproduce from applied sources
+        timeout-minutes: 30
+        run: bash .github/scripts/verify-patches-reproduce.sh
+
       - name: Build
         env:
           BUILD_NUMBER: ${{ steps.build.outputs.number }}
@@ -81,6 +87,10 @@ jobs:
           ./gradlew build :tuff-server:createPaperclipJar \
             :tuff-compute:javadoc :tuff-api:javadoc \
             --stacktrace
+
+      # and a release must not go out on a build where the suites never executed.
+      - name: Verify tests ran
+        run: bash .github/scripts/verify-tests-ran.sh
 
       # tuff-api depends on tuff-compute, publish the engine first so the api pom never
       # points at coordinates that are not there yet. The token travels as an env var so

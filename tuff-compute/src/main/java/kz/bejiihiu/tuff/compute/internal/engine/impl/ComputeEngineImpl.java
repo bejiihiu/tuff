@@ -15,7 +15,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -53,6 +52,7 @@ import kz.bejiihiu.tuff.compute.internal.queue.QuotaController;
 import kz.bejiihiu.tuff.compute.internal.queue.impl.AtomicQuotaController;
 import kz.bejiihiu.tuff.compute.internal.queue.impl.BoundedComputeQueue;
 import kz.bejiihiu.tuff.compute.internal.relief.impl.RegionReliefImpl;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
@@ -111,12 +111,19 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
      */
     private static final Duration JANITOR_STOP_TIMEOUT = Duration.ofSeconds(2L);
 
+    /**
+     * Priority levels the platform pool may take. LOW always belongs to the virtual lane, so platform
+     * sizing and the adaptive signals are never driven by work the pool cannot run. Bit {@code 0} is
+     * {@link ComputePriority#LOW}, hence the mask starts at {@code 1110}.
+     */
+    private static final int PLATFORM_LEVEL_MASK = 0b1110;
+
     private final ComputeSettings settings;
     private final ComputeClock clock;
 
     /**
-     * Relief configuration. Kept outside {@link ComputeSettings} on purpose: it is an optional path
-     * with its own switch, and a plain compute embedder must not have to know about it.
+     * Relief configuration. Kept outside {@link ComputeSettings} on purpose: it is a separate numeric
+     * budget (in-flight cap, core reserve) and a plain compute embedder must not have to know about it.
      */
     private final RegionReliefSettings reliefSettings;
 
@@ -143,6 +150,12 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     private final ComputeThreadFactoryPort threads;
 
     /**
+     * Platform admission cap every started task must hold while it runs. The thread layer installs a
+     * controller backed port; without one the engine's own concurrency gate is the only limit.
+     */
+    private final ComputeAdmissionPort admission;
+
+    /**
      * Processors the engine may use. The platform budget (not the raw core count) is applied here;
      * {@link #applyProcessorBudget(int)} updates it at runtime.
      */
@@ -157,21 +170,27 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     private volatile int workerCeiling;
 
     /**
-     * Serializes every writer of the pool size: submission driven growth, janitor autoscaling,
-     * adaptive decisions and budget changes. The pool size, its concurrency gate and the quota
-     * controller's total limit are moved together inside this lock, so a limit can never be left
-     * behind on either side of a resize.
+     * Serializes every writer of the pool size: adaptive decisions (queue pressure and congestion),
+     * processor budget changes and the shutdown that freezes both. The pool size, its concurrency
+     * gate and the quota controller's total limit are moved together inside this lock, so a limit can
+     * never be left behind on either side of a resize.
+     *
+     * <p>The stop of the pool is a write of the same state, which is why it takes this lock too,
+     * instead of relying on the pool noticing a shutdown flag halfway through a resize. There is
+     * exactly one writer at any moment: the adaptive decision owner either writes here or never runs.
      */
     private final Object sizingLock = new Object();
+
+    /**
+     * Set under {@link #sizingLock} right before the pool is stopped. Every later writer is a no-op,
+     * so a resize can never race the stop or resurrect a pool that is going down. Volatile because
+     * the adaptive path reads it before it takes the lock, to skip a decision it could not apply.
+     */
+    private volatile boolean sizingFrozen;
 
     private final ComputeQueue queue;
     private final QuotaController quota;
 
-    /**
-     * Priority levels the platform pool may take. LOW is excluded while the virtual lane owns it, so
-     * platform sizing and adaptive signals are never driven by work the pool cannot run.
-     */
-    private final int platformLevelMask;
     private final ConsumerRegistryImpl registry = new ConsumerRegistryImpl();
     private final Map<Long, TaskHandle<?>> handles = new ConcurrentHashMap<>();
     private final RecentTaskRing recentTasks = new RecentTaskRing();
@@ -179,7 +198,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
 
     private final AtomicLong taskIds = new AtomicLong();
     private final AtomicLong sequences = new AtomicLong();
-    private final AtomicBoolean growInFlight = new AtomicBoolean();
     private final AtomicInteger appliedLimit = new AtomicInteger();
 
     private final Object lifecycleLock = new Object();
@@ -290,16 +308,47 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         final RegionReliefSettings reliefSettings,
         final boolean deferWorkerSpawn
     ) {
+        this(settings, clock, processorBudget, threads, reliefSettings, deferWorkerSpawn,
+            ComputeAdmissionPort.unlimited());
+    }
+
+    /**
+     * Creates an engine with relief settings, an optional deferred worker start and a platform
+     * admission cap.
+     *
+     * <p>The admission port is the one outside authority over how many tasks may run at the whole
+     * server level. A server installs the thread layer's controller here; an embedder passes
+     * {@link ComputeAdmissionPort#unlimited()} and the engine's own gate stays the only limit.
+     *
+     * @param settings         scheduler configuration
+     * @param clock            clock used by every component
+     * @param processorBudget  processors available to the engine, at least {@code 1}
+     * @param threads          source of every engine thread
+     * @param reliefSettings   region relief configuration
+     * @param deferWorkerSpawn whether the first worker spawn waits for the first processor budget
+     * @param admission        platform admission cap every started task must hold
+     * @throws NullPointerException     if an argument is {@code null}
+     * @throws IllegalArgumentException if {@code processorBudget} is not positive
+     */
+    ComputeEngineImpl(
+        final ComputeSettings settings,
+        final ComputeClock clock,
+        final int processorBudget,
+        final ComputeThreadFactoryPort threads,
+        final RegionReliefSettings reliefSettings,
+        final boolean deferWorkerSpawn,
+        final ComputeAdmissionPort admission
+    ) {
         this.settings = Preconditions.requireNonNull(settings, "settings");
         this.clock = Preconditions.requireNonNull(clock, "clock");
         this.threads = Preconditions.requireNonNull(threads, "threads");
+        this.admission = Preconditions.requireNonNull(admission, "admission");
         this.reliefSettings = Preconditions.requireNonNull(reliefSettings, "reliefSettings");
         Preconditions.checkAtLeast(processorBudget, 1, "processorBudget");
         this.processorBudget = processorBudget;
         this.workerCeiling = this.ceilingFor(processorBudget);
         this.workersDeferred = deferWorkerSpawn;
         final int initialConcurrency = Math.max(1, settings.workers().resolveThreadCount(processorBudget));
-        this.platformLevelMask = settings.lanes().virtual().servesLow() ? 0b1110 : 0b1111;
         this.queue = new BoundedComputeQueue(settings, clock);
         this.quota = new AtomicQuotaController(initialConcurrency);
         this.queue.setEvictionListener(this::onEvicted);
@@ -328,10 +377,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             }
             try {
                 this.registerConfiguredConsumers();
-                if (!this.settings.enabled()) {
-                    this.state.set(AsyncComputeScheduler.SchedulerState.RUNNING);
-                    return;
-                }
                 this.wireRuntime();
                 // publish RUNNING only after the whole runtime exists, so a concurrent submission
                 // can never observe a running scheduler with a half built metrics collector
@@ -383,15 +428,7 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         if (current != AsyncComputeScheduler.SchedulerState.RUNNING) {
             throw new ComputeShutdownException("compute scheduler is not running (state=" + current + ')');
         }
-        if (!this.settings.enabled()) {
-            throw this.reject(request.consumerId(), request.priority(), ComputeRejectedException.Reason.SCHEDULER_DISABLED,
-                "compute scheduler is disabled by configuration");
-        }
         final ComputeConsumer consumer = this.resolveConsumer(request.consumerId());
-        if (!consumer.policy().enabled()) {
-            throw this.reject(request.consumerId(), request.priority(), ComputeRejectedException.Reason.CONSUMER_DISABLED,
-                "consumer " + consumer.id() + " is disabled");
-        }
         if (!consumer.allowedTaskTypes().contains(request.taskType())) {
             throw this.reject(request.consumerId(), request.priority(), ComputeRejectedException.Reason.TASK_TYPE_NOT_ALLOWED,
                 "consumer " + consumer.id() + " does not allow task type " + request.taskType());
@@ -401,12 +438,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
                 "consumer " + consumer.id() + " may not submit priority " + request.priority());
         }
         return this.accept(consumer.id(), request);
-    }
-
-    @Override
-    public boolean cancel(final long taskId) {
-        final TaskHandle<?> handle = this.handles.get(taskId);
-        return handle != null && handle.cancel();
     }
 
     @Override
@@ -438,11 +469,11 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         // queued work has not started, so it can still be cancelled; work that is already running is
         // deliberately left alone and completes with its result (workers are never interrupted)
         for (final QueueEntry entry : this.queue.unregisterConsumer(consumerId)) {
-            this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+            this.cancelQueued(entry, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
         }
         final DispatcherImpl currentDispatcher = this.dispatcher;
         if (currentDispatcher != null) {
-            currentDispatcher.cancelCarriedConsumer(consumerId, ComputeCancelledException.Reason.CONSUMER_DISABLED);
+            currentDispatcher.cancelCarriedConsumer(consumerId, ComputeCancelledException.Reason.CONSUMER_UNREGISTERED);
         }
         this.unregisteredConsumers.add(consumerId);
         this.removeQuotaIfIdle(consumerId);
@@ -560,15 +591,14 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         final VirtualLane lane = this.virtualLane;
         final SchedulerMetrics.VirtualLane laneMetrics = lane == null ? null : lane.snapshot().virtual();
         final String virtual = laneMetrics == null
-            ? "off"
+            ? "not started"
             : laneMetrics.running() + "/" + laneMetrics.limit();
         return "AsyncComputeScheduler[state=" + this.state.get()
-            + ", enabled=" + this.settings.enabled()
             + ", workers=" + workers
             + ", virtual=" + virtual
             + ", queued=" + this.queue.size() + '/' + this.queue.capacity()
             + ", consumers=" + this.registry.size()
-            + ", metrics=" + (collector != null && collector.enabled()) + ']';
+            + ", metrics=" + (collector != null) + ']';
     }
 
     /**
@@ -594,7 +624,10 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     /**
-     * Returns the adaptive controller, or {@code null} when adaptive concurrency is off.
+     * Returns the adaptive controller.
+     *
+     * <p>The engine always creates one; it is {@code null} only before {@link #start()} wired the
+     * runtime.
      *
      * @return the controller of this engine
      */
@@ -603,7 +636,10 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     /**
-     * Returns the virtual lane, or {@code null} when it is disabled.
+     * Returns the virtual lane.
+     *
+     * <p>The lane always exists at runtime; it is {@code null} only before {@link #start()} wired it,
+     * because it needs the dispatcher and the pool.
      *
      * <p>Diagnostics and leak tests use it to inspect the lane's own thread bookkeeping.
      *
@@ -621,14 +657,14 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     void evaluateAdaptiveNow() {
         final AdaptiveConcurrencyController controller = this.adaptive;
         final DynamicWorkerPool currentPool = this.pool;
-        if (controller == null || currentPool == null || this.workersDeferred) {
+        if (controller == null || currentPool == null || this.workersDeferred || this.sizingFrozen) {
             return;
         }
         final int requested = controller.evaluate();
-        // the processor budget is a hard ceiling for the controller's decisions; the controller still
-        // owns the short-term limit inside that ceiling
-        final int budgetTarget = this.settings.workers().resolveThreadCount(this.processorBudget);
-        final int limit = Math.min(requested, budgetTarget);
+        // the ceiling is the budget minus the headroom unit, so growing into it cannot spend the unit
+        // reliefBudgetFloor reserves for the relief path. resolveThreadCount counts the same unit, which
+        // is why an automatic pool starts exactly on this ceiling and only moves when the budget moves.
+        final int limit = Math.min(requested, this.ceilingFor(this.processorBudget));
         if (limit == this.appliedLimit.get()) {
             return;
         }
@@ -666,12 +702,10 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             return;
         }
         final AdaptiveConcurrencyController controller = this.adaptive;
-        if (controller != null && controller.enabled()) {
+        if (controller != null) {
             // the controller keeps its short-term throttle, but it must not outlive the budget
             controller.updateCeiling(ceiling);
             this.applyPoolSize(Math.min(this.appliedLimit.get(), target));
-        } else {
-            this.applyPoolSize(target);
         }
         LOG.log(System.Logger.Level.INFO,
             "compute processor budget changed from " + previousBudget + " to " + processors
@@ -710,10 +744,9 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     /**
      * Returns the execution capacity the quota controller resolves relative limits against.
      *
-     * <p>It is the platform pool size plus the virtual lane permits when the lane is enabled, not
-     * just the worker count: blocking LOW work runs on the lane without holding a platform worker, so
-     * a share of the platform pool alone would starve it. Absolute limits are not capped by this
-     * value.
+     * <p>It is the platform pool size plus the virtual lane permits, not just the worker count:
+     * blocking LOW work runs on the lane without holding a platform worker, so a share of the
+     * platform pool alone would starve it. Absolute limits are not capped by this value.
      *
      * @return the current execution capacity, at least {@code 1}
      */
@@ -733,55 +766,58 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
      * {@code /tuff compute consumers} either.
      *
      * @param platformWorkers workers the platform pool may run at the same time, at least {@code 1}
-     * @return platform workers plus the lane permits, or only the workers when the lane is off
+     * @return platform workers plus the lane permits
      */
     private int executionCapacity(final int platformWorkers) {
-        final ComputeSettings.Lanes.Virtual lane = this.settings.lanes().virtual();
-        final int lanePermits = lane.enabled() ? lane.maxConcurrent() : 0;
-        return platformWorkers + lanePermits;
+        return platformWorkers + this.settings.lanes().virtual().maxConcurrent();
     }
 
     /**
      * Resolves the hard worker ceiling for a processor budget.
      *
-     * <p>With {@code maxThreads == -1} the ceiling is the budget itself, so raising the budget later
-     * can still grow the pool; an explicit {@code maxThreads} stays the ceiling and is only clamped
-     * by the budget, never widened by it. {@code minThreads} is always the floor, because a pool that
-     * cannot reach its configured minimum would not be sized the way the administrator asked.
+     * <p>One rule, shared with {@link ComputeSettings.Workers#resolveThreadCount(int)} and with
+     * {@code ComputeUtmiAdapter.reliefBudgetFloor}: an automatically sized pool keeps <b>one processor
+     * of headroom</b>, so a budget of {@code N} never runs more than {@code N - 1} workers. That is what
+     * makes the floor meaningful - the relief budget floor adds the same unit on top of
+     * {@code min-threads + reserved-cores}, and this ceiling is what stops a later grow from spending it.
+     *
+     * <p>An explicit {@code maxThreads} is the ceiling and is only clamped by the budget, never widened
+     * by it. A fixed {@code threads} count is not automatic sizing, so it keeps the budget as its
+     * ceiling exactly as before. {@code min-threads} is always the floor, because a pool that cannot
+     * reach its configured minimum would not be sized the way the administrator asked.
      *
      * @param budget processors available to the engine, at least {@code 1}
      * @return the hard worker ceiling for that budget
      */
     private int ceilingFor(final int budget) {
         final ComputeSettings.Workers workers = this.settings.workers();
-        final boolean automaticCeiling = workers.maxThreads() == -1;
-        final int resolved = automaticCeiling
-            ? workers.resolveMaxThreads(budget)
-            : Math.min(workers.maxThreads(), budget);
+        final int resolved;
+        if (workers.maxThreads() != -1) {
+            resolved = Math.min(workers.maxThreads(), budget);
+        } else if (workers.automaticThreadCount()) {
+            resolved = budget - 1;
+        } else {
+            resolved = budget;
+        }
         return Math.max(1, Math.max(workers.minThreads(), resolved));
     }
 
     /**
      * Returns the worker floor the pool must keep alive.
      *
-     * <p>{@code min-threads} plus the relief reserve: the relief path holds one worker-equivalent for
-     * itself, and neither keep-alive retirement nor the idle autoscaler may shrink it away. With relief
-     * off - the default - this is exactly {@code min-threads} and nothing changes.
+     * <p>{@code min-threads} plus the relief reserve: the relief path holds that many worker
+     * equivalents for itself, and neither keep-alive retirement nor an adaptive shrink may take them
+     * away. The pool caps the result at its own maximum, so a reserve that does not fit loses.
      *
      * @return the minimum workers to keep alive, at least {@code 1}
      */
     private int minimumWorkers() {
-        final int floor = this.settings.workers().minThreads();
-        final int reserved = this.reliefSettings.effectiveReservedCores();
-        return reserved == 0 ? floor : floor + reserved;
+        return this.settings.workers().minThreads() + this.reliefSettings.effectiveReservedCores();
     }
 
     private void wireRuntime() {
         final JfrRecorder recorder = new FlightJfrRecorder();
         final ComputeSettings.Lanes.Virtual laneConfig = this.settings.lanes().virtual();
-        final boolean virtualOwnsLow = laneConfig.servesLow();
-        final int virtualLowMask = virtualOwnsLow ? 1 : 0;
-        final int virtualSlots = laneConfig.enabled() ? 1 : 0;
         final MetricsCollector collector = new ComputeMetricsCollector(
             this.settings,
             this.clock,
@@ -795,18 +831,15 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         );
         this.metricsCollector = collector;
         final DispatcherImpl newDispatcher = new DispatcherImpl(
-            this.settings,
             this.queue,
             this.quota,
+            this.admission,
             collector,
             this.registry,
             this.clock,
             this::isClaiming,
             this::recordAdaptiveSample,
-            this.platformLevelMask,
-            virtualLowMask,
-            laneConfig.allowsSpill(),
-            virtualSlots
+            PLATFORM_LEVEL_MASK
         );
         this.dispatcher = newDispatcher;
         final EngineTaskRunner runner = new EngineTaskRunner(newDispatcher, collector, this.clock);
@@ -828,24 +861,22 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         this.completionExecutor = Executors.newThreadPerTaskExecutor(
             this.threads.virtual(this.settings.workers().threadNamePrefix() + "-completion")
         );
-        if (laneConfig.enabled()) {
-            if (!(this.queue instanceof LaneAwareQueue laneQueue)) {
-                throw new IllegalStateException("virtual lane requires a lane aware queue, got " + this.queue.getClass());
-            }
-            this.virtualLane = new VirtualLane(
-                laneConfig,
-                laneQueue,
-                newDispatcher,
-                runner,
-                newPool,
-                this.clock,
-                recorder,
-                this.settings.metrics().jfrEnabled(),
-                this::isClaiming,
-                this.settings.workers().threadNamePrefix(),
-                this.threads
-            );
+        if (!(this.queue instanceof LaneAwareQueue laneQueue)) {
+            throw new IllegalStateException("the virtual lane requires a lane aware queue, got " + this.queue.getClass());
         }
+        this.virtualLane = new VirtualLane(
+            laneConfig,
+            laneQueue,
+            newDispatcher,
+            runner,
+            newPool,
+            this.clock,
+            recorder,
+            this.settings.metrics().jfrEnabled(),
+            this::isClaiming,
+            this.settings.workers().threadNamePrefix(),
+            this.threads
+        );
         this.quota.updateTotalLimit(this.executionCapacity(newPool.concurrencyLimit()));
         this.appliedLimit.set(newPool.concurrencyLimit());
         final AdaptiveConcurrencyController controller = new AimdAdaptiveConcurrencyController(
@@ -856,6 +887,9 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             newPool::activeWorkers,
             CpuUtilizationProbe::sample
         );
+        // the engine owns the ceiling rule (budget minus the headroom unit); the controller only
+        // mirrors it, so it must not keep the one it derived on its own from the raw budget
+        controller.updateCeiling(this.workerCeiling);
         this.adaptive = controller;
         this.replayConsumers();
     }
@@ -927,9 +961,8 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             collector,
             newPool,
             this.clock,
-            controller.enabled() ? controller : null,
-            controller.enabled() ? null : this::autoscale,
-            this::platformBacklog,
+            controller,
+            this::growthBacklog,
             this.janitorTickMillis(),
             Durations.toNanosSaturated(this.settings.metrics().sampleInterval())
         );
@@ -947,9 +980,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     private void startAdaptiveTimer(final AdaptiveConcurrencyController controller) {
-        if (!controller.enabled()) {
-            return;
-        }
         controller.start();
         final long periodMillis = Math.max(1_000L, Durations.toMillisSaturated(controller.sampleWindow()));
         final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(
@@ -983,8 +1013,8 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
                 this.registerIfAbsent(override.getKey(), this.inheritedPolicy(override.getKey()));
             }
         }
-        // relief always exists: with the trigger off it reports inline fallbacks instead of vanishing,
-        // so an operator can see that the path is wired but idle
+        // relief is wired like any other consumer: an idle trigger reports zero windows, it never
+        // makes the consumer vanish
         this.registerIfAbsent(RegionRelief.CONSUMER_ID, this.reliefPolicy());
     }
 
@@ -1024,7 +1054,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             return base;
         }
         return new ConsumerPolicy(
-            base.enabled(),
             base.concurrencyLimit(),
             base.maxQueuedTasks(),
             base.fairShareWeight(),
@@ -1122,7 +1151,6 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
                     // waiting for
                     currentPool.wakeUp();
                 }
-                this.maybeGrow();
                 yield handle;
             }
             case CLOSED -> {
@@ -1180,74 +1208,13 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
         return new ComputeRejectedException(reason, consumerId, priority, message);
     }
 
-    private void maybeGrow() {
-        if (!this.settings.workers().automaticThreadCount() || this.workersDeferred) {
-            return;
-        }
-        final AdaptiveConcurrencyController controller = this.adaptive;
-        if (controller != null && controller.enabled()) {
-            return;
-        }
-        final DynamicWorkerPool currentPool = this.pool;
-        if (currentPool == null || !this.isClaiming()) {
-            return;
-        }
-        final int ceiling = this.workerCeiling;
-        final int desired = currentPool.desiredWorkers();
-        if (desired >= ceiling || currentPool.idleWorkers() > 0 || this.growthBacklog() <= 0) {
-            return;
-        }
-        if (!this.growInFlight.compareAndSet(false, true)) {
-            return;
-        }
-        try {
-            if (currentPool.desiredWorkers() < ceiling
-                && currentPool.idleWorkers() == 0
-                && this.growthBacklog() > 0) {
-                this.applyPoolSize(currentPool.desiredWorkers() + 1);
-            }
-        } finally {
-            this.growInFlight.set(false);
-        }
-    }
-
-    private void autoscale() {
-        if (!this.settings.workers().automaticThreadCount() || !this.isClaiming() || this.workersDeferred) {
-            return;
-        }
-        final AdaptiveConcurrencyController controller = this.adaptive;
-        if (controller != null && controller.enabled()) {
-            // the adaptive timer owns pool size in that mode; two writers would fight
-            return;
-        }
-        final DynamicWorkerPool currentPool = this.pool;
-        final DispatcherImpl currentDispatcher = this.dispatcher;
-        if (currentPool == null) {
-            return;
-        }
-        final int ceiling = this.workerCeiling;
-        final int minimum = Math.min(this.settings.workers().minThreads(), ceiling);
-        final int backlog = this.growthBacklog()
-            + (currentDispatcher == null ? 0 : currentDispatcher.platformCarriedEntries());
-        final int target;
-        if (backlog <= 0) {
-            target = minimum;
-        } else {
-            final long wanted = (long) currentPool.activeWorkers() + backlog;
-            target = (int) Math.min(ceiling, Math.max(minimum, wanted));
-        }
-        if (target != currentPool.desiredWorkers()) {
-            this.applyPoolSize(target);
-        }
-    }
-
     /**
      * Moves the pool, its concurrency gate and the quota limit together.
      *
      * <p>Every writer of the pool size goes through here, which is what keeps the three numbers from
      * drifting apart: a pool that grew without its gate and quota would run fewer bodies than it has
-     * workers (the bug autoscaling used to have), and a gate above the worker count would admit work
-     * no worker can pick up, so the queue would grow for no reason.
+     * workers, and a gate above the worker count would admit work no worker can pick up, so the queue
+     * would grow for no reason.
      *
      * @param target requested worker count; the pool clamps it into its own min/max window
      */
@@ -1257,9 +1224,19 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
             return;
         }
         synchronized (this.sizingLock) {
+            if (this.sizingFrozen) {
+                // the pool is going down; a size chosen a moment ago must not reopen it
+                return;
+            }
             currentPool.resize(target);
             // the pool owns the min/max clamp, so the limit follows the applied size, not the request
             final int applied = currentPool.desiredWorkers();
+            final AdaptiveConcurrencyController controller = this.adaptive;
+            if (controller != null && controller.currentLimit() != applied) {
+                // the request was clamped (worker floor, processor budget, pool ceiling): tell the
+                // controller what is really running, or it would repeat the same request every window
+                controller.syncAppliedLimit(applied);
+            }
             currentPool.setConcurrencyLimit(applied);
             // the quota resolves relative limits against the total execution capacity, so the
             // virtual lane permits are part of the number too
@@ -1278,25 +1255,25 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     /**
      * Returns the queue depth the platform pool can actually act on.
      *
-     * <p>LOW work belongs to the virtual lane when that lane owns it, so it must not make the
-     * platform pool grow or count as backlog in the adaptive signal.
+     * <p>LOW work belongs to the virtual lane, so it must not make the platform pool grow or count as
+     * backlog in the adaptive signal.
      *
      * @return queued entries eligible for the platform lane
      */
     int platformBacklog() {
         if (this.queue instanceof LaneAwareQueue aware) {
-            return aware.queuedInLane(LaneAwareQueue.Lane.PLATFORM, this.platformLevelMask);
+            return aware.queuedInLane(LaneAwareQueue.Lane.PLATFORM, PLATFORM_LEVEL_MASK);
         }
         return this.queue.size();
     }
 
     /**
-     * Returns the platform backlog that may grow the pool.
+     * Returns the platform backlog that feeds the adaptive controller.
      *
      * <p>Region relief work is excluded on purpose: relief exists to make an overloaded region
-     * cheaper, not to justify a bigger compute pool. Counting it here would let a lagging region grow
-     * the pool with work it is only trying to shed, which is the opposite of the intent. The work is
-     * still queued, still admitted and still visible in the queue gauges.
+     * cheaper, not to justify a bigger compute pool. Counting it would let a lagging region grow the
+     * pool with work it is only trying to shed, which is the opposite of the intent. The work is still
+     * queued, still admitted and still visible in the queue gauges.
      *
      * @return queued platform entries except region relief work
      */
@@ -1342,10 +1319,15 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
                 this.terminated.countDown();
                 return;
             }
-            if (immediate) {
-                currentPool.shutdownNow();
-            } else {
-                currentPool.shutdown();
+            // the stop is a write of the pool like any resize: same lock, and it freezes every later
+            // writer so a decision taken a moment ago cannot grow the pool while it goes down
+            synchronized (this.sizingLock) {
+                this.sizingFrozen = true;
+                if (immediate) {
+                    currentPool.shutdownNow();
+                } else {
+                    currentPool.shutdown();
+                }
             }
             final long graceNanos = Durations.toNanosSaturated(gracePeriod);
             final Thread thread = this.threads.named(
@@ -1473,6 +1455,11 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     private void abortStart() {
+        synchronized (this.sizingLock) {
+            // startup failed after the runtime existed: freeze sizing before the pool goes away, the
+            // same way a normal shutdown does
+            this.sizingFrozen = true;
+        }
         this.stopAdaptiveTimer();
         this.stopJanitor();
         final VirtualLane lane = this.virtualLane;
@@ -1560,7 +1547,8 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     private SchedulerMetrics emptyMetrics() {
         return new SchedulerMetricsSnapshot(
             this.clock.instant(),
-            this.settings.metrics().enabled(),
+            // metrics collection is unconditional, so the snapshot always reports it as on
+            true,
             0L,
             0L,
             0L,

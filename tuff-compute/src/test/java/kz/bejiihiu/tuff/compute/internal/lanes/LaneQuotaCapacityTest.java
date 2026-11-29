@@ -37,7 +37,7 @@ class LaneQuotaCapacityTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("capacity-relative")
                 .fixedWorkers(2)
-                .virtualLane(true, true, 8, millis(50L), 64));
+                .virtualLane(8, millis(50L), 64));
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         final CountDownLatch eightRunning = new CountDownLatch(8);
         final CountDownLatch release = new CountDownLatch(1);
@@ -75,7 +75,7 @@ class LaneQuotaCapacityTest {
         final AsyncComputeScheduler compute = start(
             SettingsBuilder.of("capacity-absolute")
                 .fixedWorkers(2)
-                .virtualLane(true, true, 8, millis(50L), 64));
+                .virtualLane(8, millis(50L), 64));
         compute.registerConsumer(ComputeConsumer.of("capped", absolute(3)));
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
         final CountDownLatch threeRunning = new CountDownLatch(3);
@@ -110,13 +110,11 @@ class LaneQuotaCapacityTest {
     }
 
     @Test
-    void disabledLaneLeavesThePlatformCountAsCapacity() throws Exception {
+    void theLaneAlwaysLiftsTheCapacityAboveThePlatformCount() throws Exception {
         final AsyncComputeScheduler compute = start(
-            SettingsBuilder.of("capacity-platform")
-                .fixedWorkers(2)
-                .noVirtualLane());
+            SettingsBuilder.of("capacity-platform").fixedWorkers(2).virtualLane(4, millis(50L), 64));
         final LaneTestSupport.TaskProbe probe = new LaneTestSupport.TaskProbe();
-        final CountDownLatch twoRunning = new CountDownLatch(2);
+        final CountDownLatch fourRunning = new CountDownLatch(4);
         final CountDownLatch allStarted = new CountDownLatch(8);
         final CountDownLatch release = new CountDownLatch(1);
         final List<CompletableFuture<Integer>> futures = new ArrayList<>();
@@ -124,24 +122,26 @@ class LaneQuotaCapacityTest {
             for (int index = 0; index < 8; index++) {
                 futures.add(compute.submit(ComputePriority.LOW, () -> {
                     probe.begin();
-                    twoRunning.countDown();
+                    fourRunning.countDown();
                     allStarted.countDown();
                     release.await();
                     probe.end();
                     return 1;
                 }));
             }
-            assertTrue(twoRunning.await(10L, TimeUnit.SECONDS));
-            assertEventually("the capacity is the two platform workers", millis(500L), () -> probe.active() == 2);
+            // four lane permits run even though the platform pool has two workers: the lane is never
+            // removed, so LOW work is never capped at the platform count
+            assertTrue(fourRunning.await(10L, TimeUnit.SECONDS));
+            assertEventually("the lane limit is the lane permits", millis(500L), () -> probe.active() == 4);
             assertFalse(allStarted.await(300L, TimeUnit.MILLISECONDS),
-                "LOW work exceeded the platform capacity without a virtual lane");
-            assertTrue(probe.sawPlatform(), "LOW work did not fall back to the platform lane");
+                "LOW work ran above the lane permits");
+            assertTrue(probe.sawVirtual(), "LOW work did not run on the virtual lane");
 
             release.countDown();
             for (final CompletableFuture<Integer> future : futures) {
                 assertEquals(1, future.get(10L, TimeUnit.SECONDS));
             }
-            assertEquals(2, probe.peak());
+            assertEquals(4, probe.peak());
         } finally {
             release.countDown();
             compute.shutdown();

@@ -47,7 +47,7 @@ flowchart TB
     TB -->|"attach after start"| RP
     RP --> SAMPLE
     TB -->|"install before the scheduler"| BR
-    BR -. "wrapBody for every tick body (L2 only)" .-> TICK
+    BR -. "wrapBody for every tick body" .-> TICK
     RP -. "thread count and ThreadGroup only" .-> TICK
 ```
 
@@ -85,7 +85,8 @@ flowchart TB
 ## Coverage levels
 
 The program measures integration depth per pool on five levels. A pool can be registered and observed
-without anything about its execution changing, and that is the default.
+without anything about its execution changing, and that is where every pool the server does not hand over
+stops.
 
 | Level | Meaning | What it gives the operator |
 | --- | --- | --- |
@@ -98,8 +99,8 @@ without anything about its execution changing, and that is the default.
 Registration is not merging. A pool at L4 of the compute engine is still the compute engine's pool:
 UTMI decides how much capacity it gets and accounts its threads, not how its tasks are ordered.
 
-L2 has two shapes in this build. The manager either **creates** the thread (`service`, and the compute
-workers once the adapter is on), or the owner creates it and the manager only **wraps the body**
+L2 has two shapes in this build. The manager either **creates** the thread (`service` and the compute
+workers), or the owner creates it and the manager only **wraps the body**
 (`region-execution`, and the compute virtual lane). `CoverageLevel.managesThreads()` is true for both,
 because in both cases every live thread is registered while its body runs; the difference is that a
 wrapped thread's class, name, group, daemon flag and exception handler stay the owner's.
@@ -122,12 +123,12 @@ What the running layer actually registers and measures in this build:
 
 | Pool id | Kind | Registered coverage | Live numbers | Threads created by UTMI | Capacity from the ledger |
 | --- | --- | --- | --- | --- | --- |
-| `region-execution` | `REGION_EXECUTION` | L1; L2 when `region-execution.managed: true` | Yes, through the probe | No; at L2 their bodies are wrapped for accounting | No |
-| `compute` | `COMPUTE` | L1; L4 when `execution-pools.compute.managed: true` (or the older `async-compute.managed`) | Yes, through the engine probe | Yes at L4, through the compute adapter | Yes at L4; the controller's budget is the engine's single source |
-| `compute-virtual` | `VIRTUAL` | L1; L2 with the same compute flag | Yes, through the engine probe | The lane creates its virtual threads; their bodies are wrapped | No |
-| `chunk-worker` | `CHUNK` | L1; L2 claim when `execution-pools.chunk-system.managed: true` | Yes, through the Moonrise pool probe (`alive`, `core`) | No | No |
-| `chunk-io` | `IO` | Same flag as `chunk-worker` | Yes, through the Moonrise IO probe (`alive`, `core`) | No | No |
-| `network` | `NETWORK` | L1; L2 claim when `execution-pools.network.managed: true` | Yes, through the netty name scan (`alive`, `active`, `idle`) | No | No |
+| `region-execution` | `REGION_EXECUTION` | L2 | Yes, through the probe | No; their bodies are wrapped for accounting | No |
+| `compute` | `COMPUTE` | L1, then L4 when the compute adapter binds | Yes, through the engine probe | Yes at L4, through the compute adapter | Yes at L4; the controller's budget is the engine's single source |
+| `compute-virtual` | `VIRTUAL` | L1, then L2 when the adapter binds | Yes, through the engine probe | The lane creates its virtual threads; their bodies are wrapped | No |
+| `chunk-worker` | `CHUNK` | L2 claim | Yes, through the Moonrise pool probe (`alive`, `core`) | No | No |
+| `chunk-io` | `IO` | L2 claim | Yes, through the Moonrise IO probe (`alive`, `core`) | No | No |
+| `network` | `NETWORK` | L2 claim | Yes, through the netty name scan (`alive`, `active`, `idle`) | No | No |
 | `chat` | `SERVICE` | L1 | Yes, through executor counters and the thread name scan | No | No |
 | `background` | `SERVICE` | L1 | Yes, through the `ForkJoinPool` counters and the thread name scan | No | No |
 | `service` | `SERVICE` | L2 for the registered pool; only the sampler is in it | Yes, the sampler thread | Yes, one daemon | No |
@@ -142,9 +143,10 @@ class is checked on every tick, and only the runnable it runs is passed through
 `ThreadFactoryProvider.wrap`. Accounting and lifecycle visibility are what L2 buys here; the thread
 itself never leaves Folia.
 
-The `chunk-worker`, `chunk-io` and `network` flags only raise the registered level. The probes are
-attached at L1 regardless, so the numbers are real either way; no owner hands a factory or a body to
-the manager yet, so treat the deeper level as a registration claim, not as proof of accounting.
+The `chunk-worker`, `chunk-io` and `network` specs claim L2, but no owner hands a factory or a body to
+the manager yet, so nothing is created or wrapped. Their probes are
+attached at L1 regardless, so the numbers are real either way; treat the deeper level as a registration
+claim, not as proof of accounting.
 [`coverage.md`](coverage.md) keeps the per-pool map with the reason each pool stops where it does.
 
 ## Region bridge and installation order
@@ -155,8 +157,8 @@ lifecycle is one `install` and one `clear`, both driven by `ThreadsBootstrap`:
 ```mermaid
 stateDiagram-v2
     [*] --> Unbound
-    Unbound --> Bound: install(manager), managed on and pool L2+
-    Unbound --> Unbound: managed off / pool at L1 / layer failed
+    Unbound --> Bound: install(manager), pool at L2+
+    Unbound --> Unbound: layer failed / pool below L2
     Bound --> Bound: wrapBody(body) per tick thread
     Bound --> Unbound: clear() before the runtime stops
 ```
@@ -186,12 +188,12 @@ Rules the bridge is built around:
 
 | Subsystem | Now | Target | Why not higher |
 | --- | --- | --- | --- |
-| Region tick threads | L1; L2 with `region-execution.managed: true` | L3 requires work-stealing | Tick order, region ownership and the thread class stay Folia's; the EDF pool cannot be resized |
+| Region tick threads | L2 | L3 requires work-stealing and a lease | Tick order, region ownership and the thread class stay Folia's; the EDF pool cannot be resized |
 | Global region tick | Runs on the region pool | L2 | It is a scheduled handle, not a separate thread |
-| Compute platform workers | L4 with `execution-pools.compute.managed: true`, L1 otherwise | L4 (done) | The engine already owns execution; the adapter decides threads and budget only |
-| Compute virtual lane | L2 with the same flag, L1 otherwise | L2 | The lane owns its virtual threads and permits; the manager refuses to create a virtual thread |
-| Chunk workers and chunk IO | L1; L2 claim with `execution-pools.chunk-system.managed: true` | L2, L3 carefully | Ordered streams and sub-order sequencing: a different queue deadlocks generation |
-| Netty event loops | L1; L2 claim with `execution-pools.network.managed: true` | L2 | An event loop owns its channels; it cannot be parked or shared |
+| Compute platform workers | L4 | L4 (done) | The engine already owns execution; the adapter decides threads and budget only |
+| Compute virtual lane | L2 | L2 | The lane owns its virtual threads and permits; the manager refuses to create a virtual thread |
+| Chunk workers and chunk IO | L2 claim | L2, L3 carefully | Ordered streams and sub-order sequencing: a different queue deadlocks generation |
+| Netty event loops | L2 claim | L2 | An event loop owns its channels; it cannot be parked or shared |
 | Service and IO pools (`Util`, `MCUtil`, command builder, profiles) | L2 for the sampler only, L0 for the rest | L2, L3 for the background pool | Each pool has its own blocking contract and shutdown position |
 | Plugin async schedulers | L0 | L2 | The contract is "start immediately" (`SynchronousQueue`), not "queue and wait" |
 | Watchdogs, shutdown threads, console | L0 | L0, permanently | Lifecycle matters; scheduling must not change |
@@ -215,22 +217,26 @@ usable   = max(1, rawUsable)     # printed as `cores:` by /tuff threads
 shared   = max(0, rawUsable)     # what compute, service and virtual may divide
 ```
 
+The three deducted counts are the live sizes of their pools, read from the same probe pass the command
+prints; `regionThreads` falls back to `region-execution.threads` only while the scheduler cannot answer,
+where `-1` means "not known yet" rather than zero.
+
 `criticalReserve` is the part of the critical lanes' guaranteed minimum that the thread deductions
 did not already cover: a region minimum above the configured deduction, plus the whole network
-minimum. It is subtracted whether or not `resources.load-shedding` is on, and it can take `shared` to
+minimum. It is always subtracted, and it can take `shared` to
 zero while `usable` stays at one for the arithmetic.
 
 - `availableProcessors` comes from the platform topology view, container aware, never from a static
-  table. `resources.cpu-aware` is recorded in the model but does not change the probe in this build:
-  sizing always reads the detected topology.
+  table: sizing always reads the detected topology.
 - The reserve is floored at one core. A machine with nothing left for the kernel, GC and JIT does not
   get faster when a pool takes the last core. The configured value is reported as given; the floor is
   visible in the plan.
 - `usable` is floored at one so the arithmetic stays total, but `rawUsable` keeps the true number.
   When the subtraction reaches zero or below, the plan reports itself degraded and names every term.
 - Pools whose threads were already deducted resolve against their own population (a lease for a tick
-  is only useful while a tick thread exists). `NETWORK` resolves against the ceiling because netty
-  threads are not part of the deductions yet. `COMPUTE`, `SERVICE` and `VIRTUAL` share `usable`.
+  is only useful while a tick thread exists). `NETWORK` resolves against the ceiling because its event
+  loops hold no core per thread and its guarantee is the critical reserve. `COMPUTE`, `SERVICE` and
+  `VIRTUAL` share `usable`.
 - Shared caps that add up to more than `usable` are divided proportionally, largest remainder first,
   id order as the tie breaker. The plan says so instead of handing every elastic pool a full
   `usable`.
@@ -242,19 +248,26 @@ zero while `usable` stays at one for the arithmetic.
   and the overshoot is reported as an overcommit, because taking tick threads or event loops away is
   worse than oversubscribing by a core.
 
-Two limits of the current build are worth stating plainly:
+Two properties of the current build are worth stating plainly:
 
-1. **Deductions are incomplete.** Only the region count is known from `thread-management`: it comes
-   from `region-execution.threads` and is zero when that key is `-1`. Chunk worker and IO counts are
-   passed as zero because this module cannot read `paper-global.yml`. The ledger is therefore
-   optimistic on any server that runs chunk threads, and it models the configured region size, not
-   the live one.
-2. **The ledger sizes exactly one pool.** Compute is the only pool whose capacity is derived from it:
-   with `execution-pools.compute.managed: true` the engine takes its worker count from
-   `ThreadResourceController` through the adapter and `ComputeThreadBudget` is not called at all.
-   Without that flag the engine still sizes itself from `ComputeThreadBudget`, which subtracts the
-   **live** region, chunk and IO counts and a fixed network reserve. The two formulas share the 80%
-   rule and nothing else, and the one that runs is printed at startup.
+1. **The deductions are live.** `region-execution` deducts the tick thread count the scheduler reports
+   (`region-execution.threads` is only the fallback while the scheduler does not exist, and `-1` means
+   "ask the scheduler" rather than zero). `chunk-worker` and `chunk-io` deduct the live worker and IO
+   thread counts from Moonrise. The numbers come from the same probe pass that `/tuff threads` prints, so
+   the ledger and the report cannot disagree. A lane that cannot report yet stays provisional and uses the
+   configured count; the ledger is rebuilt when a lane starts reporting its own size and stops changing once
+   every lane has settled.
+2. **The ledger sizes exactly one pool.** Compute is the only pool whose capacity is derived from it: the
+   engine takes its worker count from the ledger through the adapter, or from `StandaloneThreadBudget`
+   when the layer did not start. There is one formula and one printed number at startup.
+
+Three lanes are deliberately not deducted, and the reason is the same each time: they do not hold a core
+per thread. `network` event loops park in the selector and their default count is twice the core count, so
+charging one core per loop would eat the machine before chunk workers are counted; the network pool's
+guarantee is one core in the critical reserve instead. `compute-virtual` runs virtual threads, which hold
+no platform core (its single pump is in the lane's own declaration). `chat`, `background` and `service`
+are Paper-owned pools that are idle most of the time; deducting the background pool's parallelism would
+zero a budget that the machine still has.
 
 There is exactly one `usable` number. `ThreadResourceController.usableCores()` returns the plan's
 `usable`, the snapshot publishes that same value, and `/tuff threads` prints it on its `cores:`
@@ -318,7 +331,7 @@ sequenceDiagram
     TB->>TB: read thread-management from config/tuff.yml
     TB->>RT: create(settings) + start()
     RT->>RT: register 9 pool specs, refresh the ledger
-    TB->>BR: install(manager) — only when managed is on and the pool is L2
+    TB->>BR: install(manager) — the pool is L2
     TB->>RT: attach RegionPoolProbe
     CB->>CB: start the compute engine
     Note over F: GlobalConfiguration post-process constructs the region scheduler,<br/>whose factory calls wrapBody for every tick thread
@@ -375,5 +388,4 @@ not UTMI's.
 - [Configuration](configuration.md) — the section, defaults and restart behaviour.
 - [Observability](observability.md) — the command, the snapshot, JFR and the honest limits of tick
   metrics on a regionised server.
-- [Compute architecture](../compute/architecture.md) — the pool that reaches L4 when its management
-  switch is on.
+- [Compute architecture](../compute/architecture.md) — the pool that reaches L4 through the thread layer.

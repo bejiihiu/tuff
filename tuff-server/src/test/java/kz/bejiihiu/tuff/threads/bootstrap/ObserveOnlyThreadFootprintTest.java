@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.LeaseRequest;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
@@ -105,7 +106,7 @@ class ObserveOnlyThreadFootprintTest {
     }
 
     @Test
-    void aDisabledLayerCreatesNoRuntimeAndNoThread() throws IOException {
+    void theRemovedSwitchStillCreatesTheRuntimeAndItsOneThread() throws IOException {
         final SortedMap<Long, String> before = ourThreads();
 
         this.layer = this.start("""
@@ -114,14 +115,14 @@ class ObserveOnlyThreadFootprintTest {
             """);
 
         final ThreadsStatus status = this.layer.currentStatus();
-        assertEquals(ThreadsStatus.State.DISABLED, status.state());
-        assertEquals(-1, status.unregisteredThreads(), "a disabled layer measured nothing");
-        assertFalse(status.metricsEnabled());
-        assertFalse(this.layer.regionPoolRegistered(), "no runtime means no registered pool");
-        assertEquals(Map.of(), newOurThreads(before), "the kill switch must not create a thread");
+        assertEquals(ThreadsStatus.State.RUNNING, status.state(),
+            "no configuration keeps the runtime from being created");
+        assertTrue(this.layer.regionPoolRegistered(), "the pools are registered whatever the file says");
+        assertEquals(1, newOurThreads(before).size(), "the layer still creates exactly its refresher");
 
         this.layer.shutdown();
-        assertEquals(Map.of(), newOurThreads(before), "shutting a disabled layer down changes nothing");
+        assertTrue(waitForNoSampler(5_000L), "stopping the layer must take the refresher down");
+        assertEquals(Map.of(), newOurThreads(before), "shutting the layer down leaves no thread behind");
     }
 
     @Test
@@ -170,7 +171,12 @@ class ObserveOnlyThreadFootprintTest {
 
         runtime.start();
         runtime.start();
-        assertEquals(UnifiedThreadManager.State.RUNNING, manager.state());
+        // no compute adapter is attached in this rig, so the placeholder compute pools report the gap;
+        // that conflict - not the EDF resize limit - is what keeps the state degraded
+        assertEquals(UnifiedThreadManager.State.DEGRADED, manager.state(),
+            "an unwired compute pool is a promise the layer cannot keep yet");
+        assertTrue(manager.degradedReasons().contains(DegradedReason.CONFIG_CONFLICT),
+            "and that is the reason it names");
         assertEquals(9, manager.pools().ids().size(), "a second start must not add pools");
 
         runtime.shutdown(Duration.ZERO);
@@ -202,7 +208,7 @@ class ObserveOnlyThreadFootprintTest {
     }
 
     @Test
-    void aLayerWithMetricsOffReportsDisabledAndPrintsNoSentinel() throws IOException {
+    void theRemovedMetricsSwitchCannotSkipTheUnaccountedScan() throws IOException {
         this.layer = this.start("""
             thread-management:
               enabled: true
@@ -212,16 +218,14 @@ class ObserveOnlyThreadFootprintTest {
 
         final ThreadsStatus status = this.layer.currentStatus();
         assertEquals(ThreadsStatus.State.RUNNING, status.state());
-        assertFalse(status.metricsEnabled());
-        assertEquals(-1, status.unregisteredThreads(),
-            "the unaccounted report must be skipped, not measured, when collection is off");
+        assertTrue(status.unregisteredThreads() >= 0,
+            "the unaccounted scan runs on the same pass as the pools, with no switch in between");
         assertNotNull(status.snapshot());
 
         final String text = String.join("\n", ThreadsReport.overview(status));
 
-        assertTrue(text.contains("metrics: disabled"), text);
-        assertTrue(text.contains("unknown threads: n/a"), text);
-        assertTrue(text.contains("region-execution"), "the registered pools are still listed: " + text);
+        assertFalse(text.contains("metrics: disabled"), text);
+        assertTrue(text.contains("region-execution"), "the registered pools are listed: " + text);
         assertFalse(text.contains("-1"), "a sentinel must never be printed as a number:\n" + text);
         assertFalse(text.contains("unknown -1"), text);
     }

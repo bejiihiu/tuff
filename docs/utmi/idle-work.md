@@ -5,7 +5,7 @@ runs a short body and parks again. This page describes the one supported way to 
 little housekeeping while it waits, and the constraints that keep the idea from turning into "run
 arbitrary code on a tick thread".
 
-Status: the contract is stable; the Kairos side is **experimental and off by default**.
+Status: the contract is stable and the path runs whenever the Kairos fund is the live scheduler.
 
 ## What qualifies
 
@@ -23,7 +23,7 @@ Work is idle-safe only if all of the following hold:
 `kz.bejiihiu.tuff.threads.idle.IdleWork` is that unit and `IdleWorkSource` is where it comes from.
 There is no other entry point: a `Runnable`, a future, a scheduled job or a compute task cannot be
 drained, because the runtime only ever calls `IdleWork.run(BooleanSupplier)`. Compute work is never
-eligible - not "discouraged", not "filtered by a flag", but absent from the type.
+eligible - not "discouraged", not "filtered", but absent from the type.
 
 `IdleWork.run` receives a `canContinue` answer that combines the slice deadline and the "a tick arrived"
 signal. A unit that can run for more than a few microseconds must call it between pieces of work and
@@ -55,12 +55,13 @@ Every guard is a wall-clock bound, and every one of them exists because a slice 
 
 | Knob | Default | Effect |
 | --- | --- | --- |
-| `enabled` | `false` | master switch; off means neither source is touched |
-| `mid-tick` | `false` | allow the intermediate task drain |
-| `utmi-jobs` | `false` | allow jobs from an `IdleWorkSource` |
 | `slice-millis` | `1` | most wall clock one slice may take |
 | `max-added-lag-millis` | `5` | lateness a tick may suffer before the path disables itself |
 | `max-share-percent` | `25` | most of a one second window idle work may spend |
+
+Both sources are active: the mid-tick drain whenever a runner waits for its deadline, and a unit from
+the configured source whenever a runner has no permit at all. The three numbers above bound the work;
+there is no switch that turns the path off, only the self-protection below.
 
 Self-protection is the last two. The scheduler measures the lateness of a body that followed idle work
 (and only that: a body that starts long after the last slice is late for its own reasons) and turns the
@@ -103,17 +104,16 @@ behind even while idle work takes its share.
 
 ## What it costs and what it buys
 
-The path is off by default and costs nothing when off: no source is polled, the handle is not asked
-about tasks and the counters stay at zero. When on, an idle server moves one metrics pass per five
+The path costs nothing on a server where every runner is busy: the handle is not asked
+about tasks and no source is polled. On an idle server it moves one metrics pass per five
 seconds off the refresher thread and drains a region's queued intermediate tasks before its next tick
 instead of at its start. The benefit is small on a calm server, which is exactly where it is safe; it
-must not be turned on to make a loaded server faster - there the fund is busy and the path correctly
+must not be counted on to make a loaded server faster - there the fund is busy and the path correctly
 does nothing.
 
-`/tuff scheduler` reports the whole picture in one line: whether the path is on, which sources are
+`/tuff scheduler` reports the whole picture in one line: which sources are
 selected, jobs and passes taken, preemptions, milliseconds spent, share of idle, the worst added lag
-and, when it happened, that the self-protection disabled the path. A server that never opted in says
-`idle work: off`.
+and, when it happened, that the self-protection disabled the path.
 
 ## Configuration
 
@@ -122,19 +122,17 @@ thread-management:
   region-execution:
     kairos:
       idle-work:
-        enabled: false
-        mid-tick: false
-        utmi-jobs: false
         slice-millis: 1
         max-added-lag-millis: 5
         max-share-percent: 25
 ```
 
-Restart only, like the rest of the `kairos` block. A value outside its range is reported at startup and
-the idle path falls back to off rather than to a neighbouring value: a slice of zero milliseconds
-would mean "run without a bound", which is the one thing this feature must never do by accident.
+Restart only, like the rest of the `kairos` block, and only read while `paper-global.yml` selects
+Kairos. A value outside its range is reported at startup and replaced by its default: a slice of zero
+milliseconds would mean "run without a bound", which is the one thing this feature must never do by
+accident.
 
-Without a source - no thread layer, or a scheduler built without one - `utmi-jobs` stays inert and the
+Without a source - a scheduler built without one - the job path stays inert and the
 snapshot says `no source`. The mid-tick pass does not need a source at all.
 
 ## Failure behaviour

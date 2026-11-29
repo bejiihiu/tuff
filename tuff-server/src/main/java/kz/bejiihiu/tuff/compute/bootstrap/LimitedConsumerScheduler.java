@@ -15,6 +15,7 @@ import kz.bejiihiu.tuff.compute.ComputeTask;
 import kz.bejiihiu.tuff.compute.ComputeTaskHandle;
 import kz.bejiihiu.tuff.compute.ComputeTaskType;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
+import kz.bejiihiu.tuff.compute.RegionRelief;
 import kz.bejiihiu.tuff.compute.SchedulerMetrics;
 
 /**
@@ -153,6 +154,20 @@ final class LimitedConsumerScheduler implements AsyncComputeScheduler {
     @Override
     public SchedulerMetrics metrics() {
         return this.delegate.metrics();
+    }
+
+    /**
+     * Returns the relief service of the wrapped engine.
+     *
+     * <p>The wrapper is what the server publishes to plugins and what {@code ComputeBootstrap} reads,
+     * so every accessor the engine exposes has to be delegated here. Without this one, the documented
+     * path to the relief service answered empty even while the engine was alive.
+     *
+     * @return the delegate's relief service, or empty when the delegate has none
+     */
+    @Override
+    public Optional<RegionRelief> regionRelief() {
+        return this.delegate.regionRelief();
     }
 
     @Override

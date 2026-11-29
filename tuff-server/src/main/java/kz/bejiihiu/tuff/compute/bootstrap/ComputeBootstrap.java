@@ -9,19 +9,23 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import kz.bejiihiu.tuff.api.compute.TuffCompute;
+import kz.bejiihiu.tuff.bstats.BstatsBootstrap;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.RegionRelief;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
-import kz.bejiihiu.tuff.compute.config.ComputeThreadBudget;
 import kz.bejiihiu.tuff.compute.config.ConfigDiff;
 import kz.bejiihiu.tuff.compute.config.ConfigLoadResult;
 import kz.bejiihiu.tuff.compute.config.TuffComputeConfig;
 import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
+import kz.bejiihiu.tuff.compute.internal.spi.ComputeAdmissionPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeBudgetPort;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
+import kz.bejiihiu.tuff.compute.relief.api.ReliefApiBootstrap;
+import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsBootstrap;
+import kz.bejiihiu.tuff.threads.config.ThreadsConfig;
 import kz.bejiihiu.tuff.threads.observe.TickObservers;
 import kz.bejiihiu.tuff.threads.relief.ReliefTrigger;
 import kz.bejiihiu.tuff.threads.relief.ReliefTriggerSnapshot;
@@ -45,10 +49,9 @@ import org.jspecify.annotations.Nullable;
  *     disabled and their async tasks finished, but before the world save starts.</li>
  * </ol>
  *
- * <p>The engine is deliberately not created when {@code async-compute.enabled} is {@code false}: no
- * threads are started, nothing is published to plugins and {@link TuffCompute#scheduler()} stays
- * empty, which is exactly what the plugin API documents as "disabled". The command still answers and
- * explains how to enable it.
+ * <p>The engine is always created: no configuration keeps it from starting, and nothing is published to
+ * plugins conditionally. A start that throws is the one case where {@link TuffCompute#scheduler()} stays
+ * empty, and the command explains that the start failed.
  *
  * <p>Every hook is wrapped so that a bad configuration or a failing pool is logged instead of thrown:
  * the server must start and stop normally no matter what this subsystem does.
@@ -101,13 +104,7 @@ public final class ComputeBootstrap {
             try {
                 loaded.setApplyTarget(ComputeBootstrap::applyLive);
                 final ConfigLoadResult result = loaded.load();
-                final ComputeSettings settings = result.settings();
-                if (!settings.enabled()) {
-                    status = ComputeStatus.disabled();
-                    LOGGER.info("Tuff compute is disabled in {} (async-compute.enabled: false)", loaded.file());
-                    return;
-                }
-                startEngine(settings);
+                startEngine(result.settings());
             } catch (final Throwable ex) {
                 status = ComputeStatus.failed();
                 LOGGER.error("Could not initialise the Tuff compute engine; the server runs without it", ex);
@@ -120,45 +117,48 @@ public final class ComputeBootstrap {
      *
      * <p>Called from the server tick loop right after {@code RegionizedServer.init()}, because before
      * that point the region scheduler is not running and its thread count is not final. A no-op when
-     * the engine is not running, when the configured pool size is fixed, or when the thread counts
-     * cannot be read.
+     * the engine is not running or when the configured pool size is fixed.
      *
      * <p>When the thread layer manages the pool it is the only budget source: the number comes from
-     * {@link ComputeUtmiAdapter#processors()} and {@code ComputeThreadBudget} is not called at all, so
-     * the reserve is subtracted once, in the controller.
+     * {@link ComputeUtmiAdapter#processors()}. A failed thread layer is the one case that keeps its own
+     * number, and that number is the same ledger arithmetic (see {@link StandaloneThreadBudget}), so the
+     * reserve is subtracted once in both cases.
      */
     public static void applyRegionBudget() {
         final @Nullable AsyncComputeScheduler scheduler = status.engine().orElse(null);
         if (scheduler == null) {
             return;
         }
+        final ComputeSettings settings = scheduler.settings();
         final @Nullable ComputeUtmiAdapter adapter = computeAdapter;
         final @Nullable ComputeBudgetPort managed = adapter != null && adapter.isManaged() ? adapter : null;
         final int cores = Runtime.getRuntime().availableProcessors();
-        if (!scheduler.settings().workers().automaticThreadCount()) {
+        if (!settings.workers().automaticThreadCount()) {
             LOGGER.info("Tuff compute: fixed worker count {}, the server processor budget is not applied",
-                scheduler.settings().workers().threads());
+                settings.workers().threads());
             return;
         }
+        final RegionReliefSettings relief = reliefSettings();
+        final ThreadManagementSettings threads = threadSettings();
         int resolved;
         try {
             final @Nullable TickRegionScheduler regionScheduler = TickRegions.getScheduler();
             final int regionThreads = regionScheduler == null ? 0 : regionScheduler.getTotalThreadCount();
             final int chunkThreads = MoonriseCommon.WORKER_POOL.getAliveThreads().length;
             final int ioThreads = MoonriseCommon.IO_POOL.getAliveThreads().length;
-            resolved = liveBudget(managed, cores, regionThreads, chunkThreads, ioThreads);
+            resolved = liveBudget(managed, settings, relief, threads, cores, regionThreads, chunkThreads, ioThreads);
             if (managed != null) {
                 LOGGER.info("Tuff compute: processor budget {} of {} (source {}, ledger {})",
                     resolved, cores, managed.source(), adapter.budgetLedger());
             } else {
-                LOGGER.info("Tuff compute: processor budget {} of {} ({} region, {} chunk, {} IO threads, source legacy)",
+                LOGGER.info("Tuff compute: processor budget {} of {} ({} region, {} chunk, {} IO threads, source ledger)",
                     resolved, cores, regionThreads, chunkThreads, ioThreads);
             }
         } catch (final Throwable ex) {
             // the engine is waiting for its first budget: falling back to the startup number is still
             // better than leaving the pool without a single worker
             LOGGER.warn("Could not read the server thread counts; the compute pool is created with the startup budget", ex);
-            resolved = startupBudget(managed, cores);
+            resolved = startupBudget(managed, settings, relief, threads, cores);
         }
         final int budget = resolved;
         try {
@@ -172,19 +172,25 @@ public final class ComputeBootstrap {
      * Resolves the budget the live pool should adopt by asking exactly one source.
      *
      * <p>The managed port already returns a number net of region, chunk, IO and the reserve. The
-     * legacy formula subtracts those itself. Reading both - or subtracting the live counts from the
-     * port's answer - is the double subtraction that collapsed the pool to one worker, so this method
-     * is the only place the choice is made.
+     * standalone ledger subtracts those itself, because it is that same ledger without a manager.
+     * Reading both - or subtracting the live counts from the port's answer - is the double subtraction
+     * that collapsed the pool to one worker, so this method is the only place the choice is made.
      *
-     * @param managed     thread layer budget port, or {@code null} when the engine owns its budget
-     * @param cores       processors reported by the JVM
-     * @param region      live region tick threads
-     * @param chunk       live chunk worker threads
-     * @param io          live chunk IO threads
+     * @param managed  thread layer budget port, or {@code null} when the engine owns its budget
+     * @param settings compute configuration the engine runs with
+     * @param relief   region relief configuration that owns the protected reserve
+     * @param threads  thread configuration the ledger divides
+     * @param cores    processors reported by the JVM
+     * @param region   live region tick threads
+     * @param chunk    live chunk worker threads
+     * @param io       live chunk IO threads
      * @return the processor budget, always at least {@code 1}
      */
     static int liveBudget(
         final @Nullable ComputeBudgetPort managed,
+        final ComputeSettings settings,
+        final RegionReliefSettings relief,
+        final ThreadManagementSettings threads,
         final int cores,
         final int region,
         final int chunk,
@@ -193,21 +199,72 @@ public final class ComputeBootstrap {
         if (managed != null) {
             return managed.processors();
         }
-        return ComputeThreadBudget.resolve(cores, region, chunk, io);
+        return StandaloneThreadBudget.processors(settings, relief, threads, cores, region, chunk, io);
     }
 
     /**
      * Resolves the budget the engine starts with.
      *
-     * <p>Same single source rule as {@link #liveBudget}: with a managed port the legacy formula is not
-     * evaluated at all, not even as a fallback.
+     * <p>Same single source rule as {@link #liveBudget}: with a managed port no ledger is evaluated at
+     * all, not even as a fallback. Without one the ledger is evaluated with the deductions it knows -
+     * none, because the region scheduler does not exist yet - and the first region budget replaces it.
      *
-     * @param managed thread layer budget port, or {@code null} when the engine owns its budget
-     * @param cores   processors reported by the JVM
+     * @param managed  thread layer budget port, or {@code null} when the engine owns its budget
+     * @param settings compute configuration the engine runs with
+     * @param relief   region relief configuration that owns the protected reserve
+     * @param threads  thread configuration the ledger divides
+     * @param cores    processors reported by the JVM
      * @return the processor budget, always at least {@code 1}
      */
-    static int startupBudget(final @Nullable ComputeBudgetPort managed, final int cores) {
-        return managed == null ? ComputeThreadBudget.resolve(cores) : managed.processors();
+    static int startupBudget(
+        final @Nullable ComputeBudgetPort managed,
+        final ComputeSettings settings,
+        final RegionReliefSettings relief,
+        final ThreadManagementSettings threads,
+        final int cores
+    ) {
+        return managed == null
+            ? StandaloneThreadBudget.processors(settings, relief, threads, cores, 0, 0, 0)
+            : managed.processors();
+    }
+
+    /**
+     * Returns the admission port the engine must use.
+     *
+     * <p>The adapter is the only implementation that can enforce
+     * {@code resources.max-concurrent-tasks}, and it can only do that once the thread layer accepted
+     * the compute pools. A missing or unmanaged adapter means there is no authority to ask, so the
+     * engine keeps its own gate as the only limit - that is what {@link ComputeAdmissionPort#unlimited()}
+     * states, and it is the truth for an embedder without a thread layer.
+     *
+     * @param adapter compute adapter of the running thread layer, or {@code null}
+     * @return the port to hand to the engine, never {@code null}
+     */
+    static ComputeAdmissionPort admissionFor(final @Nullable ComputeUtmiAdapter adapter) {
+        return adapter != null && adapter.isManaged() ? adapter : ComputeAdmissionPort.unlimited();
+    }
+
+    /**
+     * Returns the relief configuration of the running server.
+     *
+     * @return the relief settings, or the defaults when the configuration could not be read
+     */
+    private static RegionReliefSettings reliefSettings() {
+        final @Nullable TuffComputeConfig loaded = config;
+        return loaded == null ? RegionReliefSettings.defaults() : loaded.reliefSettings();
+    }
+
+    /**
+     * Returns the thread configuration the standalone ledger divides.
+     *
+     * <p>Read from the same file the running layer reads, so a reserve or a pool count in
+     * {@code config/tuff.yml} means the same thing whether the layer started or not. The loader never
+     * throws: an unreadable file answers with the defaults, which is what a fresh file says.
+     *
+     * @return the thread settings, never {@code null}
+     */
+    private static ThreadManagementSettings threadSettings() {
+        return ThreadsConfig.serverWide().load().settings();
     }
 
     /**
@@ -219,7 +276,12 @@ public final class ComputeBootstrap {
      * a stuck task cannot break the shutdown.
      */
     public static void stop() {
+        // the reporting timer is network egress and borrows a thread from the layer below: it goes
+        // first, before the numbers it would report on start disappearing
+        BstatsBootstrap.stop();
         ComputeJfr.shutdown();
+        // relief first: plugins must stop submitting before the engine they submit to goes away
+        ReliefApiBootstrap.stop();
         TuffCompute.uninstall();
 
         try {
@@ -302,9 +364,10 @@ public final class ComputeBootstrap {
     /**
      * Returns the region relief service of the running engine.
      *
-     * <p>The empty result means the engine is not running or failed to start; relief itself being
-     * switched off does not hide the service, because submissions still fall back to running inline.
-     * This is the entry point a region subsystem uses when it decides to shed work.
+     * <p>The empty result means the engine is not running or failed to start. The service exists for
+     * the whole life of the engine and never answers empty while the engine runs: a submission that
+     * cannot be offloaded runs inline, which is its failure path. This is the entry point a region
+     * subsystem uses when it decides to shed work.
      *
      * @return the relief service, or an empty optional when no engine is available
      */
@@ -364,18 +427,21 @@ public final class ComputeBootstrap {
     }
 
     private static void startEngine(final ComputeSettings settings) {
-        // the adapter registers the compute pools before the engine spawns its first worker; when the
-        // thread layer is off (or refuses), it is null and nothing about the engine changes
-        final @Nullable ComputeUtmiAdapter adapter = ThreadsBootstrap.computeAdapter(settings);
+        // relief first: the adapter owns the reserve it must protect, so it cannot be built before the
+        // relief section has been read
+        final @Nullable TuffComputeConfig loaded = config;
+        final RegionReliefSettings relief = loaded == null
+            ? RegionReliefSettings.defaults()
+            : loaded.reliefSettings();
+        // the adapter registers the compute pools before the engine spawns its first worker
+        final @Nullable ComputeUtmiAdapter adapter = ThreadsBootstrap.computeAdapter(settings, relief);
         computeAdapter = adapter;
         final @Nullable ComputeBudgetPort managed = adapter != null && adapter.isManaged() ? adapter : null;
-        final int budget = startupBudget(managed, Runtime.getRuntime().availableProcessors());
+        final int budget = startupBudget(managed, settings, relief, threadSettings(),
+            Runtime.getRuntime().availableProcessors());
         final ComputeSettings.Workers workers = settings.workers();
         final int resolved = workers.resolveThreadCount(budget);
-        final String source = managed == null ? "legacy" : managed.source();
-        final RegionReliefSettings relief = config == null
-            ? RegionReliefSettings.defaults()
-            : config.reliefSettings();
+        final String source = managed == null ? "ledger" : managed.source();
         // the budget is provisional until the region scheduler reports its threads; spawning now and
         // shrinking a moment later would report a peak the server never needed
         final boolean deferWorkers = workers.automaticThreadCount();
@@ -387,7 +453,8 @@ public final class ComputeBootstrap {
                 ComputeBudgetPort.fixed(budget, source),
                 adapter == null ? ComputeThreadFactoryPort.legacy() : adapter,
                 relief,
-                deferWorkers
+                deferWorkers,
+                admissionFor(adapter)
             );
             scheduler.start();
             if (adapter != null) {
@@ -415,7 +482,14 @@ public final class ComputeBootstrap {
                         + "leave room for {}; the pool runs with {} worker(s). /tuff shows the requested and the live count.",
                     workers.threads(), budget, workers.maxThreads() == -1 ? "auto" : workers.maxThreads(), resolved, resolved);
             }
-            startReliefTrigger(relief);
+            startReliefTrigger();
+            try {
+                ReliefApiBootstrap.start(guarded);
+            } catch (final Throwable ex) {
+                // the relief API is additive: a failure to publish it must not cost the engine
+                LOGGER.warn("Could not publish the plugin relief API; plugins fall back to their own path", ex);
+            }
+
         } catch (final Throwable ex) {
             status = ComputeStatus.failed();
             LOGGER.error("The Tuff compute engine failed to start; the server runs without it", ex);
@@ -482,27 +556,24 @@ public final class ComputeBootstrap {
      * Registering as a listener instead of replacing the observer is what keeps both working: the
      * recording still sees every body, and the trigger sees the same bodies after it.
      *
-     * @param relief relief settings the engine started with
+     * <p>The trigger always runs. Opening a window does nothing until a subsystem registers a
+     * {@link kz.bejiihiu.tuff.threads.relief.ReliefUnit}, which is a fact about the workloads, not a
+     * switch.
      */
-    private static void startReliefTrigger(final RegionReliefSettings relief) {
+    private static void startReliefTrigger() {
         final @Nullable TuffComputeConfig loaded = config;
         final RegionReliefSettings.Trigger settings = loaded == null
             ? RegionReliefSettings.Trigger.defaults()
             : loaded.triggerSettings();
-        final ReliefTrigger trigger = new ReliefTrigger(settings, relief.enabled());
+        final ReliefTrigger trigger = new ReliefTrigger(settings);
         reliefTrigger = trigger;
         TickObservers.addListener(trigger);
-        if (settings.enabled() && !relief.enabled()) {
-            LOGGER.warn("Tuff compute: async-compute.relief.trigger.enabled is true, but async-compute.relief.enabled is "
-                + "false; the trigger stays off, because a submission would run inline at the end of a tick");
-        } else if (trigger.enabled()) {
-            LOGGER.info("Tuff compute: region relief trigger armed (overrun {} ms, enter {}, exit {}, cooldown {} s, "
-                    + "{} window(s) per {} s)",
-                settings.overrun().toMillis(), settings.enterOverruns(), settings.exitCalm(),
-                settings.cooldown().toSeconds(), settings.maxWindows(), settings.rateWindow().toSeconds());
-            LOGGER.info("Tuff compute: no built-in work unit exists; a subsystem has to register one before a window "
-                + "does anything");
-        }
+        LOGGER.info("Tuff compute: region relief trigger armed (overrun {} ms, enter {}, exit {}, cooldown {} s, "
+                + "{} window(s) per {} s)",
+            settings.overrun().toMillis(), settings.enterOverruns(), settings.exitCalm(),
+            settings.cooldown().toSeconds(), settings.maxWindows(), settings.rateWindow().toSeconds());
+        LOGGER.info("Tuff compute: no built-in work unit exists; a subsystem has to register one before a window "
+            + "does anything");
     }
 
     private static void stopReliefTrigger() {

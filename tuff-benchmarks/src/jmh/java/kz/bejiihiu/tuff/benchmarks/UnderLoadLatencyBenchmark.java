@@ -48,7 +48,7 @@ public class UnderLoadLatencyBenchmark {
     private ThreadLocal<CompletableFuture<?>[]> batches;
 
     /**
-     * Starts an eight worker pool with metrics off.
+     * Starts an eight worker pool.
      */
     @Setup(Level.Trial)
     public void setUp() {

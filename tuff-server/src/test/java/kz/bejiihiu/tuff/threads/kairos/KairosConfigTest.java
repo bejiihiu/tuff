@@ -19,8 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The tick level keys of the Kairos block, read from a real file.
  *
  * <p>{@code config/tuff.yml} is read once at startup, long before the region scheduler starts, so the
- * values have to survive that window in the opt-in gate. This test writes the section, loads it with
- * the real reader and checks what the scheduler would find when its turn comes; bad input must be
+ * values have to survive that window in the settings holder. This test writes the section, loads it
+ * with the real reader and checks what the scheduler would find when its turn comes; bad input must be
  * reported and leave the stock behaviour in place rather than crash the start.
  */
 @Timeout(120)
@@ -56,6 +56,33 @@ class KairosConfigTest {
     }
 
     @Test
+    void aRejectedFundLimitDoesNotPublishTheTickKnobs(@TempDir final Path directory) throws IOException {
+        final ThreadsConfig.ThreadsLoadResult result = load(directory, """
+            thread-management:
+              region-execution:
+                kairos:
+                  keep-alive-seconds: 0
+                  catch-up:
+                    cap-ticks: 4
+                    budget-millis: 75
+                  idle-work:
+                    slice-millis: 3
+            """);
+
+        // the section is one unit: the fund limits were rejected, so not even the readable half may
+        // reach the scheduler and mix with the old limits
+        assertEquals(KairosKernel.defaults(), KairosGate.kernel(),
+            "a rejected kairos section must not publish the tick knobs either");
+        assertEquals(KairosIdleWork.defaults(), KairosGate.idleWork(), "the idle knobs travel with the same section");
+        assertTrue(
+            result.problems().stream().anyMatch(problem ->
+                problem.key().equals("thread-management.region-execution.kairos")
+                    && problem.detail().contains("keepAliveSeconds")),
+            () -> "the rejected half has to be named: " + result.problems()
+        );
+    }
+
+    @Test
     void anUnreadableValueKeepsTheStockBehaviourAndIsReported(@TempDir final Path directory) throws IOException {
         final ThreadsConfig.ThreadsLoadResult result = load(directory, """
             thread-management:
@@ -83,8 +110,8 @@ class KairosConfigTest {
 
         assertEquals(KairosKernel.defaults(), KairosGate.kernel());
         assertTrue(KairosGate.kernel().catchUpBudgetMillis() > 0);
-        assertFalse(KairosGate.kernel().affinity());
-        assertEquals(KairosIdleWork.off(), KairosGate.idleWork(), "idle work must default to off");
+        assertTrue(KairosGate.kernel().affinity(), "the shipped defaults keep the soft affinity queue");
+        assertEquals(KairosIdleWork.defaults(), KairosGate.idleWork(), "idle work defaults to the shipped path");
         assertTrue(result.problems().isEmpty(), () -> "unexpected problems: " + result.problems());
     }
 
@@ -105,14 +132,13 @@ class KairosConfigTest {
 
         assertTrue(result.problems().isEmpty(), () -> "unexpected problems: " + result.problems());
         final KairosIdleWork idle = KairosGate.idleWork();
-        assertEquals(new KairosIdleWork(true, true, true, 3, 9, 40), idle);
-        assertTrue(idle.armed());
+        assertEquals(new KairosIdleWork(3, 9, 40), idle);
         assertEquals(TimeUnit.MILLISECONDS.toNanos(3L), idle.sliceNanos());
         assertEquals(TimeUnit.MILLISECONDS.toNanos(9L), idle.maxAddedLagNanos());
     }
 
     @Test
-    void anUnreadableIdleWorkValueFallsBackToOff(@TempDir final Path directory) throws IOException {
+    void anUnreadableIdleWorkValueFallsBackToTheShippedPath(@TempDir final Path directory) throws IOException {
         final ThreadsConfig.ThreadsLoadResult result = load(directory, """
             thread-management:
               region-execution:
@@ -123,7 +149,7 @@ class KairosConfigTest {
                     slice-millis: 0
             """);
 
-        assertEquals(KairosIdleWork.off(), KairosGate.idleWork(), "one bad number must not enable the path");
+        assertEquals(KairosIdleWork.defaults(), KairosGate.idleWork(), "one bad number keeps the shipped path");
         assertTrue(
             result.problems().stream().anyMatch(problem -> problem.toString().contains("idle-work")),
             () -> "the unreadable key must be named: " + result.problems()
@@ -154,7 +180,7 @@ class KairosConfigTest {
                 () -> "the out of range key must be named: " + key + " in " + result.problems()
             );
         }
-        assertEquals(new KairosKernel(1, 75, 0, 3, 0), KairosGate.kernel(),
+        assertEquals(new KairosKernel(4, 75, 256, 3, 0), KairosGate.kernel(),
             "each bad value falls back to its own default, the valid neighbours stay");
     }
 

@@ -22,7 +22,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -69,7 +68,9 @@ class ObserveOnlyComputeParityTest {
             assertEquals(CoverageLevel.L1, compute.coverage(), "observe-only registers compute at L1");
             assertEquals(0, compute.minThreads(), "an observed pool claims no floor");
             assertEquals(0, compute.budget().cores(), "an observed pool claims no processor budget");
-            assertFalse(manager.settings().anyManagementEnabled(), "observe-only manages nothing by default");
+            assertEquals(CoverageLevel.L1,
+                manager.pools().spec(PoolId.COMPUTE_VIRTUAL).orElseThrow().coverage(),
+                "the lane placeholder is L1 as well until an adapter registers the real pool");
 
             final Reading plain = measure(settings, budget, PortKind.PLAIN);
             final Reading ports = measure(settings, budget, PortKind.LEGACY_PORTS);
@@ -140,14 +141,13 @@ class ObserveOnlyComputeParityTest {
 
     private static ComputeSettings fixedSettings() {
         return new ComputeSettings(
-            true,
             new ComputeSettings.Workers(FIXED_WORKERS, FIXED_WORKERS, FIXED_WORKERS, Duration.ofSeconds(30), PREFIX),
             ComputeSettings.QueueSettings.defaults(),
             ComputeSettings.Scheduling.defaults(),
             ComputeSettings.Consumers.defaults(),
             ComputeSettings.Metrics.defaults(),
             ComputeSettings.Adaptive.defaults(),
-            ComputeSettings.Lanes.withoutVirtual(),
+            ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(5)
         );
     }

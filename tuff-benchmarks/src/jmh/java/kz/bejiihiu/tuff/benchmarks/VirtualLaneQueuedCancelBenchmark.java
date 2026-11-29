@@ -55,14 +55,14 @@ public class VirtualLaneQueuedCancelBenchmark {
     private ComputeTaskHandle<?>[] queued;
 
     /**
-     * Starts a 32 worker pool with an eight slot virtual lane and fills the lane.
+     * Starts an eight worker pool with an eight slot virtual lane and fills the lane.
      *
      * @throws InterruptedException if waiting for a holder to start is interrupted
      */
     @Setup(Level.Trial)
     public void setUp() throws InterruptedException {
         this.scheduler = ComputeSchedulers.create(LaneFixtures.virtual(
-            VirtualLaneBenchmark.WORKERS, 65536, MAX_CONCURRENT, false, Duration.ZERO, 0
+            VirtualLaneBenchmark.WORKERS, 65536, MAX_CONCURRENT, Duration.ZERO, 0
         ));
         this.scheduler.start();
         this.gate = new CountDownLatch(1);

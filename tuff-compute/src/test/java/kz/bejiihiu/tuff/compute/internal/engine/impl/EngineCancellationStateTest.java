@@ -41,7 +41,7 @@ class EngineCancellationStateTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -68,7 +68,7 @@ class EngineCancellationStateTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -95,7 +95,7 @@ class EngineCancellationStateTest {
         final CountDownLatch release = new CountDownLatch(1);
         final AtomicBoolean bodyFinished = new AtomicBoolean();
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).noVirtualLane().build(),
+            settings().fixedWorkers(1).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
@@ -122,15 +122,14 @@ class EngineCancellationStateTest {
     @Test
     void expiredTaskIsVisibleAsCancelled() throws Exception {
         final EngineTestSupport.FakeClock clock = new EngineTestSupport.FakeClock();
-        // a single platform worker and no lane: a NORMAL entry that waits stays queued and can expire
-        final ComputeEngineImpl engine = engine(settings().fixedWorkers(1).noVirtualLane().build(), clock);
+        // a single platform worker: a HIGH entry that waits stays queued (HIGH never spills) and expires
+        final ComputeEngineImpl engine = engine(settings().fixedWorkers(1).defaultLane().build(), clock);
         final AsyncComputeScheduler compute = new AsyncComputeSchedulerImpl(engine);
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         compute.start();
         try {
             compute.registerConsumer(ComputeConsumer.of("expiring", new ConsumerPolicy(
-                true,
                 ConsumerPolicy.defaults().concurrencyLimit(),
                 -1,
                 1.0d,
@@ -143,10 +142,11 @@ class EngineCancellationStateTest {
                 return "blocked";
             });
             assertTrue(running.await(10L, TimeUnit.SECONDS));
+            // HIGH never spills onto the virtual lane, so a queued HIGH entry is what can expire
             final ComputeTaskHandle<String> victim = compute.enqueue(new ComputeRequest<>(
                 "expiring",
                 ComputeTaskType.GENERAL,
-                ComputePriority.NORMAL,
+                ComputePriority.HIGH,
                 () -> "victim"
             ));
             clock.advance(millis(200L));
@@ -165,12 +165,11 @@ class EngineCancellationStateTest {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final AsyncComputeScheduler compute = startedScheduler(
-            settings().fixedWorkers(1).capacity(100).noVirtualLane().build(),
+            settings().fixedWorkers(1).capacity(100).defaultLane().build(),
             new EngineTestSupport.FakeClock()
         );
         try {
             compute.registerConsumer(ComputeConsumer.of("dropper", new ConsumerPolicy(
-                true,
                 ConsumerPolicy.defaults().concurrencyLimit(),
                 1,
                 1.0d,
@@ -203,7 +202,7 @@ class EngineCancellationStateTest {
     void shutdownCancelledQueueIsVisibleAsCancelled() throws Exception {
         final CountDownLatch running = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
-        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).grace(millis(10L)).noVirtualLane();
+        final EngineTestSupport.SettingsBuilder builder = settings().fixedWorkers(1).grace(millis(10L)).defaultLane();
         final AsyncComputeScheduler compute = startedScheduler(builder.build(), new EngineTestSupport.FakeClock());
         try {
             final CompletableFuture<String> blocker = compute.submit(() -> {

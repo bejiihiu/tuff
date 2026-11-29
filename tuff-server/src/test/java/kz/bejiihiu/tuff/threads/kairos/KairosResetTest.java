@@ -49,7 +49,7 @@ class KairosResetTest {
 
     @Test
     void resetZeroesTheCountersAndLeavesTheFundStanding() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(true, 2, 5_000, 50, 20L),
+        KairosGate.arm(new KairosTuning(2, 5_000, 50, 20L),
             new KairosServices(floor -> 2, KairosSupervisorSource.plain()));
         final KairosScheduler elastic = this.scheduler = new KairosScheduler(
             1, this.threads, tick -> ((FakeTick) tick).deadline(), KairosTickControl.none()
@@ -92,7 +92,7 @@ class KairosResetTest {
         assertEquals(floor, after.minThreads(), "the floor is not a counter");
         assertEquals(ceiling, after.maxThreads(), "the ceiling is not a counter");
         assertEquals(live, after.liveThreads(), "the live threads are not counters");
-        assertEquals(elastic.elastic(), after.elastic(), "elasticity is not a counter");
+        assertEquals(elastic.snapshot().supervisor(), after.supervisor(), "the supervisor is not a counter");
 
         // the fund still schedules: the window is new, the machine is the same
         final CountDownLatch next = new CountDownLatch(1);
@@ -132,7 +132,7 @@ class KairosResetTest {
     }
 
     private KairosScheduler fixedFund() {
-        KairosGate.arm(true, new KairosTuning(false, 1, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(1, 5_000, 10, 20L));
         KairosGate.kernel(new KairosKernel(1, 0, 0, 0, 0));
         return this.scheduler = new KairosScheduler(
             1, this.threads, tick -> ((FakeTick) tick).deadline(), KairosTickControl.none()

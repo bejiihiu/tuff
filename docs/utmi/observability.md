@@ -17,47 +17,44 @@ subcommand of `/tuff`, not a separate command, and it takes no arguments.
 | State | What it prints |
 | --- | --- |
 | Not started yet | `The Tuff thread layer has not been initialized yet.` |
-| `enabled: false` | Where the switch is and what to do; no pools, no numbers |
 | Startup failed | That the server runs without the layer, and to look for the `Tuff/Threads` logger |
 | Running, no sample yet (`warming up (no sample yet)`) | That the refresher has not published a pass; retry in a second |
 | Running | The summary below |
 
-A running server with `region-execution.managed: true` prints something like this. The shape is fixed;
-the region, degraded and settings lines below are the ones the managed smoke run produced, while
+A running server prints something like this. The shape is fixed;
 counts such as threads and unknown threads vary with the JVM and the load:
 
 ```
 Tuff thread layer: running, some pools managed
   cores: 10 usable after the reserve, 1 reserved; 4 registered thread(s) (peak 4)
-  reserve: 1 core(s) held for the critical lanes; load shedding off (thread-management.resources.load-shedding: false)
+  reserve: 1 core(s) held for the critical lanes; load shedding active but dormant: no critical pool can lease capacity (region and network are at most L2), so the trigger cannot fire
   sample: taken 412 ms ago
   pools: 9 registered
     background        L1  alive 3  active 1  idle 2  cpu 0%
     chat              L1  alive 0  active 0  idle 0  cpu 0%
-    chunk-io          L1  alive 1  active 0  idle 1  cpu 0%
-    chunk-worker      L1  alive 4  active 2  idle 2  cpu 0%
-    compute           L1  alive 4  active 0  idle 3  cpu 0%
-    compute-virtual   L1  alive 1  active 0  idle 0  cpu 0%
-    network           L1  alive 4  active 0  idle 4  cpu 0%
+    chunk-io          L2  alive 1  active 0  idle 1  cpu 0%
+    chunk-worker      L2  alive 4  active 2  idle 2  cpu 0%
+    compute           L4  alive 4  active 0  idle 3  cpu 0%
+    compute-virtual   L2  alive 1  active 0  idle 0  cpu 0%
+    network           L2  alive 4  active 0  idle 4  cpu 0%
     region-execution  L2  alive 2  active 0  idle 2  cpu 0%
       regions 1 / avg MSPT 0.5 ms / min TPS 20.0 / lag 0% (0 of 1)
       ticks: 5s max 1.1 ms, 15s avg 0.8 ms max 32.5 ms; entities 0 / players 0 / chunks 25
     service           L2  alive 1  active 0  idle 0  cpu 0%
-  pressure: disabled (thread-management.async-compute.tick-pressure.enabled: false)
+  pressure: normal, reserve 0 of 2 core(s), budget 9 applied of 9 pool core(s), 9 usable; lag 0%, min TPS 20.0, max MSPT 1.2 ms (CALM_EXIT)
   scheduler: edf - no fund telemetry (Kairos only)
-  degraded: FEATURE_DISABLED, OBSERVE_ONLY, SCHEDULER_LIMITATION
+  degraded: OBSERVE_ONLY
+  limitation: SCHEDULER_LIMITATION (the region scheduler cannot resize its thread arrays)
   unknown threads: 32
   settings: reserve 1 core(s), region scheduler edf, region threads unknown; changes take effect after a restart
 ```
 
-With the default `region-execution.managed: false` the header says `running, all pools observed only`,
-the region line says `L1`, and `SCHEDULER_LIMITATION` is absent from `degraded:`; everything else has
-the same shape.
-
 How to read it:
 
-- **`running, all pools observed only` / `running, some pools managed`** comes from the configuration
-  (`anyManagementEnabled()` derived from the `managed` flags), not from the measured coverage.
+- **`Tuff thread layer: running, some pools managed`** is the manager state. A layer that failed to start
+  says so and points at the `Tuff/Threads` logger; there is no configuration that leaves the layer out.
+  "Some pools managed" is deliberate: the refresher's own pool is L2 because the manager creates that
+  thread, and calling the whole layer "managed" would claim Folia's tick threads are.
 - **`cores: N usable after the reserve, R reserved`** is the snapshot's `usableCores`, which is the
   budget ledger's `usable`: `floor(processors × 0.8)` minus the deducted lanes, the effective reserve and
   the critical reserve, floored at one. `R` is the configured reserve before that floor. The raw
@@ -66,29 +63,28 @@ How to read it:
   against.
 - **`reserve:`** is the critical reserve and the load shedding state in one line. The reserve is the part
   of the budget the non critical pools may never lease, whatever they declare; it is already subtracted
-  from `cores:`. With shedding off the line names the switch; with it on the line is the controller's own
-  summary, e.g. `load shedding withholding 2 core(s) from compute while a critical pool waits; 2 core(s)
-  held for the critical lanes`. `nothing withheld` means the policy is armed and no critical pool is
-  waiting. A pool can hold fewer permits than its spec says for exactly these two reasons, and
+  from `cores:`. The shedding state is the controller's own summary: `load shedding active but dormant`
+  (the policy is evaluated but no critical pool can lease capacity, so the trigger cannot fire), `load
+  shedding on, nothing withheld` or `load shedding withholding N core(s) from …` with the pools the cores
+  came from. A pool can hold fewer permits than its spec says for exactly these two reasons, and
   `degraded:` names them (`CRITICAL_POOL_PRESSURE`, `LOAD_SHEDDING`).
 - **`sample: taken ... ago`** is the age of the cached sample the refresher published. The command never
   measures; a value of `unknown` means no sample exists yet and the summary is the `warming up` line.
 - **`N registered thread(s)`** is the sum of per-pool `alive`. It includes threads a probe reports and
   the refresher itself, not only threads the engine's registry created, so it is non-zero on an idle
-  observe-only server.
+  server.
 - **Per-pool line**: id, coverage level, `alive`, `active`, `idle` and `cpu`. Reasons are not printed
   per pool; they are summarised once in `degraded:`. `active` and `idle` print `unknown` when the value
   could not be measured. Queue depth is deliberately not printed: without a probe it is `-1`, and a
   printed `0` would look like an empty queue rather than an unmeasured one.
 - **`service L2 alive 1`** is the refresher thread (`Tuff Threads Sampler`), accounted like any other
-  Tuff thread. It is the only thread the layer creates at startup; with managed compute the engine's
-  workers are created through the provider too. `L2` here means "created through the factory", not
-  "managed region ticks".
+  Tuff thread. It is the only thread the layer creates at startup; the compute engine's
+  workers are created through the provider too. `L2` here means "created through the factory".
 - **`region-execution L2`** means the spec is at L2 and the bridge wraps each tick body, so the
   registry accounts the thread while the body runs. The thread is still Folia's `TickThreadRunner`,
   with Folia's name and group; `L2` is accounting, not ownership. The `alive` number is
-  `max(registry, probe)`, so it looks the same with `managed: false`: the printed level and the
-  startup log are the visible difference, the registration itself is proven by the unit test.
+  `max(registry, probe)`; the printed level, the startup log and the registration unit test are what
+  prove the bridge is bound.
 - **Region lines** appear under the pool that ticks regions, and only when the probe reported something:
   `regions N / avg MSPT X / min TPS Y / lag Z% (K of N)` on the first line, then the 15-second figure,
   the worst single tick and the entity, player and chunk totals. `unknown` replaces a value that could
@@ -97,32 +93,35 @@ How to read it:
   absent; that is zero regions, not a failed read. Force a region with `forceload add 0 0` (or join a
   player) to see them. A region that exists but has not ticked yet still counts, with `unknown`
   measurements.
-- **`degraded:`** is the union of reasons from every pool and the manager. In the default observe-only
-  configuration it always contains `OBSERVE_ONLY` and `FEATURE_DISABLED` while the manager state is
-  still `RUNNING`. With `region-execution.managed: true` that pool contributes
-  `SCHEDULER_LIMITATION` under EDF instead of `OBSERVE_ONLY`, while the pools still at L1 keep
-  `OBSERVE_ONLY` in the union. Observe-only is a statement of coverage, not a failure, and only
-  reasons such as `BUDGET_EXHAUSTED`, `SCHEDULER_LIMITATION`, `CONFIG_CONFLICT`,
-  `CRITICAL_POOL_PRESSURE` or `THREAD_CREATION_FAILED` move the manager state to `DEGRADED`.
+- **`degraded:`** is the union of reasons from every pool and the manager, minus the reasons that are a
+  physical limit. `OBSERVE_ONLY` comes from the pools the layer cannot take over (`chat`, `background`,
+  `service`); it is a statement of coverage, not a failure. Under EDF the region pool contributes
+  `SCHEDULER_LIMITATION`, which is printed on its own `limitation:` line because an unresizable scheduler
+  is the platform working as designed, not a fault. Only reasons such as `BUDGET_EXHAUSTED`,
+  `CONFIG_CONFLICT`, `CRITICAL_POOL_PRESSURE` or `THREAD_CREATION_FAILED` move the manager state to
+  `DEGRADED`.
   `CRITICAL_POOL_PRESSURE` means a critical pool is at its capacity with requests parked, or its
   declared minimum only fits by overcommitting; `LOAD_SHEDDING` means the capacity of that non critical
   pool is temporarily below its budget on purpose. The second is the policy working, and it always
   travels with the first, because shedding only fires for a critical pool that is waiting.
-- **`unknown threads:`** is a count, `n/a (no sample yet)` before the first pass, or
-  `n/a (metrics collection is disabled)` when metrics are off. The report does not list their names;
+- **`unknown threads:`** is a count or `n/a (no sample yet)` before the first pass. The report does not
+  list their names;
   the snapshot does. Every thread a probe lists - region, chunk, netty, chat, background and compute -
   is already accounted, so it never lands in this count.
 - **`settings:`** repeats the three values that most often explain a surprise: the reserve, the region
   scheduler and the configured region thread count (`unknown` when the config says "auto"). Every key of
   the section needs a restart.
-- **`pressure:`** is the compute pool's tick pressure decision. `disabled` names the switch. With the
-  feature on it prints the state (`normal` or `yielding`), the reserve against its ceiling, the budget
-  against the ledger's usable cores, and the signal the decision was made from: lag share, slowest
-  region TPS, worst tick and the reason (`LAG_ENTER`, `LAG_STEP_UP`, `CALM_STEP_DOWN`, `CALM_EXIT`,
-  `CEILING_REACHED`). `waiting for a region reading` means the feature is on but no pass has seen a
-  region summary yet, which is normal on a server with no loaded regions. The reserve is only applied
-  when the compute pool is managed; an observed pool shows the same numbers, with nothing resized.
-- **`scheduler:`** is the region scheduler and, under Kairos, its fund in one line: fixed or elastic,
+- **`pressure:`** is the compute pool's tick pressure decision. It prints the
+  state (`normal` or `yielding`), the reserve against its ceiling, what the decision did to the pool
+  (`budget N applied of M pool core(s)`, `not applied: the pool runs a fixed worker count`, or `not
+  applied: no managed compute pool is bound`), the budget against the ledger's usable cores, and the
+  signal the decision was made from: lag share, slowest region TPS, worst tick and the reason
+  (`STARTUP`, `SIGNAL_UNAVAILABLE`, `LAG_ENTER`, `LAG_STEP_UP`, `CALM_STEP_DOWN`, `CALM_EXIT`,
+  `CEILING_REACHED`). `waiting for a region
+  reading` means no pass has seen a region summary yet, which is normal on a server with no loaded
+  regions. The reserve is applied to the managed compute pool's budget; the numbers are printed either
+  way.
+- **`scheduler:`** is the region scheduler and, under Kairos, its elastic fund in one line:
   `live/max` with the floor and target, queued ticks, overdue ticks, the supervisor state and the fund
   status. Under EDF or `WORK_STEALING` it says `no fund telemetry (Kairos only)`: those schedulers have
   no fund, supervisor or readable wait queue, and a made-up number would be worse than the sentence.
@@ -150,7 +149,7 @@ and `scheduler reset` with a line that names the permission those actions need. 
 each sender only the forms it may run; the split is stated in full in
 [scheduler/kairos.md](../scheduler/kairos.md#command-reference).
 
-Anything the layer cannot publish - disabled, failed, no sample yet, an unregistered compute pool -
+Anything the layer cannot publish - failed, no sample yet, an unregistered compute pool -
 prints `n/a` with the reason on the same line rather than a zero. The shapes and the reset semantics
 are in [scheduler/kairos.md](../scheduler/kairos.md#command-reference).
 
@@ -163,7 +162,7 @@ are in [scheduler/kairos.md](../scheduler/kairos.md#command-reference).
 | `capturedAt` | monotonic clock | Wall-clock instant for display |
 | `usableCores` | The budget ledger's `usable` | Minimum one; also exposed by `ThreadResourceController` |
 | `reservedCores` | `resources.reserve-cores` | As configured, without the controller's floor at one |
-| `shedding` | `ThreadResourceController.sheddingReport()` | Critical reserve in cores, whether the policy is on, cores withheld and the pools they came from, plus a printable summary. `SheddingReport.none()` on a hand-built snapshot |
+| `shedding` | `ThreadResourceController.sheddingReport()` | Critical reserve in cores, the state (`DORMANT`, `ARMED`, `SHEDDING`), cores withheld and the pools they came from, plus a printable summary. `SheddingReport.none()` on a hand-built snapshot |
 | `shedding.criticalReserveCores` | Derived from the pool specs by the budget planner | Also a shortcut on the snapshot: `criticalReserveCores()`. The part of `ceiling` the non critical pools may not lease |
 | `totalThreads`, `activeThreads`, `idleThreads`, `peakThreads` | Per-pool sums | `peak` is the highest total seen since start |
 | `creationRatePerSecond`, `terminationRatePerSecond` | `ThreadMXBean.getTotalStartedThreadCount` | JVM-wide deltas over the sampling window, not per pool |
@@ -188,14 +187,14 @@ Where a value is not measurable it is `-1`, never zero:
 | `cpuLoad` | No sampling window yet, no thread baseline, or MXBean support missing |
 | `cpuTimeNanos` per thread | MXBean does not support per-thread CPU time |
 | `processCpuLoad` | The OS bean returned a negative or non-finite value |
-| `unregisteredThreads` in the status | Metrics are disabled |
+| `unregisteredThreads` in the status | No sample has been taken yet |
 
-With collection disabled (`metrics.enabled: false`, or `lifecycle.monitor-threads: false`) the snapshot
-is **structural**, not empty: it still lists every registered pool and the threads the registry accounts
-for, with their states, because that bookkeeping runs regardless of the switch. Everything that would
+A snapshot is never empty even when nothing is being measured: it still lists every registered pool and the
+threads the registry accounts
+for, with their states. Everything that would
 have been measured is `-1` (queue, capacity, task counters, CPU), saturation is `UNKNOWN`, the per-thread
-list is empty, the rates are zero and `degradedReasons` carries `METRICS_UNAVAILABLE`. The metrics view
-also reports `enabled() == false`, which is the explicit "metrics disabled" status next to the numbers.
+list is empty and the rates are zero. Collection runs for the whole life of the layer; there is no key
+that turns it off.
 
 `cpuLoad` for a pool is the share of the usable cores its threads consumed during the window:
 `ΔCPU(threads) / (elapsed × usableCores)`, clamped to `[0, 1]`. A newly seen thread has no baseline
@@ -280,9 +279,9 @@ in the registry and everything a probe reports, minus an allow-list of library-o
 
 Two honest caveats:
 
-- In observe-only mode almost every server thread is unaccounted by definition, because Folia's and
-  netty's threads are not in the registry. A high count is the normal state, not a leak. The number
-  becomes meaningful as pools move to L2.
+- Most server threads are unaccounted: chunk, netty and plugin threads are not in the registry, and a
+  region tick thread is only registered while its body runs. A high count is the normal state, not a
+  leak. The number becomes meaningful as more pools reach L2.
 - It is a count in the command and one `tuff.threads.UnknownThreads` event per finding during the
   scan, not a per-thread live metric. The scan runs once per refresher pass (one second) on the
   refresher's own thread, so the console never pays for it. A thread the refresher itself owns is
@@ -316,7 +315,8 @@ Two scheduler events sit beside the thread events and have their own switches:
 | `tuff.scheduler.Tick` | `thread-management.region-execution.metrics.jfr: true` | once per executed region tick body, for EDF, `WORK_STEALING` and Kairos |
 | `tuff.scheduler.Fund` | `thread-management.region-execution.kairos.metrics.jfr: true` | once per Kairos supervisor pass |
 
-Both are restart only and off by default. With the tick switch off the body pays one volatile read and
+Both are restart only and off by default as diagnostics. With the tick switch off the body pays one
+volatile read and
 a `null` check; with it on, the event carries the deadline the body was measured against before the
 handle advanced the schedule, the scheduler `origin`, the periods ahead (one is on time) and the
 periods written off. The field list and the metric definition are in
@@ -383,8 +383,8 @@ writing an integration that reads this data, obey the same rule.
 | Most pools show `alive 0` | The pool has no live thread the probe can see: netty event loops appear on the first connection, the chat executor on first use. A zero on region, chunk or compute means the owner has not started or has halted | Expected for the lazy pools; see [architecture](architecture.md#current-matrix) |
 | `region-execution alive 0` on a running server | The region scheduler does not exist yet (very early startup) or already halted (shutdown) | Lifecycle, not a leak |
 | `warming up (no sample yet)` for longer than a second | The refresher thread did not start; the log has the reason under the `Tuff/Threads` logger | Look for `Tuff Threads Sampler` in a thread dump |
-| `unknown threads` in the hundreds | Normal for observe-only: Folia, netty and plugin threads are not registered | The number drops as pools reach L2 |
-| `degraded:` lists reasons while the layer says running | `OBSERVE_ONLY`, `FEATURE_DISABLED`, `METRICS_UNAVAILABLE` and `NUMA_UNAVAILABLE` are coverage or measurement statements | `BUDGET_EXHAUSTED`, `TOPOLOGY_UNKNOWN`, `SCHEDULER_LIMITATION`, `THREAD_CREATION_FAILED`, `POOL_UNRESPONSIVE`, `CONFIG_CONFLICT` and `CRITICAL_POOL_PRESSURE` are the reasons that move the state to `DEGRADED` |
+| `unknown threads` in the hundreds | Normal: Folia, netty and plugin threads are not registered | The number drops as pools reach L2 |
+| `degraded:` lists reasons while the layer says running | `OBSERVE_ONLY` and `NUMA_UNAVAILABLE` are coverage or measurement statements | `BUDGET_EXHAUSTED`, `TOPOLOGY_UNKNOWN`, `SCHEDULER_LIMITATION`, `THREAD_CREATION_FAILED`, `POOL_UNRESPONSIVE`, `CONFIG_CONFLICT` and `CRITICAL_POOL_PRESSURE` are the reasons that move the state to `DEGRADED` |
 | `queued` unknown on a pool | That owner has no queue-depth getter | Expected for region, chunk worker, chunk IO and netty; chat and background do report a depth |
 | No region lines under `region-execution` | No region is loaded (empty server, no chunks, no players), the read failed this pass, or the scheduler is gone | Force one with `forceload add 0 0`; nothing is printed rather than a fake zero |
 | `region-execution` prints `L2` but `unknown threads` is unchanged | Expected: `alive` is `max(registry, probe)` and the count of unaccounted threads is dominated by Folia, netty and plugins | Prove the wrap with the bridge unit test, not with the console |
@@ -392,7 +392,7 @@ writing an integration that reads this data, obey the same rule.
 | No `tuff.threads.*` events in a recording | The recording does not have those events enabled, or it is the compute recording (category `tuff.compute` only) | Start a recording with the events enabled |
 | A background pool holds fewer permits than its spec says | Either the critical reserve (`reserve:` line, `criticalReserveCores`) or an active load shed (`LOAD_SHEDDING`) | Compare `reserve:` with `budgetLedger`: the ledger prints `+ critical N` when the reserve is not zero, and the shed is always temporary |
 | TPS looks wrong in a profiler | The profiler uses server-wide tick hooks, which Folia does not feed | Use `/tps` or a region-aware profiler |
-| `pools: 0 registered` while the layer is running | `metrics.per-pool: false` (publication off), not `metrics.enabled: false` — with collection off the pools are still listed with unmeasured values | Check the `metrics` keys and the `degraded:` line (`METRICS_UNAVAILABLE` means collection is off) |
+| `pools: 0 registered` while the layer is running | `metrics.per-pool: false` (publication off) | Check the `metrics.per-pool` key |
 
 ## Related pages
 
