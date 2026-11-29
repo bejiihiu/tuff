@@ -35,53 +35,121 @@ expect_one_in_patches 'ComputeBootstrap.applyRegionBudget()' 'region budget hook
 expect_one_in_patches 'ComputeBootstrap.stop()' 'compute stop hook'
 expect_one_in_patches 'COMMANDS.put("tuff"' 'tuff command'
 
-# Our patches sit on top of the upstream stack. Upstream keeps appending numbered
-# feature patches, so "ours is last" is asserted here instead of assumed: a patch
-# renumbered below an upstream one silently interleaves our hunks with theirs.
+PAPER_FEATURES="tuff-server/paper-patches/features"
+MINECRAFT_FEATURES="tuff-server/minecraft-patches/features"
+
 features_in() {
   ls "$1" | grep -E '^[0-9]{4}-.*\.patch$' | sort || true
 }
 
-expect_last_patch() {
-  local dir="$1" number="$2" last
-  last=$(features_in "$dir" | tail -n 1)
-  case "$last" in
-    "$number"-*) ;;
-    *) fail "$dir: the highest numbered patch is '${last:-none}', expected $number-*. Ours always go after the upstream set - renumber instead of inserting below it." ;;
+# Our patches are the NNNN-Tuff-* feature patches. Everything else in the directory
+# is upstream. The guard checks the invariant, not frozen numbers: upstream appends
+# new numbers every merge, so "0016 is last" rots the moment the next sync lands.
+is_ours() {
+  case "$1" in
+    [0-9][0-9][0-9][0-9]-Tuff-*) return 0 ;;
+    *) return 1 ;;
   esac
 }
 
-PAPER_FEATURES="tuff-server/paper-patches/features"
-MINECRAFT_FEATURES="tuff-server/minecraft-patches/features"
+# Every Tuff patch must sort after the highest upstream (non-Tuff) patch. If it does
+# not, our hunks interleave with upstream ones and the stack applies in the wrong
+# order. Failing on the offending file, not on a number, is the point.
+expect_our_patches_last() {
+  local dir="$1" list last upstream upnum patch num ours=0 offender=""
 
-expect_last_patch "$PAPER_FEATURES" 0009
-expect_last_patch "$MINECRAFT_FEATURES" 0016
+  list=$(features_in "$dir")
+  [ -n "$list" ] || fail "$dir: no numbered feature patches found - the directory layout changed."
 
-# 0015 (lifecycle) is the patch right under 0016 (region hooks); an upstream patch
-# landing between them would split one change set across two numbers.
-second_last=$(features_in "$MINECRAFT_FEATURES" | tail -n 2 | head -n 1)
-case "$second_last" in
-  0015-*) ;;
-  *) fail "$MINECRAFT_FEATURES: expected 0015-* directly under 0016, found '${second_last:-none}'." ;;
-esac
+  upstream=$(printf '%s\n' "$list" | grep -vE '^[0-9]{4}-Tuff-' | tail -n 1 || true)
+  upnum=""
+  [ -z "$upstream" ] || upnum=${upstream%%-*}
 
-# The seams 0016 owns are load bearing: the tick observer call is the only source of
-# per-body lag, the catch up limit is a bounded write off that must be consumed, and
-# the region bridge wrap is what makes a tick body visible to the thread layer.
-PATCH_0016="tuff-server/minecraft-patches/features/0016-Tuff-hook-region-ticks-for-accounting-and-Kairos.patch"
-[ -f "$PATCH_0016" ] || fail "$PATCH_0016 is gone - the region hook patch was renamed or merged into another number."
+  while IFS= read -r patch; do
+    [ -n "$patch" ] || continue
+    is_ours "$patch" || continue
+    ours=$((ours + 1))
+    num=${patch%%-*}
+    # 10# keeps 0009 from being read as an invalid octal literal
+    if [ -z "$offender" ] && [ -n "$upnum" ] && [ "$((10#$num))" -lt "$((10#$upnum))" ]; then
+      offender="$patch"
+    fi
+  done <<EOF
+$list
+EOF
 
-added_0016=$(grep -E '^\+' "$PATCH_0016" || true)
+  [ "$ours" -gt 0 ] || fail "$dir: no Tuff-* feature patches found - the name prefix changed and this guard is blind."
 
-expect_added_0016() {
-  local needle="$1" what="$2"
-  printf '%s\n' "$added_0016" | grep -qF -- "$needle" \
-    || fail "0016 no longer adds the $what seam ('$needle'). The applied guard checks it again, but losing it here means the patch was rebuilt wrong."
+  if [ -n "$offender" ]; then
+    fail "$dir: '$offender' sorts below the highest upstream patch '$upstream'. Our Tuff patches must all go after the upstream set - renumber above it instead of inserting below."
+  fi
+
+  # The last patch being ours is the visible proof of the invariant.
+  last=$(printf '%s\n' "$list" | tail -n 1)
+  is_ours "$last" \
+    || fail "$dir: the highest numbered patch is '$last', not one of our Tuff patches. Our patches always go after the upstream set."
 }
 
-expect_added_0016 'TickObservers.observer()' 'tick observer call'
-expect_added_0016 'final long writeOff = this.writeOffLimit;' 'catch up limit read'
-expect_added_0016 'this.writeOffLimit = 0L;' 'catch up limit clear'
-expect_added_0016 'RegionThreads.wrapBody(run)' 'region bridge wrap'
+expect_our_patches_last "$PAPER_FEATURES"
+expect_our_patches_last "$MINECRAFT_FEATURES"
 
-echo "static patch guards ok: no stray folia-*, 4 hooks, checkstyle + gitignore invariants, our patches last (paper 0009, minecraft 0015/0016) with all 0016 seams"
+# The lifecycle patch must sit directly under the region-hooks patch. Find them by
+# their file-name titles, not their numbers, so a renumber does not hide a split.
+find_patch_by_title() {
+  local dir="$1" title="$2" hits
+  hits=$(features_in "$dir" | grep -F -- "$title" || true)
+  [ -n "$hits" ] || fail "$dir: no patch title contains '$title' - it was renamed or merged into another patch."
+  [ "$(printf '%s\n' "$hits" | wc -l | tr -d ' ')" -eq 1 ] \
+    || fail "$dir: '$title' matches more than one patch: ${hits//$'\n'/ }."
+  printf '%s\n' "$hits"
+}
+
+line_of() {
+  features_in "$1" | grep -n -x -F -- "$2" | head -n 1 | cut -d: -f1
+}
+
+LIFECYCLE_TITLE='Tuff-drive-the-compute-engine-lifecycle.patch'
+HOOKS_TITLE='Tuff-hook-region-ticks-for-accounting-and-Kairos.patch'
+
+lifecycle=$(find_patch_by_title "$MINECRAFT_FEATURES" "$LIFECYCLE_TITLE")
+hooks=$(find_patch_by_title "$MINECRAFT_FEATURES" "$HOOKS_TITLE")
+
+lifecycle_line=$(line_of "$MINECRAFT_FEATURES" "$lifecycle")
+hooks_line=$(line_of "$MINECRAFT_FEATURES" "$hooks")
+
+[ "$((hooks_line))" -eq "$((lifecycle_line + 1))" ] \
+  || fail "$MINECRAFT_FEATURES: '$lifecycle' must sit directly under '$hooks' (position $lifecycle_line vs $hooks_line). An upstream patch landing between them would split one change set across two patches."
+
+# Our added lines, searched across every Tuff patch instead of a hardcoded number.
+# A seam that moves to a sibling Tuff patch is still ours; a seam that vanishes is
+# the failure this catches.
+our_patch_paths() {
+  local dir
+  for dir in "$PAPER_FEATURES" "$MINECRAFT_FEATURES"; do
+    features_in "$dir" | grep -E '^[0-9]{4}-Tuff-' | sed "s#^#$dir/#" || true
+  done
+}
+
+OUR_ADDED=$(
+  our_patch_paths | while IFS= read -r patch; do
+    [ -n "$patch" ] || continue
+    grep -E '^\+' "$patch" || true
+  done
+)
+
+# The seams the region-hooks patch owns are load bearing: the tick observer call is
+# the only source of per-body lag, the catch up limit is a bounded write off that
+# must be consumed, and the region bridge wrap is what makes a tick body visible to
+# the thread layer.
+expect_our_seam() {
+  local needle="$1" what="$2"
+  printf '%s\n' "$OUR_ADDED" | grep -qF -- "$needle" \
+    || fail "our Tuff patches no longer add the $what seam ('$needle'). The applied guard checks it again, but losing it here means a Tuff patch was rebuilt wrong."
+}
+
+expect_our_seam 'TickObservers.observer()' 'tick observer call'
+expect_our_seam 'final long writeOff = this.writeOffLimit;' 'catch up limit read'
+expect_our_seam 'this.writeOffLimit = 0L;' 'catch up limit clear'
+expect_our_seam 'RegionThreads.wrapBody(run)' 'region bridge wrap'
+
+echo "static patch guards ok: no stray folia-*, 4 hooks in exactly one patch, checkstyle + gitignore invariants, every Tuff patch sorted after upstream in paper and minecraft, lifecycle directly under the region hooks, all tick/region seams present"
