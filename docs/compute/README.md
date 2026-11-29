@@ -118,6 +118,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   may leave the region at all, exactly once, and the counters.
 - [Pathfinding](pathfinding.md) - how a mob's path search moves to a worker: the section snapshot, the mob
   profile, which requests stay on the region, what changes for a goal, and the parity gates.
+- [Hoppers](block-entities.md) - the park of a hopper whose tick is a provable no-op, what wakes it, the
+  rule that keeps a hopper out of another region's containers, and the counters.
 - [Recipe lookup cache](recipe-cache.md) - the bounded per-manager cache behind furnace, brewing and
   campfire lookups, its invalidation and its counters.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.
