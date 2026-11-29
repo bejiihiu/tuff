@@ -54,9 +54,10 @@ the subcommands.
 
 The summary prints the scheduler state, live/busy/idle platform workers, concurrency limit and peak, the
 lane line, queue depth and capacity, submitted/completed/failed/rejected/cancelled/expired counters,
-throughput, queue-wait and execution averages with their longest values, the process CPU estimate, and the
-requested worker sizing with the live worker count, the queue and scheduling settings, and the lane
-settings the engine was created with. It reads the public `SchedulerMetrics` snapshot, which has no
+throughput, queue-wait and execution averages with their longest values, the process CPU estimate, the
+requested worker sizing with the live worker count, the queue and scheduling settings, the lane
+settings the engine was created with, and the recipe lookup cache counters. It reads the public
+`SchedulerMetrics` snapshot, which has no
 percentiles, so the command shows averages and longest values only.
 
 `consumers` prints, for every registered consumer, its policy (concurrency limit, weight, queue

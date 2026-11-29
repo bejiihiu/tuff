@@ -83,7 +83,7 @@ works from the console and from players.
 
 | Form | Shows |
 | --- | --- |
-| `/tuff`, `/tuff compute`, `/tuff status` | Engine summary: state, platform and virtual lane lines, queue, task counters, throughput, wait/execution averages, CPU, startup settings |
+| `/tuff`, `/tuff compute`, `/tuff status` | Engine summary: state, platform and virtual lane lines, queue, task counters, throughput, wait/execution averages, CPU, startup settings, recipe cache counters |
 | `/tuff compute consumers` | Per-consumer policy, active/queued tasks, counters and latency, plus the relief, container and trigger blocks |
 | `/tuff compute tasks [n]` | Running tasks and the slowest recent completions |
 | `/tuff compute reload`, `/tuff reload` | Re-reads `config/tuff.yml`, applies consumer policies, lists deferred keys and validation problems |

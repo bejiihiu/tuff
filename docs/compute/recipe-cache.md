@@ -59,10 +59,15 @@ They are available through `RecipeCaches.snapshot()`:
 | `capacity` | 16, the per-cache bound |
 
 `RecipeCacheSnapshot#lines()` renders the same numbers as two report lines, and `hitRate()` is
-`hits / (hits + misses)`. The block is **not** printed by `/tuff compute` in this build; read it from the
-API or from the invalidation log line. A hit rate that stays near zero on a farm with a stable input is a
-sign the answer is being invalidated constantly, which usually means a plugin is changing recipes on
-every tick rather than once.
+`hits / (hits + misses)`. `/tuff` and `/tuff compute` print them after the lane settings:
+
+```
+  recipe cache: 3 cache(s), 12 entry(ies), 16 per recipe type
+    6400 hits, 0 misses (100.0%), 0 evictions, 0 invalidations
+```
+
+A hit rate that stays near zero on a farm with a stable input is a sign the answer is being invalidated
+constantly, which usually means a plugin is changing recipes on every tick rather than once.
 
 ## Limits
 
