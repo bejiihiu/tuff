@@ -1,10 +1,10 @@
 # bStats
 
 Tuff can send anonymous usage statistics to [bStats](https://bstats.org), the same service most
-plugins use. It is **off by default**: nothing leaves the machine until you put a service id in the
-configuration.
+plugins use. Nothing leaves the machine until you put a service id in the
+configuration: the shipped id is `0`, which means no egress of any kind.
 
-This page describes what is sent, how to turn it on, how to get an id and how to switch it off for
+This page describes what is sent, how to enable it, how to get an id and how to stop it for
 good.
 
 ## Configuration

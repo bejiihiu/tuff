@@ -14,11 +14,12 @@ and uses the JDK only: no external dependency, no mock, no hand written result f
 | --- | --- | --- |
 | `A` | `threaded-regions.scheduler: EDF` | baseline |
 | `A2` | the same EDF configuration, measured again | A/A calibration of the stand's noise |
-| `B` | `KAIROS` with `kairos.elastic: false` | the EDF port with a fixed fund |
-| `C` | `KAIROS` with `kairos.elastic: true` and a ceiling above the floor | elasticity |
+| `B` | `KAIROS` with the fund pinned to the floor | the EDF port without growth |
+| `C` | `KAIROS` with headroom above the floor | elasticity |
 
-Arms differ by one factor each: `A` to `B` changes the scheduler class, `B` to `C` turns growth on.
-`A2` exists only to prove how much of a difference the same configuration can produce by itself.
+Arms differ by one factor each: `A` to `B` changes the scheduler class, `B` to `C` opens the fund's
+ceiling. `A2` exists only to prove how much of a difference the same configuration can produce by
+itself.
 
 Load profiles, all produced by real console commands on a real server:
 

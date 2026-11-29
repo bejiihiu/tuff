@@ -17,13 +17,13 @@ flowchart LR
     J -->|queue depth| A[Adaptive controller]
     A -->|new limit| W
     E -->|lifecycle| W
-    M -->|when enabled| JFR[JFR events]
+    M -->|jfr on| JFR[JFR events]
 ```
 
 One engine owns exactly one queue, one worker pool and one metrics collector. Consumers are just ids with
 policies; they do not own threads. The engine registers the `default` consumer and every configured
-override at start, but it never registers a consumer on behalf of a subsystem: in this build nothing submits
-under those ids until a plugin or a future subsystem does.
+override at start, but it never registers a consumer on behalf of a subsystem: nothing submits
+under those ids until a plugin does.
 
 | Component | Responsibility | Source |
 | --- | --- | --- |
@@ -42,13 +42,13 @@ in `NEW`; it owns no thread until `start()`.
 
 ## Threading model
 
-The **platform lane** is a pool of platform threads. The optional **virtual lane** runs tasks on virtual
+The **platform lane** is a pool of platform threads. The **virtual lane** runs tasks on virtual
 threads. Virtual threads add no CPU parallelism: the lane exists to make blocking cheaper, not to compute
 faster, and CPU-bound work on it competes with the platform workers for the same cores.
 
 Why the platform lane does not use virtual threads:
 
-- each platform worker has a stable index used by the dispatcher's carry slot and the optional stealing
+- each platform worker has a stable index used by the dispatcher's carry slot and the stealing
   scan; a virtual thread is not a stable slot;
 - platform workers must be visible and countable in a thread dump, and they are the CPU budget the
   configuration is sized against;
@@ -61,10 +61,10 @@ Thread names follow `<prefix>-…`; all scheduler threads are daemons:
 | --- | --- | --- |
 | Platform workers | `Tuff Compute Worker-1`, `-2`, … | 1 to `max-threads` |
 | Janitor | `Tuff Compute Worker-janitor` | 1 daemon |
-| Adaptive timer | `Tuff Compute Worker-adaptive` | 1 daemon, only when adaptive is enabled |
+| Adaptive timer | `Tuff Compute Worker-adaptive` | 1 daemon |
 | Shutdown | `Tuff Compute Worker-shutdown` | 1 daemon for the duration of shutdown |
-| Metrics sampler | `Tuff Compute Metrics-1` | 1 daemon, only when metrics are enabled |
-| Virtual pump | `Tuff Compute Worker-virtual-pump` | 1 daemon, only when the virtual lane is enabled |
+| Metrics sampler | `Tuff Compute Metrics-1` | 1 daemon |
+| Virtual pump | `Tuff Compute Worker-virtual-pump` | 1 daemon |
 | Virtual tasks | `Tuff Compute Worker-virtual-1`, … | up to `lanes.virtual.max-concurrent`; virtual threads do not appear in a normal thread dump |
 | Completion dispatcher (not a lane) | `Tuff Compute Worker-completion-1`, … | short-lived virtual threads for future stages, one per completion |
 
@@ -97,7 +97,7 @@ a number of concurrent slots shared by both lanes. A relative limit (`0.35`, or 
 share of the **execution capacity**, not of the worker count:
 
 ```
-executionCapacity = platformWorkers + (virtual lane enabled ? lanes.virtual.max-concurrent : 0)
+executionCapacity = platformWorkers + lanes.virtual.max-concurrent
 relativeLimit     = clamp(round(share * executionCapacity), 1, executionCapacity)
 absoluteLimit     = N
 ```
@@ -207,9 +207,11 @@ decides who gets the next turn when both have work.
 
 ### Work stealing
 
-`work-stealing: true` lets an idle worker bypass normal consumer selection and take the head of a stream
-starting from a rotating index, so idle workers do not all hit the same consumer. It is off by default and
-the stream scan is bounded by the number of registered consumers.
+Work stealing is not a second queue: every task already lives in one shared structure. An idle worker that
+finds no admissible head bypasses normal consumer selection and takes the head of a stream starting from a
+rotating index, so idle workers do not all hit the same consumer. The stream scan is bounded by the number of
+registered consumers. The behaviour is always on; a benchmark that shows a fairness problem is a reason to
+change the scan, not a reason for an operator to turn work stealing off.
 
 ## Execution lanes
 
@@ -219,7 +221,7 @@ handle state machine; only the thread that executes the body differs.
 ```mermaid
 flowchart LR
     S[accepted task] --> Q[bounded queue]
-    Q -->|LOW, virtual lane serves LOW| V[virtual lane]
+    Q -->|LOW| V[virtual lane]
     Q -->|NORMAL, platform saturated and spill open| V
     Q -->|HIGH / CRITICAL, or NORMAL without spill| P[platform lane]
     V -->|permit free| VT[one virtual thread per task]
@@ -229,24 +231,22 @@ flowchart LR
 
 | Priority | Lane |
 | --- | --- |
-| `LOW` | Virtual lane when it is enabled and `low-priority: true`; otherwise the platform lane, which is the pre-lane behaviour |
-| `NORMAL` | Platform lane. May spill to the virtual lane only while the platform lane is saturated and a spill threshold is met |
+| `LOW` | Virtual lane |
+| `NORMAL` | Platform lane. May spill to the virtual lane while the platform lane is saturated and a spill threshold is met |
 | `HIGH`, `CRITICAL` | Platform lane. Never spill |
 
-Spill is eligible when all of these hold: `lanes.virtual.enabled` and `normal-spill` are true, the platform
-lane is saturated (`activeWorkers >= concurrencyLimit`), at least one `NORMAL` task is queued, and either
-the `NORMAL` queue depth reached `spill-queue-depth` (when it is greater than `0`) or the oldest `NORMAL`
-task waited at least `spill-wait-millis`. `spill-wait-millis: 0` makes any queued `NORMAL` task eligible as
-soon as the platform lane is full.
+Spill is eligible when the platform lane is saturated (`activeWorkers >= concurrencyLimit`), at least one
+`NORMAL` task is queued, and either the `NORMAL` queue depth reached `spill-queue-depth` (when it is greater
+than `0`) or the oldest `NORMAL` task waited at least `spill-wait-millis`. `spill-wait-millis: 0` makes any
+queued `NORMAL` task eligible as soon as the platform lane is full.
 
-The platform lane's selection mask excludes `LOW` while the virtual lane owns it, so platform autoscaling
-and the adaptive controller are never driven by work the pool cannot run. If the lane is disabled or
-`low-priority` is false, the mask includes `LOW` again and the platform workers take it.
+The platform lane's selection mask excludes `LOW`, because the virtual lane owns it, so platform autoscaling
+and the adaptive controller are never driven by work the pool cannot run.
 
 The virtual lane is one daemon pump thread plus one virtual thread per running task, bounded by a semaphore
 of `max-concurrent` permits. The pump claims only priorities in its current mask; when every permit is held,
 tasks stay in the shared queue and the ordinary capacity, expiry and overflow rules apply. `LOW` never falls
-back: while the lane serves it, the platform mask excludes it. `NORMAL` spill is different — it adds the
+back: the platform mask excludes it. `NORMAL` spill is different — it adds the
 virtual lane as an additional eligible executor; the platform mask still includes `NORMAL`, so whichever lane
 claims the task first runs it. Besides submission signals, the pump re-evaluates spill every 25 ms, because
 the platform lane can become saturated after a task was queued. For a saturated *blocking* backlog this
@@ -304,8 +304,8 @@ Expiry is a real periodic sweep, not a check on poll: a task that keeps losing t
 still leaves the queue when its wait limit passes. The janitor runs every 10–100 ms, so expiry is accurate
 to that granularity.
 
-Other refusals happen before the queue is touched: `SCHEDULER_DISABLED`, `CONSUMER_DISABLED`,
-`CONSUMER_UNKNOWN` (dynamic registration off), `TASK_TYPE_NOT_ALLOWED`, `PRIORITY_NOT_ALLOWED`. None of
+Other refusals happen before the queue is touched: `CONSUMER_UNKNOWN` (dynamic registration off),
+`TASK_TYPE_NOT_ALLOWED`, `PRIORITY_NOT_ALLOWED`. None of
 them occupy a queue slot, and all of them are counted in the rejection metrics.
 
 > `queue.overflow-policy` is the overflow default for the `default` consumer and for consumers registered
@@ -318,13 +318,13 @@ Cancellation is cooperative and has four entry points: `ComputeTaskHandle.cancel
 (which routes back to the handle), consumer removal, and shutdown.
 
 - A queued task is removed from the queue immediately and its future fails with
-  `ComputeCancelledException` (`CALLER`, `QUEUE_EXPIRED`, `EVICTED`, `SHUTDOWN`, `CONSUMER_DISABLED`).
+  `ComputeCancelledException` (`CALLER`, `QUEUE_EXPIRED`, `EVICTED`, `SHUTDOWN`, `CONSUMER_UNREGISTERED`).
 - A task in a dispatcher carry slot is removed the same way.
 - A running task is only flagged. The worker never interrupts it; the result is discarded when it arrives.
 - Cancellation is idempotent and returns `false` when the task already ended or the request lost the race.
 
 Removing a consumer is not cancellation of its running work: queued work of that consumer is cancelled
-immediately with `CONSUMER_DISABLED`, while work that already started runs to completion and its future
+immediately with `CONSUMER_UNREGISTERED`, while work that already started runs to completion and its future
 completes normally with the produced value. This keeps a plugin disable from throwing away a half-finished
 computation.
 
@@ -333,7 +333,8 @@ is no per-task timeout and no watchdog that kills it.
 
 ## Autoscaling
 
-There are two mutually exclusive owners of pool size, and one source of truth for the number itself.
+One owner and one source of truth: the **adaptive controller** moves the pool's concurrency limit, and the
+pool follows it. A fixed `threads` count pins both, so the controller has nothing to move.
 
 **Worker count.** A fixed `threads` is used as written. `threads: -1` resolves through
 `ComputeSettings.Workers#resolveThreadCount(budget)`:
@@ -356,12 +357,7 @@ fewer workers than the administrator asked for. The server resolves the budget a
 pool, its concurrency gate and the quota capacity (platform workers plus lane permits) on that call. Before
 the first call — and in a direct construction — `Runtime.availableProcessors()` is used as the budget.
 
-**Static autoscaler** (adaptive disabled, `threads: -1`): a submission that finds a backlog raises the
-desired worker count by one when no worker is idle, and the janitor reconciles every tick towards
-`min(ceiling, max(min-threads, active + backlog))`. Workers above the floor retire after `keep-alive-seconds`
-of idleness. An explicit `threads` value pins the pool and disables this path.
-
-**Adaptive controller** (`adaptive.enabled: true`, only with `threads: -1`): once per
+**Adaptive controller** (only with `threads: -1`): once per
 `max(sample-window, 1 s)` it aggregates the last finished tasks in the window and computes average queue
 wait `W`, average execution `C`, its p99, throughput `X`, demand `D = X * (W + C)` (Little's law) and
 utilisation `rho = D / limit`.
@@ -396,10 +392,9 @@ the regions exist, the pool is resized against what the rest of the server actua
 `workers.threads` count is never resized; the bootstrap logs that the budget was not applied. `/reload` does
 not rebuild the engine.
 
-With `async-compute.enabled: false` the engine is not created at all: no worker, janitor, adaptive, virtual
-pump or sampler thread exists, nothing is installed, and `TuffCompute.scheduler()` is empty. The
-configuration is still read and validated, and `/tuff` answers with the disabled explanation. A failure
-during startup is logged under `Tuff/Compute` and leaves the server running without an engine (`FAILED`).
+A startup failure is logged under `Tuff/Compute` and leaves the server running without an engine (`FAILED`);
+`/tuff` reports that state and `TuffCompute.scheduler()` stays empty. The engine is not re-created by
+`/reload`.
 
 ## Shutdown
 
@@ -429,8 +424,9 @@ platform lane only. The virtual lane has its own snapshot at `SchedulerMetrics#l
 The CPU figure is the **process** CPU load from `OperatingSystemMXBean`, not a pool utilisation. It
 includes tick threads, GC and JIT, and it is `NaN` when the runtime cannot provide it.
 
-JFR is independent of metrics collection: with `metrics.jfr: true` the scheduler emits events even when
-`metrics.enabled` is false. The recorder never fails a task; an event that cannot be emitted is dropped.
+JFR is the only diagnostic switch in the metrics section: with `metrics.jfr: true` the scheduler emits
+events, and with it off nothing is recorded. The recorder never fails a task; an event that cannot be emitted
+is dropped.
 `VirtualTask` marks a task that started on the virtual lane; the other task events carry an optional
 `taskLabel` but no lane, so join them by `taskId` if you need both. See
 [Operations](operations.md#jfr) for the event list and recording recipes. Measured costs and scaling

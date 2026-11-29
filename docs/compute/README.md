@@ -1,7 +1,7 @@
 # Compute scheduler
 
-Tuff ships one shared scheduler for CPU-bound and blocking server work: a platform worker pool plus an
-optional virtual-thread lane. Server code and plugins submit a task, get a `CompletableFuture` back, and the
+Tuff ships one shared scheduler for CPU-bound and blocking server work: a platform worker pool plus a
+virtual-thread lane. Server code and plugins submit a task, get a `CompletableFuture` back, and the
 scheduler decides when it runs, on which lane and worker, and how the resources are shared between everyone
 who submitted.
 
@@ -44,24 +44,24 @@ Entry points in the repository:
 
 ## Scope of this build
 
-The engine, its public API, the configuration loader and the JFR instrumentation are in this build. The
-following are not:
+The engine, its public API, the configuration loader and the JFR instrumentation are in this build, and the
+engine is not a switch: the server creates, starts and installs it before plugins are enabled, and plugins
+only read it.
 
 | Not included | What it means for you |
 | --- | --- |
-| Built-in consumers | No server subsystem submits to the pool. The `consumers.chunk-generation`, `consumers.pathfinding` and `consumers.ai-computation` sections are **examples** of policies for ids that a plugin or a future subsystem may use; nothing runs under those ids by default |
-| Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists, but **no work unit ships with the server**: nothing is registered by default, so an enabled trigger only moves counters. Offloading stays off until `async-compute.relief.enabled` and `relief.trigger.enabled` are set and a subsystem registers a unit, see [Region relief](region-relief.md) |
+| Built-in consumers | No server subsystem submits to the pool. The `consumers.chunk-generation`, `consumers.pathfinding` and `consumers.ai-computation` sections are **limits** for ids that a plugin or a subsystem uses; nothing runs under those ids on a stock server |
+| Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
 
-The server bootstrap creates, starts and installs the engine before plugins are enabled; plugins only read
-it. `/tuff` reports it and controls JFR.
+`/tuff` reports the engine state and controls its JFR recording.
 
 Related pages: [Region relief](region-relief.md) for the offload path an overloaded region can use, and
 [Plugin API](plugin-api.md) for the general submission and handoff contract.
 
-## Enable it
+## Getting started
 
 1. `config/tuff.yml` is written from the bundled template the first time the configuration is loaded.
-2. Keep `async-compute.enabled: true` (the default) and adjust the sections you care about. A live reload
+2. Adjust the sections you care about. A live reload
    applies consumer policies only; `workers.*`, `queue.capacity`, `scheduling.*`, `metrics.*`,
    `adaptive.*`, `lanes.*`, `relief.*` and `shutdown-grace-seconds` need a restart.
    `/tuff compute reload` prints which changes were applied and which were deferred.
@@ -73,8 +73,8 @@ final CompletableFuture<Route> route = compute.submit(ComputePriority.NORMAL, ()
 ComputeHandoff.toEntity(this, mob, route, mob.getPathfinder()::moveTo);
 ```
 
-`TuffCompute.require()` fails plugin enable with an actionable message when the engine is disabled or not
-installed. Plugins with a synchronous fallback should use `TuffCompute.scheduler()` instead.
+`TuffCompute.require()` fails plugin enable when the engine is not installed or not running, which happens
+during startup or shutdown. Plugins with a synchronous fallback should use `TuffCompute.scheduler()` instead.
 
 ## Command
 
@@ -88,7 +88,6 @@ works from the console and from players.
 | `/tuff compute reload`, `/tuff reload` | Re-reads `config/tuff.yml`, applies consumer policies, lists deferred keys and validation problems |
 | `/tuff compute jfr start\|stop\|dump` | Controls a JFR recording with the `tuff.compute` events |
 
-With `async-compute.enabled: false` the command answers that the engine is disabled and how to enable it.
 See [Operations § Command](operations.md#command) for output details and JFR limits.
 
 ## Concepts
@@ -110,8 +109,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   mistakes.
 - [Configuration](configuration.md) — every key in `config/tuff.yml`, defaults, validation errors, presets.
 - [Region relief](region-relief.md) — the offload path an overloaded region can use, its completion
-  contract, the per-region overrun trigger and unit API, the `region-relief` consumer and the core reserve
-  that tick pressure cannot take away.
+  contract, the per-region overrun trigger and unit API, the `region-relief` consumer and the reserve that
+  sits in the pool's worker floor.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.
 - [Operations](operations.md) — command, logs, metrics, JFR recordings, benchmarks, tuning, known limitations.
 - [Benchmarks](benchmarks.md) — JMH numbers for the submission path, dispatch, strategies, cancellation,
@@ -124,6 +123,6 @@ See [Operations § Command](operations.md#command) for output details and JFR li
 
 ## See also
 
-The engine's threads are one of the pools the unified thread layer observes. That layer keeps a registry
+The engine's threads are one of the pools the unified thread layer manages. That layer keeps a registry
 and a CPU budget ledger over every pool while Folia and this engine keep their own scheduling:
 [thread management](../utmi/README.md).

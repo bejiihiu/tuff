@@ -16,7 +16,6 @@ logger. There is no periodic "pool status" log line — use the metrics API or J
 | `Tuff/ComputeConfig` | WARN | `Compute configuration was not reloaded, the scheduler keeps its previous settings` | The file could not be parsed at all |
 | `Tuff/ComputeConfig` | ERROR | `Failed to apply the compute configuration to the scheduler` | The apply hook threw; the snapshot stays published |
 | `Tuff/Compute` | INFO | `Tuff compute enabled: N worker(s) (processor budget B), queue capacity C, scheduling S` | Engine created and installed before plugins |
-| `Tuff/Compute` | INFO | `Tuff compute is disabled in <file> (async-compute.enabled: false)` | No engine, no threads; the command reports it |
 | `Tuff/Compute` | INFO | `Tuff compute: processor budget B of C (R region, K chunk, I IO threads)` | Real budget applied after region startup |
 | `Tuff/Compute` | INFO | `Tuff compute: fixed worker count N, the server processor budget of B is not applied` | Explicit `workers.threads`; the budget is ignored |
 | `Tuff/Compute` | INFO | `Tuff compute: applied new consumer policies to …` | Live reload changed registered consumers |
@@ -59,25 +58,23 @@ requested worker sizing with the live worker count, the queue and scheduling set
 settings the engine was created with. It reads the public `SchedulerMetrics` snapshot, which has no
 percentiles, so the command shows averages and longest values only.
 
-`consumers` prints, for every registered consumer, its policy (enabled, concurrency limit, weight, queue
+`consumers` prints, for every registered consumer, its policy (concurrency limit, weight, queue
 bound, overflow policy, max wait), active/limit and queued/bound, the same counters, and wait/execution
-averages. Below the table it prints the region relief block (state, in-flight/limit, reserve, requests,
-accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time), or
-`region relief: off, every request runs inline` when the path exists but is not enabled.
+averages. Below the table it prints the region relief block (in-flight/limit, reserve, requests,
+accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time).
 
-After the relief block it prints the overrun trigger: whether it is on, the registered work units, the
+After the relief block it prints the overrun trigger: the registered work units, the
 regions it tracks, the open windows, the entered/exited/abandoned windows, overrun and calm bodies,
-suppressed openings, unit failures, the age of the last window and the busiest regions. `region relief
-trigger: off` means windows never open, either because the trigger is disabled or because relief itself is.
+suppressed openings, unit failures, the age of the last window and the busiest regions. With no unit
+registered the trigger still counts bodies and windows; nothing is offloaded.
 
 `reload` sends `Reloading the compute configuration...` and then runs on the global tick thread. It reports
 the number of changes, the consumer policies applied now, the keys that take effect after a restart and
 every validation problem from `problems()`.
 
-When the engine is not running, every subcommand answers with the reason instead of an error. For
-`async-compute.enabled: false` it prints `The Tuff compute engine is disabled in config/tuff.yml (async-compute.enabled: false).`
-followed by `Set it to true and restart the server to enable the shared worker pool.` A startup failure
-points at the `Tuff/Compute` log; very early in startup the state is "not initialized yet".
+When the engine is not running — a failed startup, or the short window during shutdown — every subcommand
+answers with the reason instead of an error. A startup failure points at the `Tuff/Compute` log; very early
+in startup the state is "not initialized yet".
 
 ## Metrics
 
@@ -131,32 +128,31 @@ counter set and the same wait/execution statistics. A consumer whose `activeTask
 
 ```
 lanes: platform 4/5 (3 busy, 1 idle) | virtual 12/64 (9 queued, 3 spilled)
-lane settings: virtual lane enabled, LOW on the virtual lane, NORMAL spills when saturated, max-concurrent 64, spill after 50 ms or 64 queued NORMAL tasks
 ```
+
+The settings line names where `LOW` runs, when `NORMAL` may spill, the lane limit and both spill triggers.
 
 - `platform live/limit` is `totalWorkers()` over `concurrencyLimit()`, with busy and idle workers in
   parentheses. `idle` here means platform workers without a gate permit; a worker blocked by the gate counts
   as idle.
 - `virtual running/limit` is tasks executing now over `max-concurrent`. `running == limit` means the lane is
   full and eligible work is waiting in the queue.
-- `virtual queued` is what the lane may claim right now: `LOW` entries when the lane serves `LOW`, plus
+- `virtual queued` is what the lane may claim right now: `LOW` entries plus
   `NORMAL` entries while the spill trigger is open. `NORMAL` work the platform lane can still take is not
   counted.
 - `virtual spilled` is cumulative since scheduler start, not a gauge. A growing number means `NORMAL` work
   was executed by the virtual lane because the platform lane was saturated; the task does not leave the
   queue and a platform worker may still claim it first.
-- With the lane disabled the right side reads `virtual disabled (LOW tasks use the platform workers)` and
-  the settings line says so.
 
 What to watch:
 
 | Signal | Meaning | Action |
 | --- | --- | --- |
 | `virtual running == limit` and `queued` stable or growing | The lane is the bottleneck | Raise `max-concurrent` only if the tasks really block (IO, waiting) and the downstream can take more concurrency; otherwise the queue is doing its job |
-| `spilled` rising under CPU-bound `NORMAL` work | CPU work is being picked up by virtual threads, which have no extra CPU parallelism | Add platform capacity (`workers.max-threads`/`threads`) or set `normal-spill: false`; do not treat the lane as extra cores |
+| `spilled` rising under CPU-bound `NORMAL` work | CPU work is being picked up by virtual threads, which have no extra CPU parallelism | Add platform capacity (`workers.max-threads`/`threads`) or raise `spill-wait-millis`/`spill-queue-depth`; do not treat the lane as extra cores |
 | Virtual tasks grow while `cpu` and tick times rise | Misrouted CPU work | Move that work to `NORMAL`/`HIGH` on the platform lane, or stop routing it to `LOW` |
 | `queued > 0` but `running < limit` | The pump cannot claim: usually the consumer's resolved limit is reached | Check `consumers`: `activeTasks` at `concurrencyLimit` stops both lanes for that consumer |
-| `virtual` counters all zero on a busy server | No `LOW` work and no spill condition | Expected for CPU-only workloads; check `low-priority`, `normal-spill`, `spill-wait-millis`, `spill-queue-depth` only if IO work exists |
+| `virtual` counters all zero on a busy server | No `LOW` work and no spill condition | Expected for CPU-only workloads; look at `spill-wait-millis` and `spill-queue-depth` only if blocking work exists |
 
 The overall queue wait includes tasks waiting for either lane; there is no separate per-lane latency
 histogram in `SchedulerMetrics`.
@@ -270,14 +266,14 @@ version.
 
 | Symptom | First knob | Then | Caveat |
 | --- | --- | --- | --- |
-| Queue grows, workers busy | `workers.max-threads` or `workers.threads` | `adaptive.enabled: true` with a matching `max-concurrency` | More workers than the processor budget only adds context switches |
+| Queue grows, workers busy | `workers.max-threads` or `workers.threads` | `adaptive.max-concurrency` and `target-utilization` | More workers than the processor budget only adds context switches |
 | Queue grows, workers idle | Consumer `max-concurrent` | `fair-share-weight` | A share is a cap, not a reservation; check which consumer is at its limit |
-| Background work starves | `scheduling.priority-aging`, `aging-interval-millis` | `max-aging-boost` | Aging lifts priority, it does not preempt running work |
+| Background work starves | `aging-interval-millis` | `max-aging-boost` | Aging lifts priority, it does not preempt running work |
 | One consumer monopolises turns | `weighted-fair` + weights | Per-consumer `max-concurrent` | Weights only order dispatch while both queues have work |
 | Rejections under bursts | `consumers.*.max-queued-tasks`, `queue.capacity` | Client-side shedding, `drop-oldest` for disposable work | Capacity is memory, not throughput; restart required to change it |
 | Stale work runs too late | `max-queue-wait-seconds` | `drop-oldest` for the consumer | Expiry granularity is the janitor tick, 10–100 ms |
 | Empty `LOW` task latency | `max-concurrent`/lane routing | Move latency-critical work to `CRITICAL`/`HIGH` on the platform lane | A virtual-thread start costs ~0.06–0.1 ms even on an idle lane; `idle-wait-millis` no longer caps platform latency |
-| Latency spikes at constant load | `adaptive.enabled` | `target-utilization`, `decrease-factor` | Adaptive needs `threads: -1` and only moves once per window |
+| Latency spikes at constant load | `adaptive.target-utilization` | `decrease-factor` | The controller only moves a pool sized automatically (`threads: -1`), once per window |
 | Pool shrinks too aggressively | `adaptive.decrease-factor` | `min-concurrency` | The floor is `max(min-concurrency, min-threads)` |
 | Need per-task detail | `metrics.jfr: true` | A JFR recording around the incident | JFR adds allocation only while events are enabled |
 
@@ -303,7 +299,7 @@ These are deliberate, with the technical reason:
   count equals the limit — 8 / 32 / 128 bodies at limits 8 / 32 / 128 — while the JVM platform thread count
   stays flat. The real bounds are `max-concurrent`, the resolved consumer limit (a share of that capacity, or
   an absolute count) and the downstream system the tasks block on.
-- **`HIGH` and `CRITICAL` never spill.** Only `LOW` (when the lane serves it) and saturated `NORMAL` can use
+- **`HIGH` and `CRITICAL` never spill.** Only `LOW` and saturated `NORMAL` can use
   the virtual lane.
 - **Lane settings are startup-only.** The lane is created with the scheduler; every `lanes.*` key needs a
   restart and the command shows the values the running engine was created with.
@@ -324,7 +320,8 @@ These are deliberate, with the technical reason:
   consumers registered on the fly; `consumers.<id>.overflow-policy` and an explicit `registerConsumer`
   policy take precedence for their ids.
 - **No built-in consumers.** No server subsystem submits to the pool in this build. The three consumer
-  sections in the template are example policies; a plugin must submit under its own id. The chunk system in
+  sections in the template are limits for ids a plugin may use; a plugin must submit under its own id. The
+  chunk system in
   particular stays on its own ordered-stream executors — see [Chunk system](chunk-system.md) for why its
   scheduling contract does not translate to this queue.
 - **No metrics exporter.** `/tuff` prints text and `SchedulerMetrics` returns an immutable snapshot;
@@ -339,7 +336,7 @@ These are deliberate, with the technical reason:
   lifecycle events are current.
 - **Latency averages are lifetime averages.** `throughputPerSecond` uses the configured window; the wait and
   execution means do not. Restarting resets both.
-- **Adaptive concurrency is off by default and needs automatic worker sizing.** With an explicit `threads`
+- **Adaptive concurrency needs automatic worker sizing.** With an explicit `threads`
   value the controller holds and reports `EXPLICIT_WORKER_COUNT`.
 - **Failed tasks are not adaptive samples.** Their timing says nothing about capacity.
 - **Weights are dispatch order, not CPU shares.** There is no bandwidth reservation and no guarantee of a

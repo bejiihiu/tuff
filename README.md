@@ -18,8 +18,12 @@ Folia internals are exactly the same as upstream. No renames, no "hidden" Folia.
 On top of that, Tuff ships:
 
 - its own server identity (`Brand-Name: Tuff`, `Brand-Id: kz.bejiihiu:tuff`, `tuff-bundler` / `tuff-paperclip` jars);
-- an update checker that talks to [our GitHub releases](https://github.com/bejiihiu/tuff/releases) instead of PaperMC's fill API;
-- bStats reporting disabled by default and pointed at Tuff's own service id, never another server's page. Set `bstats.plugin-id` in `config/tuff.yml` to enable it - see [`docs/bstats.md`](docs/bstats.md);
+- an update checker that asks [our GitHub releases](https://github.com/bejiihiu/tuff/releases) instead of PaperMC's fill API.
+  This is egress, so it is opt-out: `-Dtuff.disableVersionCheck=true` stops every request, and Paper's own
+  `update-checker.enabled` still gates the startup line - see [`docs/update-checker.md`](docs/update-checker.md);
+- bStats reporting pointed at Tuff's own service id, never another server's page. It is egress too, and the
+  shipped `bstats.plugin-id` is `0`, which means no request, no thread and no folder. Set the id in
+  `config/tuff.yml` to send data - see [`docs/bstats.md`](docs/bstats.md);
 - a home for new systems in the `kz.bejiihiu.tuff` package. That code lives in `tuff-server/src/main/java`, outside of the patch stack,
   so it never gets in the way of upstream updates.
 
@@ -89,21 +93,21 @@ Gradle properties (`GITHUB_TOKEN` under the hood).
 ## Tuff compute
 
 Tuff has a shared compute scheduler for CPU-bound work: priorities with aging, per-consumer quotas and
-fair-share weights, a bounded queue, an optional virtual-thread lane for blocking work, metrics and JFR.
+fair-share weights, a bounded queue, a virtual-thread lane for blocking work, metrics and JFR.
 Plugins reach it through `TuffCompute` and hand results back to the owning region with `ComputeHandoff`; the
-configuration lives in `config/tuff.yml`. Built-in consumers are not part of this build yet; `/tuff` shows
-the engine state and controls its JFR recording. The chunk system keeps its own ordered-stream executors —
+configuration lives in `config/tuff.yml`. The engine is not a switch: it starts with the server and every
+key in its section is a limit. The chunk system keeps its own ordered-stream executors —
 see [why](docs/compute/chunk-system.md). Start with [`docs/compute/`](docs/compute/README.md) and the
 server presets in [`tuning.md`](docs/compute/tuning.md).
 
 ## Thread management (UTMI)
 
 Tuff also has a unified thread layer: one registry of every execution pool, one CPU budget ledger, a
-central thread factory and one metrics view over the threads the server already runs. It is observe-only
-by default and does not change how Folia ticks regions or how the compute engine orders tasks.
-`region-execution.managed: true` raises the region pool to L2, where each tick body is accounted by the
-factory while the thread itself stays Folia's. The `/tuff threads` command lists the registered pools
-with their coverage level and the reason a pool is not managed yet; the configuration is the
+central thread factory and one metrics view over the threads the server already runs. It manages the
+region pool and the compute pool and observes the rest: Folia's tick threads keep their class and their
+scheduling, the compute engine keeps its queue and priorities, and each tick body is accounted by the
+factory while the thread stays Folia's. The `/tuff threads` command lists the registered pools
+with their coverage level and the reason a pool is not managed; the limits are the
 `thread-management` section of `config/tuff.yml`. Start with
 [`docs/utmi/`](docs/utmi/README.md): [architecture](docs/utmi/architecture.md),
 [configuration](docs/utmi/configuration.md), [coverage](docs/utmi/coverage.md),

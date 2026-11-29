@@ -40,7 +40,7 @@ untouched. Our own patches are appended after Folia's:
 | `tuff-server/paper-patches/features/0008-Tuff-rebrand.patch` | Paper server | brand fallback, bStats reporting wired to `config/tuff.yml` (see [bstats.md](bstats.md)), `TuffVersionFetcher` behind `/version` (see [update-checker.md](update-checker.md)) |
 | `tuff-server/paper-patches/features/0009-Tuff-bootstrap-the-compute-engine-and-its-command.patch` | Paper server | `CraftServer` bootstrap, `/tuff` in `PaperCommands` |
 | `tuff-server/minecraft-patches/features/0015-Tuff-drive-the-compute-engine-lifecycle.patch` | NMS | budget after region init, stop before the world save |
-| `tuff-server/minecraft-patches/features/0016-Tuff-account-region-tick-bodies.patch` | NMS | one call in Folia's region thread factory: the tick body is wrapped for accounting when `region-execution.managed` is on |
+| `tuff-server/minecraft-patches/features/0016-Tuff-account-region-tick-bodies.patch` | NMS | one call in Folia's region thread factory: the tick body is wrapped for accounting |
 | `tuff-server/minecraft-patches/features/0017-Tuff-check-updates-from-our-own-releases.patch` | NMS | the startup update line asks Tuff's GitHub releases instead of PaperMC's Folia build API |
 
 ## Before you start
@@ -246,7 +246,7 @@ rm -rf META-INF
 An empty list means the engine was dropped from the bundle — a build-config regression, not an
 upstream bug.
 
-### Smoke run, engine enabled
+### Smoke run
 
 Run it outside the repository; paperclip writes its cache and the world into the working directory
 (`/tmp/tuff-smoke` below, any scratch directory on Windows).
@@ -274,7 +274,7 @@ Done (...)! For help, type "help"
 Then from the console:
 
 - `tuff` — summary, lane line, queue, counters, settings; no stack traces.
-- `tuff compute consumers` — the example policies plus `default`.
+- `tuff compute consumers` — the shipped policies plus `default`.
 - `tuff compute jfr start` — refuses on the default config because `async-compute.metrics.jfr` is
   `false`; set it to `true` and restart to exercise the recording path.
 - `stop` — `Tuff compute stopped in N ms` before the world save, exit code 0, no
@@ -283,16 +283,6 @@ Then from the console:
 `./gradlew :tuff-server:runPaperclip` is an alternative launcher (working directory `run/` by default,
 `-Ppaper.runWorkDir=...` to change it). The `run*` tasks pin a JetBrains Runtime 25 toolchain, so they
 fail during configuration on a machine that only has a Temurin JDK; they do not create `eula.txt` either.
-
-### Smoke run, engine disabled
-
-Set `async-compute.enabled: false` in `config/tuff.yml`, start again, and check:
-
-- `Tuff compute is disabled in <file> (async-compute.enabled: false)` at startup;
-- `tuff` answers with that message instead of an error;
-- `jcmd <pid> Thread.print` shows no `Tuff Compute` threads — the engine must not allocate a pool when
-  it is off;
-- `stop` exits 0.
 
 ### Benchmark smoke
 
@@ -392,11 +382,12 @@ Then re-establish the baseline before you investigate:
 
 If tick times or latency got worse after an update:
 
-1. **Is it us at all?** Run the same jar with `async-compute.enabled: false`. Our patches stay, the
-   hooks turn into no-ops. Ticks still bad → the regression is upstream or the merge.
-2. **If disabled fixes it**, the engine or its hooks are implicated. Set `workers.threads` to a small
-   fixed value (`2`) and compare: unchanged with a tiny pool means the hooks or the budget call, not the
-   pool size.
+1. **Is it the engine's own work at all?** Run the same jar with `workers.threads: 1` and
+   `min-threads: 1`. The hooks stay, but the pool is a single worker and an adaptive shrink has nothing
+   to move. Ticks still bad → the regression is upstream, the merge, or the region path.
+2. **If the tiny pool fixes it**, the pool size or its budget is implicated. Compare `workers.threads`
+   pinned at `2` against automatic sizing at the same ceiling: unchanged with a tiny pool means the
+   hooks or the budget call, not the pool size.
 3. **Compare ticks and latency** with `/tps` and `/tuff` (queue wait, executed tasks, rejections). A pool
    that is too large shows up as `activeWorkers` at the limit with the queue empty and CPU high, not as
    a queue.
@@ -408,8 +399,8 @@ If tick times or latency got worse after an update:
    are reported to Folia, not fixed here.
 
 Keep the failing jar and its `config/tuff.yml` next to the report. The interesting fields are the
-`enabled:` line, the `processor budget ... (... region, ... chunk, ... IO)` line and the `lanes:` line
-from `tuff`.
+`state` and `pressure` lines, the `processor budget ... (... region, ... chunk, ... IO)` line and the
+`lanes:` line from `tuff`.
 
 ## Merge checklist
 
@@ -422,7 +413,6 @@ from `tuff`.
 - [ ] `git status` after `./rb.sh` shows only patches you meant to change
 - [ ] `./gradlew build` green, compute test results non-empty
 - [ ] paperclip jar exists; brand manifest and engine classes verified
-- [ ] smoke run: engine enabled, `/tuff`, clean stop, exit 0
-- [ ] smoke run: `async-compute.enabled: false`, no `Tuff Compute` threads
+- [ ] smoke run: `/tuff`, clean stop, exit 0
 - [ ] benchmark smoke not an order of magnitude off
 - [ ] CI `build` green on the branch (`gh workflow run build.yml --ref ver/26.3.x -R bejiihiu/tuff`)

@@ -90,16 +90,15 @@ A task must return a non-null value. Returning `null` is treated as a task bug a
 
 | Priority | Use it for | Cost of getting it wrong |
 | --- | --- | --- |
-| `LOW` | Blocking or IO-bound work that may wait, speculative prefetch, cache warm-up | Routed to the virtual lane when it is enabled; never use `LOW` for CPU-bound work. Too much `LOW` also wastes the lane |
+| `LOW` | Blocking or IO-bound work that may wait, speculative prefetch, cache warm-up | Routed to the virtual lane; never use `LOW` for CPU-bound work. Too much `LOW` also wastes the lane |
 | `HIGH` | Work that gates region progress: a block decision, a spawn decision | Too much `HIGH` makes `NORMAL` behave like `LOW` |
 | `NORMAL` | Ordinary compute work; the default | — |
 | `CRITICAL` | Work a player is actively waiting for right now | A flood of `CRITICAL` degrades scheduling into FIFO and defeats aging |
 
 Priority orders *dispatch within a lane*. It does not preempt a running task, does not reserve a worker, and
-does not override consumer quotas or fair-share weights. `LOW` is routed to the virtual lane when
-`lanes.virtual.low-priority` is true and stays on the platform lane otherwise; aging changes the order of
-work inside a lane, it never moves a `LOW` task onto the platform lane. `HIGH` and `CRITICAL` never spill.
-`NORMAL` may spill only while the platform lane is saturated and a spill threshold is met.
+does not override consumer quotas or fair-share weights. `LOW` always runs on the virtual lane; aging changes
+the order of work inside a lane, it never moves a `LOW` task onto the platform lane. `HIGH` and `CRITICAL`
+never spill. `NORMAL` may spill only while the platform lane is saturated and a spill threshold is met.
 
 ## Consumers
 
@@ -147,7 +146,7 @@ absolute limit is a fixed count across both lanes; if the capacity is smaller, t
 and a bigger capacity does not widen it.
 
 `registerConsumer` replaces an existing policy with the same id, which makes plugin enable/disable cycles
-safe. `unregisterConsumer(id)` cancels queued work of that consumer with `CONSUMER_DISABLED`; tasks that
+safe. `unregisterConsumer(id)` cancels queued work of that consumer with `CONSUMER_UNREGISTERED`; tasks that
 already started are not cancelled — they run to completion and their future completes with the produced
 value, because workers are never interrupted. `updateConsumerPolicy(id, policy)` requires the consumer to be
 registered and applies the new limits from the moment it returns.
@@ -174,12 +173,10 @@ Refusals throw from the submission call, not from the future:
 | --- | --- | --- |
 | `ComputeRejectedException` | `QUEUE_FULL` | Shed, retry later, or lower the submission rate |
 | | `CONSUMER_QUEUE_FULL` | The consumer's own bound; back off for that consumer |
-| | `CONSUMER_DISABLED` | The config disabled this consumer |
 | | `CONSUMER_UNKNOWN` | Dynamic registration is off and the id is not configured |
 | | `TASK_TYPE_NOT_ALLOWED` | The consumer's allowed types do not include this one |
 | | `PRIORITY_NOT_ALLOWED` | Priority outranks the consumer's maximum |
-| | `SCHEDULER_DISABLED` | The engine is disabled in `config/tuff.yml` |
-| `ComputeShutdownException` | — | The scheduler is not running or is shutting down; do not retry |
+| `ComputeShutdownException` | - | The scheduler is not running or is shutting down; do not retry |
 
 A rejection is a normal, recoverable outcome and the caller keeps ownership of the task: nothing was
 queued, no slot was consumed, and the task will never run.
@@ -218,7 +215,7 @@ self.set(handle);
 
 Workers are never interrupted, so `Thread.currentThread().isInterrupted()` is not a cancellation signal here;
 the handle flag is the only one. Consumer removal is narrower than a task cancel: only work that has not
-started is cancelled with `CONSUMER_DISABLED`, while running work finishes and delivers its result.
+started is cancelled with `CONSUMER_UNREGISTERED`, while running work finishes and delivers its result.
 
 Cancelling the future is equivalent: `future.cancel(true)` routes to `handle.cancel()` and never interrupts
 the worker. After cancellation `future.isCancelled()` is `true`, and `get()`/`join()` throw the
@@ -369,12 +366,10 @@ Queued tasks and futures survive a plugin disable. Cancel handles in `onDisable`
 ## When the engine is unavailable
 
 On a server the engine is either installed and running or absent. `TuffCompute.scheduler()` is empty when
-`async-compute.enabled` is false (the bootstrap creates no engine at all), when startup failed, or before
-the bootstrap ran. Decide at `onEnable` whether the plugin can work without it. `/tuff` reports which of
-those states the server is in.
+startup failed, when the engine has not started yet, or during shutdown. Decide at `onEnable` whether the
+plugin can work without it. `/tuff` reports which of those states the server is in.
 
-If you construct a scheduler yourself (an embedder or a test), a scheduler created with `enabled: false`
-also refuses submissions with `ComputeRejectedException` `SCHEDULER_DISABLED`.
+There is no configuration that creates a server without the engine: `config/tuff.yml` carries limits only.
 
 Fallback pattern:
 

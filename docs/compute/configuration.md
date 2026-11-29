@@ -6,7 +6,6 @@ one-to-one onto `ComputeSettings`.
 
 ```yaml
 async-compute:
-  enabled: true
   workers: { ... }
   queue: { ... }
   scheduling: { ... }
@@ -30,6 +29,11 @@ Rules that apply to the whole file:
   `250` milliseconds).
 - `-1` means "let the scheduler choose" where the key documents it.
 
+Every value in this section is a limit, a window, a threshold or a weight. The engine itself is not
+configurable: it starts with the server, collects metrics, steers concurrency with the adaptive controller,
+steals work, ages priorities and runs both lanes. The only switch left is `metrics.jfr`, plus the network
+consents that do not live in this section (`bstats.plugin-id`, the update checker).
+
 ## Reload semantics
 
 `/tuff compute reload` (or `/tuff reload`) re-reads the file through `TuffComputeConfig#reload()`, which
@@ -38,14 +42,14 @@ publishes an immutable snapshot and logs every problem. The command prints the s
 
 A live pool adopts very little. The bootstrap compares the previous and the updated effective policy of
 every consumer that is **already registered on the engine** and calls
-`AsyncComputeScheduler#updateConsumerPolicy` for the ones that differ. Everything else — `enabled`,
-`workers.*`, `queue.capacity`, `scheduling.*`, `metrics.*`, `adaptive.*`, `lanes.*`, `relief.*`,
+`AsyncComputeScheduler#updateConsumerPolicy` for the ones that differ. Everything else — `workers.*`,
+`queue.capacity`, `scheduling.*`, `metrics.*`, `adaptive.*`, `lanes.*`, `relief.*`,
 `shutdown-grace-seconds` — is
 reported as `takes effect after a restart`. Consumer overrides for ids that are not registered yet are not
 applied either: dynamic registration reads the policy from the engine's startup snapshot, so a new consumer
 gets its new limits only after a restart. Such an override is not added to the deferred list either.
 
-The loader's `ConfigDiff` marks the same startup-only set (`enabled`, `workers.*`, `queue.capacity`,
+The loader's `ConfigDiff` marks the same startup-only set (`workers.*`, `queue.capacity`,
 `scheduling.*`, `metrics.*`, `adaptive.*`, `lanes.*`, `relief.*`, `shutdown-grace-seconds`,
 `allow-dynamic-registration`), so the log line and the command agree. `queue.overflow-policy` and the
 policies of already registered consumers are the only keys a reload applies to the running engine.
@@ -61,22 +65,12 @@ Compute configuration was not reloaded, the scheduler keeps its previous setting
 Compute config: async-compute.workers.threads: expected a whole number, got 'many'; using -1
 ```
 
-## `async-compute`
-
-| Key | Type | Default | Allowed | Effect | Restart |
-| --- | --- | --- | --- | --- | --- |
-| `enabled` | boolean | `true` | `true`/`false` | Master switch. `false` reads and validates the file but creates no engine: no worker, janitor, adaptive, virtual pump or sampler thread, nothing installed, `TuffCompute.scheduler()` empty, submissions unavailable. `/tuff` explains that the engine is disabled | yes |
-
-With `enabled: false` there is no scheduler object at all: `TuffCompute.scheduler()` is empty, no engine
-thread exists, and `/tuff` answers with the disabled explanation. The file is still read and validated, so
-problems appear in the log and in `problems()`.
-
 ## `async-compute.workers`
 
 | Key | Type | Unit | Default | Allowed | Effect | Restart |
 | --- | --- | --- | --- | --- | --- | --- |
 | `threads` | integer | threads | `-1` | `-1` or `>= 1` | Fixed worker count, or automatic sizing. Must not exceed `max-threads` when both are set | yes |
-| `min-threads` | integer | threads | `2` | `>= 1` | Workers kept alive while idle; also the floor of automatic sizing and the static autoscaler | yes |
+| `min-threads` | integer | threads | `2` | `>= 1` | Workers kept alive while idle; also the floor of automatic sizing and of the adaptive limit | yes |
 | `max-threads` | integer | threads | `-1` | `-1` or `>= min-threads` | Hard ceiling. `-1` resolves to the processor budget, never below `min-threads` | yes |
 | `keep-alive-seconds` | number | seconds | `30` | `> 0` | How long an idle worker above the floor waits before it exits | yes |
 | `thread-name-prefix` | string | — | `"Tuff Compute Worker"` | non-blank | Thread name prefix, used verbatim in dumps and profilers | yes |
@@ -113,10 +107,11 @@ network reserve already own part of the machine. The server resolves it with `Co
 applies it through `AsyncComputeScheduler#applyProcessorBudget(int)`; until that call, an engine uses
 `Runtime.availableProcessors()` as the budget. Do not read the table above as "cores"; it is the budget.
 
-When workers are automatic and adaptive concurrency is off, the pool grows on demand (one worker per
-submission that finds a backlog and no idle worker, plus a janitor reconciliation every tick) and shrinks
-back to `min-threads` after `keep-alive-seconds`. An explicit `threads` pins both the count and the
-adaptive controller.
+With automatic sizing the adaptive controller owns the pool size. It raises the limit when the pool stays
+saturated and shrinks it after latency pressure or three idle windows, and the pool follows that limit: one
+worker per admitted task, up to the limit, with idle workers above the floor retiring after
+`keep-alive-seconds`. An explicit `threads` pins both the worker count and the limit; the controller is
+still running, but the pool is fixed, so it has nothing to move.
 
 The server starts the engine before the region scheduler exists, so the first budget is provisional. With an
 automatic worker count the pool is created **empty** and spawned once, when the real budget arrives right after
@@ -140,8 +135,6 @@ bound the scheduler refuses or evicts, it never blocks. See
 | Key | Type | Unit | Default | Allowed | Effect | Restart |
 | --- | --- | --- | --- | --- | --- | --- |
 | `strategy` | enum | — | `weighted-fair` | `weighted-fair`, `priority`, `fifo` | How the next task is chosen. See below | yes |
-| `work-stealing` | boolean | — | `false` | `true`/`false` | Idle workers may scan consumer streams from a rotating index instead of normal selection | yes |
-| `priority-aging` | boolean | — | `true` | `true`/`false` | Waiting tasks gain effective priority levels | yes |
 | `aging-interval-millis` | number | ms | `1000` | `> 0` | Wait per aging step | yes |
 | `max-aging-boost` | integer | levels | `3` | `>= 1` | Maximum levels a task may gain; capped at `CRITICAL` | yes |
 | `idle-wait-millis` | number | ms | `50` | `> 0` | How long an idle worker waits before it rechecks the queue. A submission signals an idle worker directly, so this is not a latency cap | yes |
@@ -152,13 +145,16 @@ bound the scheduler refuses or evicts, it never blocks. See
 | `priority` | Strictly highest effective priority first. Weights are ignored |
 | `fifo` | Submission order only. Priority, aging and weight are ignored. Benchmark baseline |
 
-`work-stealing: true` is not a different queue: all tasks already live in one shared structure. It only
-changes how a worker with no admissible head scans the streams. Leave it off unless a benchmark shows a
-gain.
+Two behaviours are not configurable. Every waiting task ages: after `aging-interval-millis` it gains one
+effective priority level, up to `max-aging-boost`, so `LOW` work still runs under sustained `NORMAL` load.
+And an idle worker that finds no admissible head may scan the consumer streams from a rotating index
+instead of waiting for the head of the queue to become runnable. Work stealing is not a second queue — all
+tasks live in one shared structure — it only changes how a worker with nothing to claim looks for work.
 
 ## `async-compute.consumers`
 
-`consumers` holds the defaults, per-consumer overrides, and the dynamic registration switch.
+`consumers` holds the defaults, per-consumer overrides, and the dynamic registration rule. A consumer has no
+off switch: it is registered on the engine or it is not, and unregistering one cancels its queued work.
 
 ```yaml
 consumers:
@@ -180,7 +176,6 @@ inherited from `default`.
 
 | Key | Type | Unit | Default in `default` | Allowed | Effect |
 | --- | --- | --- | --- | --- | --- |
-| `enabled` | boolean | — | `true` | `true`/`false` | A disabled consumer rejects every submission with `CONSUMER_DISABLED` but keeps its metrics |
 | `max-concurrent` | integer or fraction | tasks / capacity share | `-1` | `-1`, `>= 1`, or `(0.0, 1.0]` | Concurrency limit. Whole number = absolute; decimal point = share of the current execution capacity. `-1` = the whole execution capacity |
 | `fair-share-weight` | number | ratio | `1.0` | finite `> 0` | Dispatch weight under `weighted-fair`; `2.0` gets about twice the turns of `1.0` |
 | `max-queued-tasks` | integer | tasks | `-1` | `-1` or `>= 0` | Per-consumer queue bound. `-1` = only the global capacity applies |
@@ -191,12 +186,12 @@ inherited from `default`.
 quarter of the execution capacity. `4.0` is read as a fraction, fails validation, and falls back.
 
 A share is resolved against the **current execution capacity**: platform workers plus
-`lanes.virtual.max-concurrent` when the virtual lane is enabled. It therefore follows adaptive resizing and
+`lanes.virtual.max-concurrent`. It therefore follows adaptive resizing and
 includes the lane permits, and it is always at least one task. It is a cap, not a reservation.
 
 An absolute value is exactly that many slots across both lanes and is not capped by the capacity. If the
 capacity is smaller, the lanes cannot fill every slot; a larger capacity does not widen the absolute limit.
-With the lane on, 8 workers and `max-concurrent: 64`, the capacity is 72, so `0.5` resolves to 36 and
+With 8 workers and `max-concurrent: 64`, the capacity is 72, so `0.5` resolves to 36 and
 `absolute(3)` stays 3.
 
 These policy keys are the only configuration a live reload can change, and only for consumers that are
@@ -206,12 +201,10 @@ the engine's startup snapshot, so it needs a restart.
 ### Shipped consumer sections
 
 The template ships three **example policies**: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
-`ai-computation` (`0.20`). They are not integrations. Nothing in this build submits under those ids; the
-sections only predefine limits for a plugin (or a later subsystem) that chooses the same id. The engine
+`ai-computation` (`0.20`). They are not integrations. Nothing in the server submits under those ids; the
+sections only predefine limits for a plugin that chooses the same id. The engine
 registers every configured override at start, so such a consumer inherits the section automatically, and a
-section nobody uses costs nothing but can be deleted.
-
-No built-in consumer exists in this build for any server subsystem. Treat these three ids as placeholders
+section nobody uses costs nothing but can be deleted. Treat the three ids as placeholders
 to copy, rename or remove.
 
 One consumer is registered by the engine itself: **`region-relief`**, the path an overloaded region uses to
@@ -225,16 +218,13 @@ The relief path is fully documented on [its own page](region-relief.md); this ta
 
 | Key | Type | Default | Allowed | Effect | Restart |
 | --- | --- | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | `true`/`false` | Offload relief work. `false` runs every submission inline and holds no core back from pressure | yes |
 | `max-in-flight-per-region` | integer | `8` | `>= 1` | Accepted relief requests one region may have outstanding; the next one runs inline | yes |
-| `reserved-cores` | integer | `1` | `>= 0` | Worker-equivalents the pool keeps for relief under tick pressure and while idle; only applied while `enabled`, and capped by `max-threads` | yes |
-| `consumer.enabled` | boolean | `true` | `true`/`false` | Whether the `region-relief` consumer accepts work | yes |
+| `reserved-cores` | integer | `1` | `>= 0` | Worker-equivalents the pool keeps for relief. They are added to the pool's floor (`min-threads + reserved-cores`), so keep-alive retirement and an adaptive shrink cannot take them away; capped by `max-threads` | yes |
 | `consumer.max-concurrent` | integer or fraction | `0.25` | `-1`, `>= 1`, or `(0.0, 1.0]` | Relief share of the execution capacity | yes |
 | `consumer.fair-share-weight` | number | `0.5` | finite `> 0` | Dispatch weight against other consumers | yes |
 | `consumer.max-queued-tasks` | integer | `64` | `-1` or `>= 0` | Relief queue bound | yes |
 | `consumer.overflow-policy` | enum | `reject` | `reject`, `drop-oldest` | Overflow behaviour. `reject` is the only sensible value: a stale relief result is worthless | yes |
 | `consumer.max-queue-wait-seconds` | number | `2` | `>= 0` | Accepted relief work that waits longer is cancelled and rerun inline | yes |
-| `trigger.enabled` | boolean | `false` | `true`/`false` | Open relief windows for an overrunning region. Off costs one flag check per tick; also needs `enabled` | yes |
 | `trigger.overrun-millis` | integer | `40` | `>= 1` | Body duration, or start lag past the deadline, that counts as an overrun | yes |
 | `trigger.enter-overruns` | integer | `3` | `>= 1` | Consecutive overrun bodies that open a window | yes |
 | `trigger.exit-calm-ticks` | integer | `6` | `>= 1` | Consecutive calm bodies that close an open window | yes |
@@ -247,20 +237,18 @@ The relief path is fully documented on [its own page](region-relief.md); this ta
 
 | Key | Type | Unit | Default | Allowed | Effect | Restart |
 | --- | --- | --- | --- | --- | --- | --- |
-| `enabled` | boolean | — | `true` | `true`/`false` | Counters, gauges and histograms. When false, snapshots report zero counters and gauges, and no sampler thread runs | yes |
-| `jfr` | boolean | — | `false` | `true`/`false` | Emit `tuff.compute.*` JFR events. Independent of `enabled` | yes |
+| `jfr` | boolean | — | `false` | `true`/`false` | Emit `tuff.compute.*` JFR events. Costs one field read per submission and per execution | yes |
 | `throughput-window-seconds` | number | seconds | `10` | `> 0` | Window for `throughputPerSecond()`. Queue-wait and execution averages are lifetime averages, not windowed | yes |
-| `sample-cpu` | boolean | — | `true` | `true`/`false` | Sample process CPU load for `cpuUtilization()`. Requires `enabled: true` | yes |
 | `sample-interval-seconds` | number | seconds | `1` | `> 0` | Gauge sampling interval, and the base for the janitor tick (clamped to 10–100 ms), which sets expiry precision | yes |
 
-`sample-cpu` is the **process** CPU load, not pool utilisation: tick threads, GC and JIT are included.
-`adaptive` uses the same probe for its CPU guard regardless of this key.
+Counters, gauges and histograms are always collected: a disabled metrics collector is not a state the engine
+has. The CPU estimate behind `cpuUtilization()` also always runs, and it is the **process** CPU load, not pool
+utilisation — tick threads, GC and JIT are included. `adaptive` uses the same probe for its CPU guard.
 
 ## `async-compute.adaptive`
 
 | Key | Type | Default | Allowed | Effect | Restart |
 | --- | --- | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | `true`/`false` | Let the controller move the concurrency limit. Requires `threads: -1`; an explicit worker count pins the limit | yes |
 | `min-concurrency` | integer | `1` | `>= 1` | Floor, raised to at least `min-threads` | yes |
 | `max-concurrency` | integer | `-1` | `-1` or `>= min-concurrency` | Ceiling, capped by the worker ceiling. `-1` = worker ceiling | yes |
 | `sample-window-seconds` | number | `5` | `> 0` | Aggregation window; the decision interval is `max(window, 1 s)` | yes |
@@ -269,21 +257,20 @@ The relief path is fully documented on [its own page](region-relief.md); this ta
 | `decrease-factor` | number | `0.5` | `(0.0, 1.0)` | Multiplicative shrink: `ceil(limit * (1 - factor))`, at least one slot | yes |
 | `target-utilization` | number | `0.9` | `(0.0, 1.0]` | Estimated utilisation required before growth | yes |
 
-The controller treats failed tasks as non-samples, never grows when process CPU is at or above 90%, and
-shrinks on latency pressure or after three idle windows. Full decision logic is in
+The controller always steers and is the only writer of the pool size. It only moves a pool sized
+automatically (`threads: -1`); an explicit worker count pins the pool, and the numbers below then have no
+effect. The controller treats failed tasks as non-samples, never grows when process CPU is at or above 90%,
+and shrinks on latency pressure or after three idle windows. Full decision logic is in
 [Architecture § Autoscaling](architecture.md#autoscaling).
 
 ## `async-compute.lanes.virtual`
 
-The platform lane is the worker pool configured under `workers`. This section configures the optional
-virtual lane. Every key here is engine wiring and needs a restart; `/tuff` prints the values the running
-engine was created with.
+The platform lane is the worker pool configured under `workers`. This section configures the virtual lane,
+which always exists: it runs `LOW` work and lets saturated `NORMAL` work spill onto it. Every key here is
+engine wiring and needs a restart; `/tuff` prints the values the running engine was created with.
 
 | Key | Type | Unit | Default | Allowed | Effect |
 | --- | --- | --- | --- | --- | --- |
-| `enabled` | boolean | — | `true` | `true`/`false` | Create the virtual lane. `false` starts no pump and no virtual thread; `LOW` falls back to the platform workers, the pre-lane behaviour |
-| `low-priority` | boolean | — | `true` | `true`/`false` | Route `LOW` to the virtual lane. `false` keeps `LOW` on the platform workers while the lane still exists for `NORMAL` spill |
-| `normal-spill` | boolean | — | `true` | `true`/`false` | Allow saturated `NORMAL` work to spill onto the virtual lane. `HIGH` and `CRITICAL` never spill |
 | `max-concurrent` | integer | tasks | `64` | `>= 1` | Hard limit of virtual tasks executing at the same time, independent of the worker count. Not a CPU reservation |
 | `spill-wait-millis` | number | ms | `50` | `>= 0` | How long the oldest queued `NORMAL` task must have waited before `NORMAL` work is eligible to spill. `0` makes any queued `NORMAL` task eligible as soon as the platform lane is saturated |
 | `spill-queue-depth` | integer | tasks | `64` | `>= 0` | `NORMAL` queue depth at which spill becomes eligible regardless of the wait. `0` disables the depth trigger, leaving `spill-wait-millis` as the only condition |
@@ -291,21 +278,15 @@ engine was created with.
 Spill requires the platform lane to be saturated (`activeWorkers >= concurrencyLimit`) and at least one
 `NORMAL` task queued. The depth and wait triggers are OR-ed. `max-concurrent` bounds running virtual tasks,
 not queued ones: when every permit is held, tasks wait in the same bounded queue, so capacity, expiry and
-overflow policy still apply. `LOW` never moves to the platform workers while the lane serves it. `NORMAL`
-spill is additional eligibility, not a move: the platform mask still includes `NORMAL`, so a spilled task can
-be claimed by whichever lane gets to it first.
+overflow policy still apply. `LOW` never moves to the platform workers. `NORMAL` spill is additional
+eligibility, not a move: the platform mask still includes `NORMAL`, so a spilled task can be claimed by
+whichever lane gets to it first. `HIGH` and `CRITICAL` never spill.
 
 The lane never changes the platform pool size, the processor budget or adaptive concurrency, and virtual
 threads add no CPU parallelism. Consumer quotas are shared: a running virtual task holds a consumer slot and
 counts towards that consumer's resolved limit. Because a relative limit is resolved against platform workers
 plus these lane permits, one consumer can fill up to `max-concurrent` virtual slots while platform work
 continues; `absolute(N)` and `max-concurrent` still bound it. The lane cannot be used to bypass a policy.
-
-| Scenario | `LOW` | `NORMAL` |
-| --- | --- | --- |
-| `enabled: false` | platform | platform, no spill |
-| `low-priority: false`, `normal-spill: true` | platform | spill when saturated and a threshold is met |
-| `low-priority: true`, `normal-spill: false` | virtual lane | platform, never spills |
 
 ## `async-compute.shutdown-grace-seconds`
 
@@ -377,7 +358,6 @@ async-compute:
     capacity: 16384
   scheduling:
     strategy: weighted-fair
-    priority-aging: true
     aging-interval-millis: 1000
     max-aging-boost: 3
   consumers:
@@ -391,7 +371,6 @@ async-compute:
     throughput-window-seconds: 30
     jfr: true
   adaptive:
-    enabled: true
     min-concurrency: 4
     max-concurrency: 24
     target-utilization: 0.85
@@ -411,7 +390,6 @@ async-compute:
     max-threads: 4
   scheduling:
     strategy: priority
-    priority-aging: true
     aging-interval-millis: 2000
     max-aging-boost: 2
   consumers:
@@ -423,4 +401,5 @@ async-compute:
 ```
 
 Every consumer inherits the policy, so stale work is replaced instead of piling up. An explicit `threads`
-value disables adaptive concurrency; `max-concurrency` in the adaptive section would have no effect.
+value pins the pool, so the adaptive controller has nothing to resize and the whole `adaptive` section has no
+effect.
