@@ -380,8 +380,20 @@ public final class KairosScheduler extends Scheduler {
     /** Longest wait between a tick deadline and its permit grant, best effort. */
     private volatile long leaseQueuedMaxNanos;
 
+    /** Region whose queued wait set {@link #leaseQueuedMaxNanos}, or {@code -1}. Best effort. */
+    private volatile long leaseQueuedWorstRegion = -1L;
+
     /** Longest wait between a permit grant and the tick start, best effort. */
     private volatile long leaseParkedMaxNanos;
+
+    /** Region whose parked wait set {@link #leaseParkedMaxNanos}, or {@code -1}. Best effort. */
+    private volatile long leaseParkedWorstRegion = -1L;
+
+    /**
+     * Where the two edge events go. Production commits them to JFR; a test swaps in a recorder so the
+     * supervisor's call path is pinned without starting a recording.
+     */
+    private volatile KairosEventRecorder eventRecorder = JfrKairosEventRecorder.INSTANCE;
 
     /**
      * Bounded ring of the latest measured waits. Written on the tick path, read by the command; both
@@ -701,6 +713,18 @@ public final class KairosScheduler extends Scheduler {
     }
 
     /**
+     * Sends the two edge events to a recorder instead of JFR.
+     *
+     * <p>Only a test uses this: it pins the exact call the supervisor makes for a lease timeout and for
+     * an overdue queue without starting a recording and parsing a dump.
+     *
+     * @param recorder where the edge events go, never {@code null}
+     */
+    void recordEventsTo(final KairosEventRecorder recorder) {
+        this.eventRecorder = Objects.requireNonNull(recorder, "recorder");
+    }
+
+    /**
      * Takes one consistent snapshot of this fund.
      *
      * <p>The queue walk happens under {@link #scheduleLock}; the queues hold at most one entry per
@@ -885,7 +909,9 @@ public final class KairosScheduler extends Scheduler {
         // maxima and the ring first, so the cheapest reader never sees a new maximum next to an
         // already cleared history
         this.leaseQueuedMaxNanos = 0L;
+        this.leaseQueuedWorstRegion = -1L;
         this.leaseParkedMaxNanos = 0L;
+        this.leaseParkedWorstRegion = -1L;
         for (int index = 0; index < LEASE_RING_SIZE; index++) {
             this.leaseRing.set(index, null);
         }
@@ -1615,9 +1641,11 @@ public final class KairosScheduler extends Scheduler {
             this.leaseGrants.increment();
             if (queued > this.leaseQueuedMaxNanos) {
                 this.leaseQueuedMaxNanos = queued;
+                this.leaseQueuedWorstRegion = regionId(tick.tick);
             }
             if (parked > this.leaseParkedMaxNanos) {
                 this.leaseParkedMaxNanos = parked;
+                this.leaseParkedWorstRegion = regionId(tick.tick);
             }
             this.recordLeaseSample(tick.tick, now, queued, parked);
             final long timeout = TimeUnit.MILLISECONDS.toNanos(this.kernel.leaseTimeoutMillis());
@@ -2348,9 +2376,15 @@ public final class KairosScheduler extends Scheduler {
                 quiet
             );
         }
-        KairosQueuedOverdueEvent.emit(
-            oldestRegion, ageMillis, overdue, liveNow, this.maxThreads, saturated
-        );
+        this.eventRecorder.queuedOverdue(new KairosEventRecorder.QueuedOverdue(
+            oldestRegion,
+            oldestAge,
+            this.observedPeriodNanos,
+            overdue,
+            liveNow,
+            this.maxThreads,
+            saturated
+        ));
         return overdue;
     }
 
@@ -2402,10 +2436,17 @@ public final class KairosScheduler extends Scheduler {
             this.maxThreads,
             quiet
         );
-        KairosLeaseWaitEvent.emit(
-            queuedMillis, parkedMillis, grants, timeouts,
-            TimeUnit.NANOSECONDS.toMillis(threshold), this.live.get()
-        );
+        this.eventRecorder.leaseWait(new KairosEventRecorder.LeaseWait(
+            this.leaseQueuedWorstRegion,
+            this.leaseParkedWorstRegion,
+            this.leaseQueuedMaxNanos,
+            this.leaseParkedMaxNanos,
+            threshold,
+            this.observedPeriodNanos,
+            grants,
+            timeouts,
+            this.live.get()
+        ));
     }
 
     /**

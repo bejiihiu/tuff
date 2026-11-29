@@ -68,7 +68,7 @@ class KairosCommandReportTest {
             .warnings(2L, 1L)
             .build();
 
-        final List<String> lines = KairosReport.overview("KAIROS", 2, snapshot);
+        final List<String> lines = KairosReport.overview("KAIROS", 2, -1, snapshot);
 
         assertTrue(lines.stream().anyMatch(
             line -> line.contains("ticks: executed 9120, affinity hits 214, misses 3, steals 3")
@@ -236,20 +236,31 @@ class KairosCommandReportTest {
 
     @Test
     void aWorkStealingServerIsToldTheThreadCountIsLive() {
-        final List<String> lines = KairosReport.overview("WORK_STEALING", 4, null);
+        final List<String> lines = KairosReport.overview("WORK_STEALING", 4, 2, null);
 
         final String text = String.join("\n", lines);
-        assertTrue(text.contains("configured region threads: 4"), text);
+        assertTrue(text.contains("region threads: 4 (paper-global.yml threaded-regions.threads)"), text);
+        assertTrue(text.contains("configured region-execution.threads: 2 (tuff.yml"), text);
         assertTrue(text.contains("applied live by the work stealing scheduler"), text);
         assertFalse(text.contains("needs a restart"), text);
     }
 
     @Test
-    void edfKeepsTheRestartSentenceBecauseItCannotBeResized() {
-        final List<String> lines = KairosReport.overview("EDF", -1, null);
+    void theReportNamesTheLiveSourceAndNotTheBudgetKey() {
+        final List<String> lines = KairosReport.overview("EDF", 4, -1, null);
 
         final String text = String.join("\n", lines);
-        assertTrue(text.contains("configured region threads: unknown (automatic)"), text);
+        assertTrue(text.contains("region threads: 4 (paper-global.yml threaded-regions.threads)"), text);
+        assertFalse(text.contains("unknown (automatic)"), text);
+        assertFalse(text.contains("configured region-execution.threads"), text);
+    }
+
+    @Test
+    void edfKeepsTheRestartSentenceBecauseItCannotBeResized() {
+        final List<String> lines = KairosReport.overview("EDF", -1, -1, null);
+
+        final String text = String.join("\n", lines);
+        assertTrue(text.contains("region threads: automatic (paper-global.yml threaded-regions.threads)"), text);
         assertTrue(text.contains("a change needs a restart"), text);
     }
 

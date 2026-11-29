@@ -44,19 +44,20 @@ class KairosReportTest {
 
     @Test
     void edfWorkStealingAndUnknownSayThereIsNoFundTelemetry() {
-        final List<String> edf = KairosReport.overview("EDF", 2, null);
+        final List<String> edf = KairosReport.overview("EDF", 2, -1, null);
         assertEquals("Tuff scheduler: EDF", edf.get(0));
         assertTrue(edf.stream().anyMatch(line -> line.contains("no fund telemetry")));
-        assertTrue(edf.stream().anyMatch(line -> line.contains("configured region threads: 2")));
+        assertTrue(edf.stream().anyMatch(line -> line.contains(
+            "region threads: 2 (paper-global.yml threaded-regions.threads)")));
 
-        final List<String> workStealing = KairosReport.overview("WORK_STEALING", -1, null);
+        final List<String> workStealing = KairosReport.overview("WORK_STEALING", -1, -1, null);
         assertEquals("Tuff scheduler: WORK_STEALING", workStealing.get(0));
         assertTrue(workStealing.stream().anyMatch(line -> line.contains("no fund telemetry")));
 
-        final List<String> unknown = KairosReport.overview(null, -1, null);
+        final List<String> unknown = KairosReport.overview(null, -1, -1, null);
         assertEquals("Tuff scheduler: unknown", unknown.get(0));
 
-        final List<String> notStarted = KairosReport.overview("KAIROS", 2, null);
+        final List<String> notStarted = KairosReport.overview("KAIROS", 2, -1, null);
         assertTrue(notStarted.get(0).contains("not started"), notStarted.get(0));
     }
 
@@ -69,7 +70,7 @@ class KairosReportTest {
         this.awaitLive(1);
         final KairosSnapshot snapshot = this.scheduler.snapshot();
 
-        final List<String> lines = KairosReport.overview("KAIROS", 1, snapshot);
+        final List<String> lines = KairosReport.overview("KAIROS", 1, -1, snapshot);
         assertEquals("Tuff scheduler: Kairos (experimental) - status: ok", lines.get(0));
         assertTrue(lines.stream().anyMatch(line -> line.contains("fund: min 1, live 1, target 1, max 4")));
         assertTrue(lines.stream().anyMatch(line -> line.contains("(elastic); ceiling source")));
@@ -87,7 +88,7 @@ class KairosReportTest {
         this.scheduler.start();
         this.awaitLive(2);
 
-        final List<String> lines = KairosReport.overview("KAIROS", 2, this.scheduler.snapshot());
+        final List<String> lines = KairosReport.overview("KAIROS", 2, -1, this.scheduler.snapshot());
         assertTrue(lines.get(0).contains("status: degraded"), lines.get(0));
         assertTrue(lines.stream().anyMatch(line -> line.contains("degraded: NO_HEADROOM")));
         assertTrue(lines.stream().anyMatch(line -> line.contains("supervisor: off (no headroom above the floor)")));
@@ -100,7 +101,7 @@ class KairosReportTest {
         this.scheduler.start();
         this.awaitLive(2);
 
-        final List<String> lines = KairosReport.overview("KAIROS", 2, this.scheduler.snapshot());
+        final List<String> lines = KairosReport.overview("KAIROS", 2, -1, this.scheduler.snapshot());
         assertTrue(lines.stream().anyMatch(line -> line.contains("(elastic)")), lines.toString());
         assertTrue(lines.stream().anyMatch(line -> line.contains("supervisor: running")), lines.toString());
         assertTrue(lines.stream().anyMatch(line -> line.contains("max 4")), lines.toString());

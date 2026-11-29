@@ -69,7 +69,7 @@ class KairosIdleWorkTest {
         assertEquals(0L, idle.jobsTaken());
         assertEquals(KairosSnapshot.IdleWork.Disabled.NONE, idle.disabled());
         assertTrue(
-            KairosReport.overview("KAIROS", 1, fund.snapshot()).stream()
+            KairosReport.overview("KAIROS", 1, -1, fund.snapshot()).stream()
                 .anyMatch(line -> line.contains("idle work: on (mid-tick on")),
             "the report must name the source that ran"
         );
@@ -91,7 +91,7 @@ class KairosIdleWorkTest {
         assertEquals(1L, idle.midTickPasses());
         assertEquals(0L, idle.preemptions());
         assertTrue(
-            KairosReport.overview("KAIROS", 1, fund.snapshot()).stream()
+            KairosReport.overview("KAIROS", 1, -1, fund.snapshot()).stream()
                 .anyMatch(line -> line.contains("idle work: on (mid-tick on")),
             "the report must name the source"
         );

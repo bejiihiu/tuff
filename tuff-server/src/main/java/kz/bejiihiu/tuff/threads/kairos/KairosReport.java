@@ -28,8 +28,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>EDF and work stealing deliberately print that they have no fund telemetry. They do not have a
  * fund, a supervisor or a wait queue this project can read, so inventing a number for them would be
- * worse than the honest sentence. What they do print is the configured thread count, which is the one
- * setting an operator can act on without Kairos.
+ * worse than the honest sentence. What they do print is the region thread count from
+ * {@code paper-global.yml}, which is the one setting those schedulers actually run with.
  */
 public final class KairosReport {
 
@@ -52,14 +52,15 @@ public final class KairosReport {
     /**
      * Builds the report of one scheduler.
      *
-     * @param scheduler         active scheduler name ({@code EDF}, {@code WORK_STEALING}, {@code KAIROS}),
-     *                          or {@code null} when the thread layer cannot name one
-     * @param configuredThreads configured region thread count, or {@code -1} for automatic
+     * @param scheduler         active scheduler name, or {@code null} when the layer cannot name one
+     * @param regionThreads     paper-global.yml threaded-regions.threads, or {@code -1} for automatic
+     * @param configuredThreads tuff.yml region-execution.threads, or {@code -1} when unset
      * @param snapshot          current Kairos snapshot, or {@code null} when Kairos is not running
      * @return the report lines, never empty
      */
     public static List<String> overview(
         final @Nullable String scheduler,
+        final int regionThreads,
         final int configuredThreads,
         final @Nullable KairosSnapshot snapshot
     ) {
@@ -80,12 +81,16 @@ public final class KairosReport {
                     + "/tuff threads says what it is doing"
             );
         }
-        return List.of(
-            "Tuff scheduler: " + scheduler,
-            INDENT + "no fund telemetry: only Kairos keeps a tick fund, tick wait ages and a supervisor thread",
-            INDENT + "configured region threads: " + describeThreads(configuredThreads)
-                + " (threaded-regions.threads); " + describeThreadsChange(scheduler)
-        );
+        final List<String> lines = new ArrayList<>(4);
+        lines.add("Tuff scheduler: " + scheduler);
+        lines.add(INDENT + "no fund telemetry: only Kairos keeps a tick fund, tick wait ages and a supervisor thread");
+        lines.add(INDENT + "region threads: " + describeThreads(regionThreads)
+            + " (paper-global.yml threaded-regions.threads); " + describeThreadsChange(scheduler));
+        if (configuredThreads > 0) {
+            lines.add(INDENT + "configured region-execution.threads: " + configuredThreads
+                + " (tuff.yml; the budget ledger deducts this many cores)");
+        }
+        return List.copyOf(lines);
     }
 
     /**
@@ -376,11 +381,7 @@ public final class KairosReport {
         return switch (reason) {
             case OBSERVE_ONLY -> "the pool is observed only";
             case BUDGET_EXHAUSTED -> "the reserves and minimums do not fit the usable cores";
-            case TOPOLOGY_UNKNOWN -> "the processor topology could not be measured";
             case SCHEDULER_LIMITATION -> "the pool owner cannot expose the control this layer needs";
-            case THREAD_CREATION_FAILED -> "a thread could not be created";
-            case POOL_UNRESPONSIVE -> "a pool stopped answering probes";
-            case NUMA_UNAVAILABLE -> "NUMA or affinity information is unavailable";
             case CONFIG_CONFLICT -> "a legacy key disagrees with the unified one";
             case CRITICAL_POOL_PRESSURE -> "a critical pool is short of its guaranteed share";
             case CRITICAL_OVERCOMMIT -> "the critical pools are promised more than the ledger has";
@@ -476,7 +477,7 @@ public final class KairosReport {
     }
 
     private static String describeThreads(final int threads) {
-        return threads > 0 ? Integer.toString(threads) : "unknown (automatic)";
+        return threads > 0 ? Integer.toString(threads) : "automatic";
     }
 
     /**

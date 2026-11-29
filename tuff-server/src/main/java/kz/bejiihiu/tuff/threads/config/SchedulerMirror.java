@@ -18,8 +18,11 @@ import org.jspecify.annotations.Nullable;
  * calls {@code TickRegions.init}). A configuration read that happens before the server config exists -
  * a unit test, a tool - gets {@link ThreadManagementSettings.RegionScheduler#EDF}, which is the value
  * the server would use with no config file at all.
+ *
+ * <p>The same file owns the tick thread count. {@link #threads()} exposes it to the command surface so
+ * a report names the number the server actually runs instead of the tuff key that only feeds the budget.
  */
-final class SchedulerMirror {
+public final class SchedulerMirror {
 
     private SchedulerMirror() {
     }
@@ -29,7 +32,7 @@ final class SchedulerMirror {
      *
      * @return the live choice, or EDF when the server configuration is not there yet
      */
-    static ThreadManagementSettings.RegionScheduler current() {
+    public static ThreadManagementSettings.RegionScheduler current() {
         final @Nullable GlobalConfiguration global = GlobalConfiguration.get();
         if (global == null) {
             return ThreadManagementSettings.RegionScheduler.EDF;
@@ -40,5 +43,18 @@ final class SchedulerMirror {
             case WORK_STEALING -> ThreadManagementSettings.RegionScheduler.WORK_STEALING;
             case KAIROS -> ThreadManagementSettings.RegionScheduler.KAIROS;
         };
+    }
+
+    /**
+     * Returns the tick thread count selected in {@code paper-global.yml}.
+     *
+     * <p>A value of {@code -1} is the documented automatic mode: the regionizer derives the count from
+     * the machine. The command prints that as "automatic" rather than inventing the derived number.
+     *
+     * @return the configured count, or {@code -1} for automatic and when the server config is absent
+     */
+    public static int threads() {
+        final @Nullable GlobalConfiguration global = GlobalConfiguration.get();
+        return global == null ? -1 : global.threadedRegions.threads;
     }
 }

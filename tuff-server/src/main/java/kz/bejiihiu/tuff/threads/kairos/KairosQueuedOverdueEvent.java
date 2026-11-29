@@ -32,10 +32,16 @@ public final class KairosQueuedOverdueEvent extends Event {
     public long regionId;
 
     /**
-     * How long the oldest overdue tick has been past its deadline, in milliseconds.
+     * How long the oldest overdue tick has been past its deadline, in nanoseconds.
      */
-    @Label("Oldest Age (ms)")
-    public long ageMillis;
+    @Label("Overdue Age (ns)")
+    public long overdueNanos;
+
+    /**
+     * Observed tick period the threshold was derived from, in nanoseconds.
+     */
+    @Label("Observed Period (ns)")
+    public long periodNanos;
 
     /**
      * Queued ticks past the threshold at the moment of the warning.
@@ -64,21 +70,9 @@ public final class KairosQueuedOverdueEvent extends Event {
     /**
      * Emits the event when a recording has it enabled.
      *
-     * @param regionId     region of the oldest overdue tick, or {@code -1}
-     * @param ageMillis    its age past the deadline
-     * @param overdueTicks number of overdue ticks
-     * @param liveThreads  live runners
-     * @param maxThreads   fund ceiling
-     * @param saturated    whether the fund was at the ceiling
+     * @param sample the measured edge
      */
-    static void emit(
-        final long regionId,
-        final long ageMillis,
-        final int overdueTicks,
-        final int liveThreads,
-        final int maxThreads,
-        final boolean saturated
-    ) {
+    static void emit(final KairosEventRecorder.QueuedOverdue sample) {
         try {
             if (!FlightRecorder.isInitialized()) {
                 // no recording was ever started, so there is not even a dormant event to fill
@@ -88,12 +82,13 @@ public final class KairosQueuedOverdueEvent extends Event {
             if (!event.isEnabled()) {
                 return;
             }
-            event.regionId = regionId;
-            event.ageMillis = ageMillis;
-            event.overdueTicks = overdueTicks;
-            event.liveThreads = liveThreads;
-            event.maxThreads = maxThreads;
-            event.saturated = saturated;
+            event.regionId = sample.regionId();
+            event.overdueNanos = sample.overdueNanos();
+            event.periodNanos = sample.periodNanos();
+            event.overdueTicks = sample.overdueTicks();
+            event.liveThreads = sample.liveThreads();
+            event.maxThreads = sample.maxThreads();
+            event.saturated = sample.saturated();
             event.commit();
         } catch (Throwable _) {
             // profiling must never break the supervisor

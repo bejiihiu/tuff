@@ -9,6 +9,7 @@ import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsBootstrap;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsReport;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsStatus;
+import kz.bejiihiu.tuff.threads.config.SchedulerMirror;
 import kz.bejiihiu.tuff.threads.kairos.KairosReport;
 import kz.bejiihiu.tuff.threads.kairos.KairosScheduler;
 import net.kyori.adventure.text.Component;
@@ -186,7 +187,9 @@ public final class TuffCommand extends Command implements TabCompleter {
         final ThreadsStatus status = ThreadsBootstrap.status();
         final ThreadManagementSettings settings = status.settings();
         final int configured = settings == null ? -1 : settings.regionExecution().threads();
-        this.send(sender, KairosReport.overview(activeScheduler(status), configured, status.kairos()));
+        this.send(sender, KairosReport.overview(
+            activeScheduler(status), SchedulerMirror.threads(), configured, status.kairos()
+        ));
     }
 
     private void sendLeases(final CommandSender sender, final int limit) {

@@ -30,14 +30,6 @@ public enum DegradedReason {
     BUDGET_EXHAUSTED,
 
     /**
-     * The processor topology could not be determined reliably.
-     *
-     * <p>Typically a container where the OS reports more CPUs than the process may use, or a platform
-     * without the native topology probe. Sizing falls back to {@link Runtime#availableProcessors()}.
-     */
-    TOPOLOGY_UNKNOWN,
-
-    /**
      * The pool owner cannot expose the control the manager would need.
      *
      * <p>The canonical case is Folia's EDF region scheduler: its thread count cannot be changed without
@@ -46,30 +38,6 @@ public enum DegradedReason {
      * manager state to {@code DEGRADED} on its own.
      */
     SCHEDULER_LIMITATION,
-
-    /**
-     * Creating a thread failed, usually because the OS refused it or the JVM is out of memory.
-     *
-     * <p>The pool keeps the threads it has and the failure is reported once per attempt, not per
-     * request.
-     */
-    THREAD_CREATION_FAILED,
-
-    /**
-     * The pool stopped answering probes.
-     *
-     * <p>Its last known values stay in snapshots but are marked degraded; the manager does not block
-     * waiting for a probe that may be stuck.
-     */
-    POOL_UNRESPONSIVE,
-
-    /**
-     * NUMA or affinity information is unavailable on this platform.
-     *
-     * <p>Not an error on Windows or macOS: topology is reported as a single node and pinning is not
-     * attempted.
-     */
-    NUMA_UNAVAILABLE,
 
     /**
      * Two sources of the same value disagree.

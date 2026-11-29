@@ -561,6 +561,41 @@ class ThreadManagerRuntimeImplTest {
         thread.join(5_000L);
     }
 
+    @Test
+    void aLedgerWithNoHeadroomDegradesTheManager() {
+        final DefaultThreadManagerFactory small = new DefaultThreadManagerFactory(
+            this.clock, new RuntimeFixtures.FixedTopology(1), this.sink, this.stopSteps::add
+        );
+        final ThreadManagerRuntime runtime = small.create(ThreadManagementSettings.defaults());
+        final UnifiedThreadManager manager = runtime.manager();
+        runtime.start();
+
+        assertTrue(
+            manager.degradedReasons().contains(DegradedReason.BUDGET_EXHAUSTED),
+            "one core cannot pay the reserve, so the ledger has to say it"
+        );
+        assertEquals(
+            UnifiedThreadManager.State.DEGRADED,
+            manager.state(),
+            "a broken budget promise is a reason, so the state must follow the snapshot"
+        );
+
+        runtime.shutdown(Duration.ZERO);
+    }
+
+    @Test
+    void theReasonsNothingProducesCannotBeNamedAgain() {
+        for (final String dead : List.of(
+            "TOPOLOGY_UNKNOWN", "THREAD_CREATION_FAILED", "POOL_UNRESPONSIVE", "NUMA_UNAVAILABLE"
+        )) {
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> DegradedReason.valueOf(dead),
+                dead + " had no producer and must not come back without one"
+            );
+        }
+    }
+
     private ResourceSnapshot sample(final UnifiedThreadManager manager) {
         return ((ResourceMetricsImpl) manager.metrics()).sampler().sampleNow();
     }
