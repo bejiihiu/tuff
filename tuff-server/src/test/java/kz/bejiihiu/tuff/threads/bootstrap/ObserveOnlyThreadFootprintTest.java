@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.SortedMap;
 import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
+import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.LeaseRequest;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
@@ -170,8 +171,12 @@ class ObserveOnlyThreadFootprintTest {
 
         runtime.start();
         runtime.start();
+        // no compute adapter is attached in this rig, so the placeholder compute pools report the gap;
+        // that conflict - not the EDF resize limit - is what keeps the state degraded
         assertEquals(UnifiedThreadManager.State.DEGRADED, manager.state(),
-            "EDF plus an always-wrapped region pool is honestly degraded, not running clean");
+            "an unwired compute pool is a promise the layer cannot keep yet");
+        assertTrue(manager.degradedReasons().contains(DegradedReason.CONFIG_CONFLICT),
+            "and that is the reason it names");
         assertEquals(9, manager.pools().ids().size(), "a second start must not add pools");
 
         runtime.shutdown(Duration.ZERO);

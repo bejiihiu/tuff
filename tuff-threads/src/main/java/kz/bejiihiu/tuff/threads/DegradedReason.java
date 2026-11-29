@@ -41,7 +41,9 @@ public enum DegradedReason {
      * The pool owner cannot expose the control the manager would need.
      *
      * <p>The canonical case is Folia's EDF region scheduler: its thread count cannot be changed without
-     * a restart, so capacity control is unavailable while it runs.
+     * a restart, so capacity control is unavailable while it runs. It is a limitation of the integration
+     * rather than a failure: it shows up in every reason list and snapshot, but it never moves the
+     * manager state to {@code DEGRADED} on its own.
      */
     SCHEDULER_LIMITATION,
 

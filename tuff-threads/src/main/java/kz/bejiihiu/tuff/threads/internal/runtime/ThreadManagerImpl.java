@@ -46,15 +46,17 @@ public final class ThreadManagerImpl implements UnifiedThreadManager {
     /**
      * Reasons that mean the manager cannot honour its own configuration.
      *
-     * <p>Everything else is either a coverage statement ({@code OBSERVE_ONLY}) or a platform gap
-     * ({@code NUMA_UNAVAILABLE}); those belong in the snapshot, not in the state. Load shedding is not
-     * in this set: it is the policy working as configured,
-     * and the reason it fired ({@code CRITICAL_POOL_PRESSURE}) is what moves the state.
+     * <p>Everything else is either a coverage statement ({@code OBSERVE_ONLY}), a platform gap
+     * ({@code NUMA_UNAVAILABLE}) or a named limitation of the pool owner
+     * ({@code SCHEDULER_LIMITATION}): those belong in the snapshot, not in the state. An EDF region
+     * scheduler cannot be resized on any Folia server, so treating that as degradation would keep
+     * {@link State#DEGRADED} permanently on a perfectly healthy L2 machine. Load shedding is not in this
+     * set either: it is the policy working as configured, and the reason it fired
+     * ({@code CRITICAL_POOL_PRESSURE}) is what moves the state.
      */
     private static final Set<DegradedReason> DEGRADING = Set.of(
         DegradedReason.BUDGET_EXHAUSTED,
         DegradedReason.TOPOLOGY_UNKNOWN,
-        DegradedReason.SCHEDULER_LIMITATION,
         DegradedReason.THREAD_CREATION_FAILED,
         DegradedReason.POOL_UNRESPONSIVE,
         DegradedReason.CONFIG_CONFLICT,

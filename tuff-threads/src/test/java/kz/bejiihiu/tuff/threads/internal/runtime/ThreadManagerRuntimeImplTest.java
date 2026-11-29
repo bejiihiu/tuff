@@ -255,37 +255,55 @@ class ThreadManagerRuntimeImplTest {
         assertTrue(computeManager.degradedReasons().contains(DegradedReason.CONFIG_CONFLICT));
         assertTrue(computeManager.snapshot().degradedReasons().contains(DegradedReason.CONFIG_CONFLICT));
         computeRuntime.shutdown(Duration.ZERO);
+    }
 
-        final ThreadManagementSettings regionConfigured = new ThreadManagementSettings(
-            ThreadManagementSettings.Resources.defaults(),
-            ThreadManagementSettings.Lifecycle.defaults(),
-            new ThreadManagementSettings.RegionExecution(
-                ThreadManagementSettings.RegionScheduler.EDF,
-                -1,
-                ThreadManagementSettings.RegionExecution.Kairos.defaults(),
-                false
-            ),
-            ThreadManagementSettings.AsyncCompute.defaults(),
-            ThreadManagementSettings.Pools.defaults(),
-            ThreadManagementSettings.Metrics.defaults()
+    @Test
+    void anEdfResizeLimitIsALimitationNotADegradation() {
+        final ThreadManagerRuntime runtime = this.factory.create(ThreadManagementSettings.defaults());
+        final UnifiedThreadManager manager = runtime.manager();
+        runtime.start();
+        // close the only other gap this rig has: without a compute adapter the L1 placeholders report a
+        // conflict, and that conflict - not the EDF limit - is what must keep the state honest
+        final PoolSpec compute = new PoolSpec(
+            PoolId.COMPUTE, PoolKind.COMPUTE, "test", "managed compute lane", 1, -1,
+            CoverageLevel.L4, ResourceBudget.elastic(1.0d, 0)
         );
-        final ThreadManagerRuntime regionRuntime = this.factory.create(regionConfigured);
-        regionRuntime.start();
-        final UnifiedThreadManager regionManager = regionRuntime.manager();
+        manager.pools().register(compute);
+        manager.pools().register(new PoolSpec(
+            PoolId.COMPUTE_VIRTUAL, PoolKind.VIRTUAL, "test", "virtual lane", 1, -1,
+            CoverageLevel.L4, ResourceBudget.elastic(1.0d, 0)
+        ));
 
-        final PoolSpec region = regionManager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow();
-        assertEquals(CoverageLevel.L2, region.coverage());
-        assertEquals(1, region.minThreads());
-        assertEquals(UnifiedThreadManager.State.DEGRADED, regionManager.state());
-        assertTrue(regionManager.degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION));
+        final PoolSpec region = manager.pools().spec(PoolId.REGION_EXECUTION).orElseThrow();
         assertTrue(
-            regionManager.snapshot().degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION)
+            manager.degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION),
+            "EDF cannot be resized, and the layer still says so instead of hiding it"
+        );
+        assertEquals(
+            UnifiedThreadManager.State.RUNNING,
+            manager.state(),
+            "a resize limit is not a promise we broke, so it must not park the whole manager in DEGRADED"
+        );
+        assertTrue(
+            manager.snapshot().degradedReasons().contains(DegradedReason.SCHEDULER_LIMITATION),
+            "the reason stays visible in the snapshot an operator reads"
+        );
+        assertEquals(
+            CoverageLevel.L2, region.coverage(),
+            "the region pool is still reported at the depth the integration really has"
+        );
+        assertTrue(
+            manager.snapshot().pool(PoolId.REGION_EXECUTION).orElseThrow().degradedReasons()
+                .contains(DegradedReason.SCHEDULER_LIMITATION),
+            "the per pool entry keeps the limitation too"
         );
         assertFalse(
-            regionManager.snapshot().pool(PoolId.REGION_EXECUTION).orElseThrow().degradedReasons()
-                .contains(DegradedReason.OBSERVE_ONLY)
+            manager.snapshot().pool(PoolId.REGION_EXECUTION).orElseThrow().degradedReasons()
+                .contains(DegradedReason.OBSERVE_ONLY),
+            "the region pool is wrapped, never merely observed"
         );
-        regionRuntime.shutdown(Duration.ZERO);
+
+        runtime.shutdown(Duration.ZERO);
     }
 
     @Test
