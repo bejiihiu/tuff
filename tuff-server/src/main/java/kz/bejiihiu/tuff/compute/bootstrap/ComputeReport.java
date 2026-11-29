@@ -11,6 +11,7 @@ import kz.bejiihiu.tuff.async.blockentity.HopperParkMetrics;
 import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
 import kz.bejiihiu.tuff.async.loot.LootUnpack;
 import kz.bejiihiu.tuff.async.paths.PathfindingSync;
+import kz.bejiihiu.tuff.async.tracking.TrackingSync;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -167,6 +168,7 @@ public final class ComputeReport {
         lines.addAll(ContainerSlotSync.reportLines());
         lines.addAll(LootUnpack.reportLines());
         lines.addAll(PathfindingSync.reportLines());
+        lines.addAll(TrackingSync.reportLines());
         lines.addAll(HopperParkMetrics.reportLines());
         trigger.ifPresent(snapshot -> lines.addAll(describeTrigger(snapshot)));
         return List.copyOf(lines);

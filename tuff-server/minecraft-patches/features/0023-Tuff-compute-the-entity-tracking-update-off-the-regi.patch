@@ -1,0 +1,362 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Mon, 30 Nov 2026 04:45:08 +0500
+Subject: [PATCH] Tuff: compute the entity tracking update off the region
+
+
+diff --git a/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java b/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java
+index f324a42371a143bcfe922d980786ee7365bd575a..2eadd4dd4b50e22a9ee4432338e4ef88a57434c8 100644
+--- a/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java
++++ b/net/minecraft/network/protocol/game/ClientboundRotateHeadPacket.java
+@@ -17,9 +17,15 @@ public class ClientboundRotateHeadPacket implements Packet<ClientGamePacketListe
+     private final byte yHeadRot;
+ 
+     public ClientboundRotateHeadPacket(final Entity entity, final byte yHeadRot) {
+-        this.entityId = entity.getId();
++        this(entity.getId(), yHeadRot);
++    }
++
++    // Tuff start - build the packet where the entity is not reachable, for the offloaded tracker
++    public ClientboundRotateHeadPacket(final int entityId, final byte yHeadRot) {
++        this.entityId = entityId;
+         this.yHeadRot = yHeadRot;
+     }
++    // Tuff end
+ 
+     private ClientboundRotateHeadPacket(final FriendlyByteBuf input) {
+         this.entityId = input.readVarInt();
+diff --git a/net/minecraft/network/syncher/SynchedEntityData.java b/net/minecraft/network/syncher/SynchedEntityData.java
+index bdb4f9f5052fa5c919783b9cbe744c4c55cf9cae..a029bfcd19737b098eed8058b1f50f2d57db5df6 100644
+--- a/net/minecraft/network/syncher/SynchedEntityData.java
++++ b/net/minecraft/network/syncher/SynchedEntityData.java
+@@ -20,6 +20,7 @@ public class SynchedEntityData {
+     private final SyncedDataHolder entity;
+     private final SynchedEntityData.DataItem<?>[] itemsById;
+     private boolean isDirty;
++    private long dirtySeq; // Tuff - stamp of the last dirty mark, so a capture can clear only what it carried
+ 
+     private SynchedEntityData(final SyncedDataHolder entity, final SynchedEntityData.DataItem<?>[] itemsById) {
+         this.entity = entity;
+@@ -63,13 +64,16 @@ public class SynchedEntityData {
+             dataItem.setValue(value);
+             this.entity.onSyncedDataUpdated(accessor);
+             dataItem.setDirty(true);
++            dataItem.setDirtySeq(++this.dirtySeq); // Tuff - stamp the mark
+             this.isDirty = true;
+         }
+     }
+ 
+     // CraftBukkit start - add method from above
+     public <T> void markDirty(final EntityDataAccessor<T> accessor) {
+-        this.getItem(accessor).setDirty(true);
++        final SynchedEntityData.DataItem<T> dataItem = this.getItem(accessor);
++        dataItem.setDirty(true);
++        dataItem.setDirtySeq(++this.dirtySeq); // Tuff - stamp the mark
+         this.isDirty = true;
+     }
+     // CraftBukkit end
+@@ -96,6 +100,46 @@ public class SynchedEntityData {
+         return result;
+     }
+ 
++    // Tuff start - copy the dirty values out without consuming them
++    // packDirty() clears the flags, so a caller that only *might* send the values has to use peekDirty()
++    // and clearDirty(captured) when they actually left. Without that, a dropped plan loses the update
++    // forever: the next tick sees a clean entity and sends nothing.
++    public @Nullable List<SynchedEntityData.DirtyValue> peekDirty() {
++        if (!this.isDirty) {
++            return null;
++        }
++
++        final List<SynchedEntityData.DirtyValue> result = new ArrayList<>();
++        for (final SynchedEntityData.DataItem<?> dataItem : this.itemsById) {
++            if (dataItem.isDirty()) {
++                result.add(new SynchedEntityData.DirtyValue(dataItem.value(), dataItem.dirtySeq()));
++            }
++        }
++
++        return result;
++    }
++
++    // Clears exactly the marks a capture carried. A value that was written again since the capture keeps
++    // its newer mark and stays dirty, so an update that happened while a plan was in flight is not lost.
++    public void clearDirty(final List<SynchedEntityData.DirtyValue> captured) {
++        for (final SynchedEntityData.DirtyValue value : captured) {
++            final SynchedEntityData.DataItem<?> dataItem = this.itemsById[value.value().id()];
++            if (dataItem.isDirty() && dataItem.dirtySeq() == value.stamp()) {
++                dataItem.setDirty(false);
++            }
++        }
++
++        boolean anyDirty = false;
++        for (final SynchedEntityData.DataItem<?> dataItem : this.itemsById) {
++            if (dataItem.isDirty()) {
++                anyDirty = true;
++                break;
++            }
++        }
++        this.isDirty = anyDirty;
++    }
++    // Tuff end
++
+     public @Nullable List<SynchedEntityData.DataValue<?>> getNonDefaultValues() {
+         List<SynchedEntityData.DataValue<?>> result = null;
+ 
+@@ -197,6 +241,7 @@ public class SynchedEntityData {
+         private T value;
+         private final T initialValue;
+         private boolean dirty;
++        private long dirtySeq; // Tuff - stamp of the last time this item was marked dirty
+ 
+         public DataItem(final EntityDataAccessor<T> accessor, final T initialValue) {
+             this.accessor = accessor;
+@@ -224,6 +269,14 @@ public class SynchedEntityData {
+             this.dirty = dirty;
+         }
+ 
++        public long dirtySeq() { // Tuff
++            return this.dirtySeq;
++        }
++
++        public void setDirtySeq(final long dirtySeq) { // Tuff
++            this.dirtySeq = dirtySeq;
++        }
++
+         public boolean isSetToDefault() {
+             return this.initialValue.equals(this.value);
+         }
+@@ -233,6 +286,11 @@ public class SynchedEntityData {
+         }
+     }
+ 
++    // Tuff start - one dirty value, stamped so a late clear cannot erase a newer write
++    public record DirtyValue(SynchedEntityData.DataValue<?> value, long stamp) {
++    }
++    // Tuff end
++
+     public record DataValue<T>(int id, EntityDataSerializer<T> serializer, T value) {
+         public static <T> SynchedEntityData.DataValue<T> create(final EntityDataAccessor<T> accessor, final T value) {
+             EntityDataSerializer<T> serializer = accessor.serializer();
+diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
+index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b961e176395 100644
+--- a/net/minecraft/server/level/ServerEntity.java
++++ b/net/minecraft/server/level/ServerEntity.java
+@@ -53,7 +53,7 @@ import net.minecraft.world.phys.Vec3;
+ import org.jspecify.annotations.Nullable;
+ import org.slf4j.Logger;
+ 
+-public class ServerEntity {
++public class ServerEntity implements kz.bejiihiu.tuff.async.tracking.TrackingSubject {
+     private static final Logger LOGGER = LogUtils.getLogger();
+     private static final int TOLERANCE_LEVEL_ROTATION = 1;
+     private static final double TOLERANCE_LEVEL_POSITION = 7.6293945E-6F;
+@@ -110,9 +110,16 @@ public class ServerEntity {
+     private boolean forceStateResync;
+     public void onPlayerAdd() {
+         this.forceStateResync = true;
++        this.tuffResyncSeq++; // Tuff - a plan captured before this viewer cannot place it
+     }
+     // Paper end - fix desync when a player is added to the tracker
+ 
++    // Tuff start - entity tracking: the slot of this entity between capture and apply
++    private final kz.bejiihiu.tuff.async.tracking.TrackingState tuffTracking =
++        new kz.bejiihiu.tuff.async.tracking.TrackingState();
++    private long tuffResyncSeq;
++    // Tuff end
++
+     public void sendChanges() {
+         // Paper start - optimise collisions
+         if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
+@@ -150,6 +157,8 @@ public class ServerEntity {
+             this.sendDirtyEntityData();
+         }
+ 
++        // Tuff start - the plan of the previous tick is sent here, before this tick moves the counter
++        this.tuffTracking.applyPending(this, this.level.getGameTime());
+         Vec3 currentPosition = this.entity.trackingPosition();
+         this.interpolationTracker.updateTracking(currentPosition);
+         if (this.entity.syncPosition) {
+@@ -157,6 +166,24 @@ public class ServerEntity {
+             this.entity.syncPosition = false;
+         }
+ 
++        // Tuff start - this tick's plan is taken here, and it describes the state above
++        if (this.tuffTracking.tick(this, this.level.getGameTime(), kz.bejiihiu.tuff.async.tracking.TrackingSync.pool())) {
++            return;
++        }
++        // Tuff end
++
++        this.sendChangesInline(currentPosition);
++    }
++
++    /**
++     * The send block as vanilla wrote it: the decision, the packets, the state and the velocity sync.
++     *
++     * <p>Everything above this call already ran on the region, so this method is only reached when the
++     * tick could not be planned off it - or when the plan of the previous tick had to be thrown away.
++     *
++     * @param currentPosition tracking position of this tick, already read for the interpolation tracker
++     */
++    private void sendChangesInline(final Vec3 currentPosition) {
+         if (this.forceStateResync || this.entity.needsSync || this.updateInterval.test(this.tickCount) || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker
+             byte yRotn = Mth.packDegrees(this.entity.getYRot());
+             byte xRotn = Mth.packDegrees(this.entity.getXRot());
+@@ -516,4 +543,158 @@ public class ServerEntity {
+ 
+         void sendToTrackingPlayersFiltered(Packet<? super ClientGamePacketListener> packet, Predicate<ServerPlayer> predicate);
+     }
++
++    // Tuff start - entity tracking: the region half of the offload
++    @Override
++    public int trackingId() {
++        return this.entity.getId();
++    }
++
++    /**
++     * Answers whether this tick may be planned off the region.
++     *
++     * <p>Every refusal here is a branch vanilla runs on the region and this path must not touch: a
++     * passenger or a new minecart clears interpolation state that the minecart behaviour owns, an item
++     * frame ticks map data, a hard colliding entity keeps asking for an absolute position through the
++     * teleport delay, attribute and velocity syncs fire plugin events, and an entity nobody tracks has no
++     * destination for the packets this tick would build.
++     *
++     * @return the reason the tick stays here, or {@code READY} when it may leave
++     */
++    @Override
++    public kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility eligibility() {
++        if (this.trackedPlayers.isEmpty()) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility.NO_VIEWERS;
++        }
++        if (this.entity.isPassenger()
++            || this.entity instanceof ItemFrame
++            || this.entity instanceof AbstractMinecart minecart && minecart.getBehavior() instanceof NewMinecartBehavior
++            || ((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility.ENTITY_KIND;
++        }
++        if (this.entity.syncVelocity) {
++            // PlayerVelocityEvent is a plugin event, it runs where the entity runs
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility.VELOCITY;
++        }
++        if (this.entity instanceof LivingEntity livingEntity && !livingEntity.getAttributes().getAttributesToSync().isEmpty()) {
++            // the attribute packet must keep its place between the data packet and the head rotation
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility.ATTRIBUTES;
++        }
++        if (this.forceStateResync
++            || this.entity.needsSync
++            || this.updateInterval.test(this.tickCount)
++            || this.entity.getEntityData().isDirty()) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility.READY;
++        }
++        return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Eligibility.NOTHING_TO_SEND;
++    }
++
++    @Override
++    public kz.bejiihiu.tuff.async.tracking.TrackingInput capture(final long tick) {
++        final Entity entity = this.entity;
++        final Vec3 position = entity.trackingPosition();
++        final AbstractHurtingProjectile projectile =
++            entity instanceof AbstractHurtingProjectile hurtingProjectile ? hurtingProjectile : null;
++        return new kz.bejiihiu.tuff.async.tracking.TrackingInput(
++            tick,
++            entity.getId(),
++            this.tuffResyncSeq,
++            this.tickCount,
++            this.updateInterval.test(this.tickCount),
++            this.forceStateResync,
++            entity.needsSync,
++            position,
++            entity.getYRot(),
++            entity.getXRot(),
++            entity.getYHeadRot(),
++            entity.onGround(),
++            this.interpolationTracker.getPositionPath(position),
++            entity.getDeltaMovement(),
++            entity.getEntityData().peekDirty(), // Tuff - no packDirty here: the flags are cleared on apply
++            this.trackDelta,
++            entity instanceof AbstractArrow,
++            projectile != null,
++            projectile == null ? 0.0D : projectile.accelerationPower,
++            entity instanceof LivingEntity livingEntity && livingEntity.isFallFlying(),
++            entity instanceof ItemEntity,
++            entity.verticalCollision,
++            entity.horizontalCollision,
++            entity.getRequiresPrecisePosition(),
++            new kz.bejiihiu.tuff.async.tracking.TrackingInput.Previous(
++                this.lastSentYRot,
++                this.lastSentXRot,
++                this.lastSentYHeadRot,
++                this.lastSentMovement,
++                this.positionCodec.base,
++                this.teleportDelay,
++                this.wasRiding,
++                this.wasOnGround
++            )
++        );
++    }
++
++    @Override
++    public void commitCapture() {
++        this.interpolationTracker.clear();
++    }
++
++    @Override
++    public kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome apply(
++        final kz.bejiihiu.tuff.async.tracking.TrackingInput captured,
++        final kz.bejiihiu.tuff.async.tracking.TrackingUpdate update,
++        final long tick
++    ) {
++        if (this.entity.isRemoved()) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.REMOVED;
++        }
++        if (this.entity.level() != this.level) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.OTHER_LEVEL;
++        }
++        if (this.tickCount != captured.tickCount()) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.TICK_MISMATCH;
++        }
++        if (this.tuffResyncSeq != captured.resyncSeq()) {
++            // a viewer started tracking after the capture: it got the spawn, and a relative delta against
++            // a base it never received would place it somewhere else completely
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.NEW_VIEWER;
++        }
++        if (tick - captured.capturedTick() > kz.bejiihiu.tuff.async.tracking.TrackingState.MAX_PLAN_AGE_TICKS) {
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.TOO_OLD;
++        }
++
++        for (final kz.bejiihiu.tuff.async.tracking.TrackingUpdate.Delivery delivery : update.packets()) {
++            if (delivery.self()) {
++                this.synchronizer.sendToTrackingPlayersAndSelf(delivery.packet());
++            } else {
++                this.synchronizer.sendToTrackingPlayers(delivery.packet());
++            }
++        }
++
++        final kz.bejiihiu.tuff.async.tracking.TrackingUpdate.NextState next = update.next();
++        this.lastSentYRot = next.lastSentYRot();
++        this.lastSentXRot = next.lastSentXRot();
++        this.lastSentYHeadRot = next.lastSentYHeadRot();
++        this.lastSentMovement = next.lastSentMovement();
++        this.positionCodec.setBase(next.positionBase());
++        this.tickCount = next.tickCount();
++        this.teleportDelay = next.teleportDelay();
++        this.wasRiding = next.wasRiding();
++        this.wasOnGround = next.wasOnGround();
++        // a demand raised after this capture belongs to the next tick, so only the one this plan
++        // answered may be cleared
++        if (this.entity.needsSync == captured.needsSync()) {
++            this.entity.needsSync = false;
++        }
++        if (this.forceStateResync == captured.forceStateResync()) {
++            this.forceStateResync = false;
++        }
++        final List<SynchedEntityData.DirtyValue> sent = update.sentDirty();
++        if (sent != null) {
++            final SynchedEntityData entityData = this.entity.getEntityData();
++            entityData.clearDirty(sent);
++            this.trackedDataValues = entityData.getNonDefaultValues();
++        }
++        return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.APPLIED;
++    }
++    // Tuff end
+ }
