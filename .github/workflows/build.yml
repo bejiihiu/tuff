@@ -18,7 +18,10 @@ permissions:
 
 jobs:
   build:
-    if: ${{ github.event_name != 'pull_request' || github.repository != github.event.pull_request.head.repo.full_name }}
+    # every pull request is built, ours and forks alike. there used to be an `if` here
+    # comparing github.repository with the head repo, which did the exact opposite of
+    # what it looked like: a PR from this repo (equal names) was skipped and only fork
+    # PRs ran. no secrets are used in this workflow, so building forks is safe.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -63,26 +66,7 @@ jobs:
       # applies a patch that no longer matches what was tested.
       - name: Verify patches reproduce from applied sources
         timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          # checkoutPaperRepo already produced the upstream clone in the apply step.
-          # Excluding it dodges a paperweight/Gradle 9 implicit-dependency validation
-          # error: the rebuild tasks read that clone without declaring the dependency.
-          # --no-parallel is required: several rebuild tasks run `git add -A` in the
-          # same applied repositories, and in parallel they race on .git/index.lock.
-          ./gradlew rebuildPaperApiPatches rebuildPaperCheckstylePatches \
-            rebuildPaperCheckstyleConfigPatches :tuff-server:rebuildAllServerPatches \
-            -x checkoutPaperRepo --no-parallel --stacktrace
-          dirs="tuff-api/paper-patches tuff-server/paper-patches tuff-server/minecraft-patches tuff-checkstyle"
-          dirty=$(git status --porcelain -- $dirs)
-          if [ -n "$dirty" ]; then
-            echo "::error::rebuilding the patch set changed it - applied sources and .patch files disagree"
-            printf '%s\n' "$dirty"
-            git --no-pager diff --stat -- $dirs
-            git --no-pager diff -- $dirs | head -200
-            exit 1
-          fi
-          echo "patches are reproducible from the applied sources"
+        run: bash .github/scripts/verify-patches-reproduce.sh
 
       # build == check (checkstyle + tests of every module) and the paperclip jar is a separate task.
       # javadoc tasks are not part of build, but they run on publish - fail here instead of on a release tag.
@@ -96,21 +80,7 @@ jobs:
       # a green build with zero executed tests is not green; every module that ships
       # or gates the release has to show its own fresh results.
       - name: Verify tests ran
-        run: |
-          set -euo pipefail
-          for module in tuff-compute tuff-api tuff-server tuff-threads; do
-            results="$module/build/test-results/test"
-            if ! ls "$results"/*.xml >/dev/null 2>&1; then
-              echo "no JUnit results under $results - $module tests did not run" >&2
-              exit 1
-            fi
-            cases=$(cat "$results"/*.xml | grep -c '<testcase ' || true)
-            echo "$module test cases: $cases"
-            if [ "${cases:-0}" -eq 0 ]; then
-              echo "$module reported zero test cases - the suite did not execute" >&2
-              exit 1
-            fi
-          done
+        run: bash .github/scripts/verify-tests-ran.sh
 
       - name: Upload test reports
         if: failure()
