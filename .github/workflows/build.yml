@@ -70,17 +70,34 @@ jobs:
 
       # build == check (checkstyle + tests of every module) and the paperclip jar is a separate task.
       # javadoc tasks are not part of build, but they run on publish - fail here instead of on a release tag.
+      # -Pcoverage attaches the jacoco agent to this one test run; it is a report input, not a gate.
       - name: Build and test
         run: |
           set -euo pipefail
           ./gradlew build :tuff-server:createPaperclipJar \
             :tuff-compute:javadoc :tuff-api:javadoc \
+            -Pcoverage \
             --stacktrace
 
       # a green build with zero executed tests is not green; every module that ships
       # or gates the release has to show its own fresh results.
       - name: Verify tests ran
         run: bash .github/scripts/verify-tests-ran.sh
+
+      # coverage is a report, never a gate. this only turns the exec data of the run above into
+      # html/xml; it is best effort so a broken report cannot turn a green build red.
+      - name: Coverage report
+        continue-on-error: true
+        run: ./gradlew coverageReport -Pcoverage --console=plain
+
+      - name: Upload coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            */build/reports/jacoco
+          if-no-files-found: ignore
 
       - name: Upload test reports
         if: failure()

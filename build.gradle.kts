@@ -1,5 +1,9 @@
+import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.gradle.api.tasks.testing.logging.TestLogEvent
+import org.gradle.testing.jacoco.plugins.JacocoPluginExtension
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
+import org.gradle.testing.jacoco.tasks.JacocoReport
 import io.papermc.paperweight.tasks.RebuildGitPatches
 
 plugins {
@@ -49,6 +53,11 @@ paperweight {
 
 val paperMavenPublicUrl = "https://repo.papermc.io/repository/maven-public/"
 
+// coverage is report-only and opt-in. without -Pcoverage no agent is attached and tests run at
+// their normal speed; ci passes the flag so the same test run also writes execution data.
+val coverageRequested = providers.gradleProperty("coverage").isPresent
+val coverageModules = setOf("tuff-compute", "tuff-threads", "tuff-api", "tuff-server")
+
 subprojects {
     apply(plugin = "java-library")
     apply(plugin = "maven-publish")
@@ -93,6 +102,36 @@ subprojects {
         }
     }
 
+    if (name in coverageModules) {
+        // report-only on purpose: jacocoTestReport is not wired into check, nothing here can fail
+        // a build, and without -Pcoverage the agent stays off the test jvm entirely.
+        apply(plugin = "jacoco")
+        extensions.configure<JacocoPluginExtension> {
+            // 0.8.14 is the first release that officially reads java 25 class files (major 69);
+            // older agents blow up on the first instrumented class.
+            toolVersion = "0.8.14"
+        }
+        tasks.withType<Test>().configureEach {
+            extensions.configure<JacocoTaskExtension> {
+                isEnabled = coverageRequested
+                // tuff-server also runs the whole upstream paper suite. instrumenting only our own
+                // classes keeps the overhead and the exec file proportional to code we own.
+                includes = listOf("kz.bejiihiu.tuff.*")
+            }
+        }
+        tasks.withType<JacocoReport>().configureEach {
+            reports {
+                xml.required = true
+                html.required = true
+            }
+            val main = project.extensions.getByType<SourceSetContainer>()["main"]
+            classDirectories.setFrom(main.output.classesDirs.asFileTree.matching { include("kz/bejiihiu/tuff/**") })
+            sourceDirectories.setFrom(
+                files(main.allSource.srcDirs).asFileTree.matching { include("kz/bejiihiu/tuff/**") }
+            )
+        }
+    }
+
     extensions.configure<PublishingExtension> {
         repositories {
             // GitHub Packages: owner/repo path stays the same for every package of this repo.
@@ -103,6 +142,24 @@ subprojects {
                 credentials(PasswordCredentials::class)
             }
             mavenLocal()
+        }
+    }
+}
+
+// one entry point for local runs and ci: ./gradlew coverageReport -Pcoverage
+tasks.register("coverageReport") {
+    group = "verification"
+    description = "Writes the jacoco html and xml report for the tuff modules (needs -Pcoverage)."
+    dependsOn(coverageModules.map { "$it:jacocoTestReport" })
+    // local val on purpose: a task action that reads a script property captures the script and the
+    // configuration cache refuses to serialise that.
+    val recorded = coverageRequested
+    doFirst {
+        if (!recorded) {
+            throw GradleException(
+                "coverageReport needs -Pcoverage: the tests have to record execution data first. " +
+                    "Run ./gradlew coverageReport -Pcoverage"
+            )
         }
     }
 }
