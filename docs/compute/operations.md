@@ -74,8 +74,9 @@ percentiles, so the command shows averages and longest values only.
 bound, overflow policy, max wait), active/limit and queued/bound, the same counters, and wait/execution
 averages. Below the table it prints the region relief block (in-flight/limit, reserve, requests,
 accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time), then the
-container slot diff counters (captures, applied, inline fallbacks, stale, rejected, failed, packets and
-bytes assembled off the region).
+container slot diff counters (captures, applied, warm-ups, inline fallbacks, stale, rejected, failed, packets
+and bytes assembled off the region). `warm-ups` are the first broadcast of every open menu, where there is
+nothing to apply yet; they are not refusals.
 
 After the relief block it prints the overrun trigger: the registered work units, the
 regions it tracks, the open windows, the entered/exited/abandoned windows, overrun and calm bodies,

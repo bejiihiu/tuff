@@ -65,14 +65,22 @@ not a switch.
 `/tuff compute consumers` prints the block below the consumer table:
 
 ```
-  container slot diff: N capture(s), N applied, N inline fallback(s), N stale, N rejected, N failed
+  container slot diff: N capture(s), N applied, N warm-up(s), N inline fallback(s), N stale, N rejected, N failed
     N slot packet(s), N byte(s) assembled off the region
 ```
 
-`captures` counts the ticks handed to the pool, `applied` the results the region could use, `inline
-fallback(s)` the ticks that ran vanilla's loop, `stale` the results that arrived too late, `rejected` the
-submissions the pool refused. A server where `inline fallback(s)` tracks `captures` is a server without a
-working engine or without equity in the pool, not a server with a different mode.
+`captures` counts the ticks handed to the pool, `applied` the results the region could use, `warm-up(s)`
+the broadcasts that had nothing to apply because the menu had not handed a capture to the pool yet (the
+first broadcast of every open menu), `inline fallback(s)` the ticks that ran vanilla's loop although the
+menu had already captured, `stale` the results that arrived too late or were invalidated, `rejected` the
+submissions the pool refused, `failed` the captures the pool could not compute, and `packet(s)`/`byte(s)`
+what the offloaded path assembled outside the region. A stale result also counts as an inline fallback:
+the tick paid the region path.
+
+The two are separate counters on purpose. On a healthy server `warm-up(s)` sits at roughly one per open
+menu and `inline fallback(s)` stays near zero; a server where `inline fallback(s)` grows together with
+`captures` has no working engine or no share in the pool, and that is a failure of the offload, not a
+different mode.
 
 ## Parity
 
