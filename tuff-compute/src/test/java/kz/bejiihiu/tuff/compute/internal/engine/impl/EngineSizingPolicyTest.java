@@ -53,6 +53,8 @@ class EngineSizingPolicyTest {
      * <p>This is the case the adaptive signal cannot see: not a single task finishes, so Little's law
      * has nothing to measure. The queue depth is the only honest input, and it has to reach the
      * configured maximum rather than stopping at the size the budget resolved at construction.
+     *
+     * @throws Exception if a blocked task does not complete or the pool does not stop
      */
     @Test
     void aStalledBacklogGrowsThePoolToItsCeiling() throws Exception {
@@ -97,6 +99,8 @@ class EngineSizingPolicyTest {
      *
      * <p>The floor is {@code min-threads} plus the relief reserve, so a shrink can never take away
      * the worker the relief path is holding for itself.
+     *
+     * @throws Exception if the pool does not stop
      */
     @Test
     void anIdlePoolReturnsToTheFloor() throws Exception {
@@ -130,6 +134,8 @@ class EngineSizingPolicyTest {
      * as more size changes than the pool has steps between floor and ceiling. A blocked queue offers
      * no latency samples, so there is nothing for the congestion signal to push against and the
      * policy must settle after one climb.
+     *
+     * @throws Exception if a blocked task does not complete or the pool does not stop
      */
     @Test
     void growthIsBoundedAndDoesNotFightTheController() throws Exception {
@@ -187,6 +193,8 @@ class EngineSizingPolicyTest {
      * virtual service, so a returning consumer is aligned to the stream that is being served and gets
      * its turn next. One worker is enough to prove it: with two workers the cold task could simply
      * find a free thread.
+     *
+     * @throws Exception if a task does not complete or the pool does not stop
      */
     @Test
     void aHotConsumerCannotStarveAColdOneOnASingleWorkerPool() throws Exception {

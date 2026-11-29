@@ -33,6 +33,13 @@ final class EngineTestSupport {
     /** Processor count used for deterministic automatic sizing. */
     static final int PROCESSORS = 8;
 
+    /**
+     * Relief settings that hold no worker back, so pool arithmetic in a test is only the workers it
+     * asked for. The reserve itself is covered by its own test.
+     */
+    static final RegionReliefSettings NO_RELIEF_RESERVE =
+        new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy());
+
     private static final AtomicInteger PREFIX_SEQUENCE = new AtomicInteger();
 
     private static final long MILLIS = TimeUnit.MILLISECONDS.toNanos(1L);
@@ -67,13 +74,6 @@ final class EngineTestSupport {
         return new AsyncComputeSchedulerImpl(engine);
     }
 
-    /**
-     * Relief settings that hold no worker back, so pool arithmetic in a test is only the workers it
-     * asked for. The reserve itself is covered by its own test.
-     */
-    static final RegionReliefSettings NO_RELIEF_RESERVE =
-        new RegionReliefSettings(8, 0, RegionReliefSettings.defaultConsumerPolicy());
-
     static ComputeEngineImpl engine(final ComputeSettings settings, final ComputeClock clock) {
         return engine(settings, clock, PROCESSORS);
     }
@@ -85,10 +85,10 @@ final class EngineTestSupport {
     /**
      * Creates an engine whose pool keeps {@code reliefReserve} extra workers for region relief.
      *
-     * @param settings       scheduler configuration
-     * @param clock          clock used by every component
-     * @param processorBudget processors available to the engine
-     * @param reliefReserve  cores held back for the relief path
+     * @param settings         scheduler configuration
+     * @param clock            clock used by every component
+     * @param processorBudget  processors available to the engine
+     * @param reliefReserve    cores held back for the relief path
      * @return the engine
      */
     static ComputeEngineImpl engine(
@@ -106,11 +106,11 @@ final class EngineTestSupport {
      * <p>Tests use it to prove that every claimed task, platform or virtual, holds one admission unit
      * until it terminalizes.
      *
-     * @param settings       scheduler configuration
-     * @param clock          clock used by every component
-     * @param processorBudget processors available to the engine
-     * @param reliefReserve  cores held back for the relief path
-     * @param admission      platform admission cap
+     * @param settings         scheduler configuration
+     * @param clock            clock used by every component
+     * @param processorBudget  processors available to the engine
+     * @param reliefReserve    cores held back for the relief path
+     * @param admission        platform admission cap
      * @return the engine
      */
     static ComputeEngineImpl engine(

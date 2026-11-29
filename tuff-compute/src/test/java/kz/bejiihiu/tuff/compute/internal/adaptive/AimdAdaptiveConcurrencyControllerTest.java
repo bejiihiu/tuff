@@ -24,7 +24,6 @@ import static kz.bejiihiu.tuff.compute.internal.adaptive.AdaptiveTestSupport.fee
 import static kz.bejiihiu.tuff.compute.internal.adaptive.AdaptiveTestSupport.fixed;
 import static kz.bejiihiu.tuff.compute.internal.adaptive.AdaptiveTestSupport.settings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 

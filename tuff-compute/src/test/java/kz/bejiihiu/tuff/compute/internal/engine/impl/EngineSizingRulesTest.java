@@ -10,7 +10,6 @@ import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ComputeTask;
 import kz.bejiihiu.tuff.compute.ComputeTaskType;
 import kz.bejiihiu.tuff.compute.RegionRelief;
-import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.compute.internal.spi.ComputeThreadFactoryPort;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;

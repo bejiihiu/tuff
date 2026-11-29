@@ -1,7 +1,6 @@
 package kz.bejiihiu.tuff.threads.internal.impl.controller;
 
 import java.time.Duration;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import kz.bejiihiu.tuff.threads.CoverageLevel;
 import kz.bejiihiu.tuff.threads.ExecutionPoolRegistry;
