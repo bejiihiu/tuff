@@ -41,16 +41,26 @@ logging failure handler in the plugin or record `tuff.compute.TaskFailed`.
 ## Command
 
 `/tuff` is registered in the Paper command map at startup, survives `/reload`, and works from the console
-and from players. It requires `tuff.command.compute`, granted to operators by default. Tab completion covers
-the subcommands.
+and from players. It is split over two permissions, both granted to operators by default: the control
+permission `tuff.command.compute` and the read-only diagnostics permission `tuff.command.scheduler`. A
+sender holding only the read-only one is refused the other forms with a line that names
+`tuff.command.compute`, and tab completion offers only the words that sender may run.
 
-| Invocation | Action |
+| Permission | What it grants |
 | --- | --- |
-| `/tuff`, `/tuff compute`, `/tuff status` | Summary |
-| `/tuff compute consumers` | Per-consumer breakdown, the relief block, the container slot diff counters and the relief trigger |
-| `/tuff compute tasks [n]` | Running tasks and the slowest recent completions |
-| `/tuff compute reload`, `/tuff reload` | Re-read `config/tuff.yml` |
-| `/tuff compute jfr start\|stop\|dump` | Flight Recorder control |
+| `tuff.command.compute` | every form of `/tuff`: the summary, the consumer and task views, `threads`, every scheduler view, `reload`, `jfr start\|stop\|dump` and `scheduler reset` |
+| `tuff.command.scheduler` | the read-only diagnostics only: `threads`, `scheduler` and `scheduler leases\|budget\|help` |
+
+| Invocation | Action | Permission |
+| --- | --- | --- |
+| `/tuff`, `/tuff compute`, `/tuff status` | Summary | `tuff.command.compute` |
+| `/tuff compute consumers` | Per-consumer breakdown, the relief block, the container slot diff counters and the relief trigger | `tuff.command.compute` |
+| `/tuff compute tasks [n]` | Running tasks and the slowest recent completions | `tuff.command.compute` |
+| `/tuff compute reload`, `/tuff reload` | Re-read `config/tuff.yml` | `tuff.command.compute` |
+| `/tuff compute jfr start\|stop\|dump` | Flight Recorder control | `tuff.command.compute` |
+| `/tuff threads` | Thread layer summary, pools and their reasons | either permission |
+| `/tuff scheduler` and its `leases`, `budget`, `help` views | Region scheduler report | either permission |
+| `/tuff scheduler reset` | Zeroes the scheduler's A/B counters | `tuff.command.compute` |
 
 The summary prints the scheduler state, live/busy/idle platform workers, concurrency limit and peak, the
 lane line, queue depth and capacity, submitted/completed/failed/rejected/cancelled/expired counters,
