@@ -95,7 +95,8 @@ usable = max(1, floor(cores * 0.8) - region - chunk - io - reserve - critical)
 Region, chunk worker and chunk IO are deducted at their live size; the network pool is not deducted at all
 (an idle event loop holds no core) and contributes one guaranteed core through the critical reserve; the
 virtual lane holds no platform core. When the thread layer did not start, `StandaloneThreadBudget` evaluates
-the same planner over the same pool set, so the number does not change with the layer's health.
+the same planner over the same declared pool set; only a lane that exists solely with a running layer can
+make the two numbers differ.
 
 Examples with `min-threads: 2`, `max-threads: -1`:
 

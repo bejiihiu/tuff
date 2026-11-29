@@ -425,7 +425,8 @@ same miss next to free headroom is a slow tick.
   ceiling is the controller's usable cores plus the region threads it already deducted for this lane;
   that number is already net of chunk, IO and the reserve, and the reserve is not removed twice. If the
   thread layer did not start, the ceiling comes from `StandaloneThreadBudget`, which evaluates the same
-  ledger over the same pool set, so the number does not change with the layer's health. On a machine
+  ledger over the same declared pool set; only a lane that exists solely with a running layer can make the
+  two differ. On a machine
   where the budget gives no headroom the fund stays at its floor, reports `OFF` and says `NO_HEADROOM`;
   that is a configuration fact, not a crash.
 - **These are OS threads.** Every extra tick thread is a parked platform thread when idle. The fund
