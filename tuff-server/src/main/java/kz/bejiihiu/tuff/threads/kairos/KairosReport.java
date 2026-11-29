@@ -76,8 +76,8 @@ public final class KairosReport {
         if (scheduler == null) {
             return List.of(
                 "Tuff scheduler: unknown",
-                INDENT + "the thread layer is disabled or failed, so it cannot name the active scheduler; "
-                    + "/tuff threads says which of the two it is"
+                INDENT + "the thread layer is not running, so it cannot name the active scheduler; "
+                    + "/tuff threads says what it is doing"
             );
         }
         return List.of(
@@ -136,8 +136,8 @@ public final class KairosReport {
      * ceiling, plus the reason for any degraded state.
      *
      * <p>Every number is copied from a report the caller already holds. A value that the thread layer
-     * does not publish - because it is disabled, failed or has not sampled yet - is printed as
-     * {@code n/a} with the reason, never as a zero that would look measured.
+     * does not publish - because it failed or has not sampled yet - is printed as {@code n/a} with the
+     * reason, never as a zero that would look measured.
      *
      * @param input the cached reports and configured limits to print
      * @return the report lines, never empty
@@ -166,7 +166,11 @@ public final class KairosReport {
         }
         lines.add(INDENT + describeCompute(input, threads));
         lines.add(INDENT + describeKairosBudget(input.kairos(), input.scheduler()));
-        lines.add(INDENT + "degraded: " + describeBudgetReasons(threads, input.kairos()));
+        final ReasonLines reasons = describeBudgetReasons(threads, input.kairos());
+        lines.add(INDENT + "degraded: " + reasons.degraded());
+        if (!reasons.limitations().isEmpty()) {
+            lines.add(INDENT + "limitation: " + String.join("; ", reasons.limitations()));
+        }
         return List.copyOf(lines);
     }
 
@@ -219,8 +223,7 @@ public final class KairosReport {
             + ", live " + snapshot.liveThreads()
             + ", target " + snapshot.targetThreads()
             + ", max " + snapshot.maxThreads()
-            + "; elasticity " + (snapshot.elastic() ? "on" : "off")
-            + ", ceiling source: " + snapshot.budgetSource());
+            + " (elastic); ceiling source: " + snapshot.budgetSource());
         lines.add(INDENT + "queue: " + snapshot.queuedTicks() + " queued, "
             + snapshot.awaitingTicks() + " awaiting, "
             + snapshot.executingTicks() + " executing ("
@@ -232,7 +235,7 @@ public final class KairosReport {
                 ? ", oldest " + snapshot.oldestOverdueMillis() + " ms" : "")
             + "); warnings " + snapshot.overdueWarns() + " ("
             + snapshot.suppressedOverdueWarns() + " suppressed)");
-        lines.add(INDENT + "supervisor: " + describeSupervisor(snapshot.supervisor(), snapshot.elastic())
+        lines.add(INDENT + "supervisor: " + describeSupervisor(snapshot.supervisor())
             + "; last decision " + describeDecision(snapshot));
         lines.add(INDENT + "fund events: spawned " + snapshot.spawnCount()
             + ", retired " + snapshot.retireCount());
@@ -277,8 +280,8 @@ public final class KairosReport {
 
     private static String describeCompute(final BudgetInput input, final @Nullable ResourceSnapshot threads) {
         if (input.computeFloor() <= 0) {
-            return "compute: not running (async-compute.enabled is false or the engine failed), so the floor "
-                + "and the effective budget are n/a";
+            return "compute: not running (the engine did not start), so the floor and the effective budget "
+                + "are n/a";
         }
         final String maximum = input.computeMax() == -1 ? "auto" : Integer.toString(input.computeMax());
         final StringBuilder text = new StringBuilder(128);
@@ -290,8 +293,7 @@ public final class KairosReport {
         }
         final @Nullable PoolSnapshot pool = threads.pool(PoolId.COMPUTE).orElse(null);
         if (pool == null) {
-            text.append("effective budget n/a (the compute pool is not registered with the thread layer; "
-                + "execution-pools.compute.managed is off)");
+            text.append("effective budget n/a (the compute pool is not registered with the thread layer yet)");
             return text.toString();
         }
         text.append("effective budget ").append(pool.spec().budget().resolveCores(threads.usableCores()))
@@ -311,29 +313,50 @@ public final class KairosReport {
             + " tick thread(s) (the resolved ceiling); budget source: " + kairos.budgetSource();
     }
 
-    private static String describeBudgetReasons(
+    /**
+     * Splits the thread layer's reasons into degradations and explicit limitations.
+     *
+     * <p>{@link DegradedReason#SCHEDULER_LIMITATION} is not a fault: under EDF the region pool is
+     * managed at L2 and the owner physically cannot expose a resizable thread control. Calling that a
+     * permanent degradation told an operator their server was broken while it was working exactly as
+     * designed, so the report names it as a limitation instead.
+     *
+     * @param threads thread layer snapshot, or {@code null}
+     * @param kairos  Kairos snapshot, or {@code null}
+     * @return the degraded sentence and the limitation lines, never {@code null}
+     */
+    private static ReasonLines describeBudgetReasons(
         final @Nullable ResourceSnapshot threads,
         final @Nullable KairosSnapshot kairos
     ) {
-        final List<String> reasons = new ArrayList<>(4);
+        final List<String> degradations = new ArrayList<>(4);
+        final List<String> limitations = new ArrayList<>(2);
         if (threads != null) {
             for (final DegradedReason reason : threads.degradedReasons()) {
-                reasons.add(reason.name() + " (" + describeReason(reason) + ')');
+                final String text = reason.name() + " (" + describeReason(reason) + ')';
+                if (reason == DegradedReason.SCHEDULER_LIMITATION) {
+                    limitations.add(text);
+                } else {
+                    degradations.add(text);
+                }
             }
         }
         if (kairos != null) {
             for (final KairosSnapshot.Degraded reason : kairos.degradedReasons()) {
-                reasons.add("kairos " + reason.name() + " (" + describeReason(reason) + ')');
+                degradations.add("kairos " + reason.name() + " (" + describeReason(reason) + ')');
             }
         }
-        if (!reasons.isEmpty()) {
-            reasons.sort(null);
-            return String.join("; ", reasons);
+        degradations.sort(null);
+        limitations.sort(null);
+        final String degraded;
+        if (!degradations.isEmpty()) {
+            degraded = String.join("; ", degradations);
+        } else if (threads == null && kairos == null) {
+            degraded = "unknown (no thread layer snapshot and no Kairos fund to read)";
+        } else {
+            degraded = "none";
         }
-        if (threads == null && kairos == null) {
-            return "unknown (no thread layer snapshot and no Kairos fund to read)";
-        }
-        return "none";
+        return new ReasonLines(degraded, List.copyOf(limitations));
     }
 
     private static @Nullable String describeDeductions(final String ledger) {
@@ -375,20 +398,13 @@ public final class KairosReport {
     }
 
     /**
-     * Describes the idle path: what it is allowed to do, what it did and whether the guard turned it
-     * off. "off" tools are named explicitly so an operator can tell a disabled feature from a broken
-     * one.
+     * Describes the idle path: what it is allowed to do and what it did. The path always participates;
+     * the self-protection is the only thing that can pause it.
      *
      * @param idle idle report of the snapshot
      * @return one line without the leading indent
      */
     private static String describeIdleWork(final KairosSnapshot.IdleWork idle) {
-        if (!idle.enabled()) {
-            return "off (idle-work.enabled is false)";
-        }
-        if (!idle.midTick() && !idle.utmiJobs()) {
-            return "off (mid-tick and utmi-jobs are both false)";
-        }
         final StringBuilder text = new StringBuilder(128);
         text.append("on (mid-tick ").append(idle.midTick() ? "on" : "off")
             .append(", utmi jobs ").append(idle.utmiJobs() ? "on" : "off");
@@ -404,7 +420,7 @@ public final class KairosReport {
         if (idle.disabled() == KairosSnapshot.IdleWork.Disabled.NONE) {
             text.append("self-protection: none");
         } else {
-            text.append("self-protection: disabled (idle work added more lag than its budget)");
+            text.append("self-protection: paused (idle work added more lag than its budget)");
         }
         return text.toString();
     }
@@ -423,12 +439,9 @@ public final class KairosReport {
         return text.toString();
     }
 
-    private static String describeSupervisor(
-        final KairosSnapshot.SupervisorState state,
-        final boolean elastic
-    ) {
+    private static String describeSupervisor(final KairosSnapshot.SupervisorState state) {
         return switch (state) {
-            case OFF -> elastic ? "off (no headroom above the floor)" : "off (fixed fund, no control thread)";
+            case OFF -> "off (no headroom above the floor)";
             case NOT_STARTED -> "not started";
             case RUNNING -> "running";
             case STOPPED -> "stopped";
@@ -471,9 +484,8 @@ public final class KairosReport {
      *
      * <p>EDF fixes its thread arrays at construction, so {@code TickRegionScheduler.setThreads} is a
      * silent no-op for it and only a restart applies a new count. Work stealing rebuilds its allocation
-     * through {@code setThreadAllocation}, so the scheduler it is running is resized in place. An
-     * elastic Kairos fund never reaches this line - it has a snapshot and prints its own report - and a
-     * fixed one is restart only, which is why the remaining names fall back to the restart sentence.
+     * through {@code setThreadAllocation}, so the scheduler it is running is resized in place. Kairos
+     * never reaches this line - it has a snapshot and prints its own fund report.
      *
      * @param scheduler active scheduler name
      * @return one clause for the configured thread count line
@@ -482,6 +494,15 @@ public final class KairosReport {
         return "WORK_STEALING".equalsIgnoreCase(scheduler)
             ? "a change is applied live by the work stealing scheduler"
             : "a change needs a restart";
+    }
+
+    /**
+     * The degraded sentence and the separate limitation lines of one budget view.
+     *
+     * @param degraded      reasons that mean the system is not at its best
+     * @param limitations   reasons that describe a physical limit, not a fault
+     */
+    private record ReasonLines(String degraded, List<String> limitations) {
     }
 
     private static String describeMs(final double millis) {
@@ -507,7 +528,8 @@ public final class KairosReport {
      * @param sampleAgeMillis age of that snapshot, or {@code -1} when there is none
      * @param threadsNote     why there is no snapshot, {@code null} when there is one
      * @param kairos          current Kairos snapshot, or {@code null} when Kairos is not running
-     * @param computeFloor    configured minimum workers of the compute engine, or {@code 0} when it is off
+     * @param computeFloor    configured minimum workers of the compute engine, or {@code 0} when the
+     *                        engine did not start
      * @param computeMax      configured maximum workers, {@code -1} for automatic
      */
     public record BudgetInput(

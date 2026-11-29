@@ -167,7 +167,7 @@ class KairosAffinityTest {
     }
 
     private KairosScheduler fund(final KairosKernel kernel, final boolean elastic, final int min) {
-        KairosGate.arm(true, new KairosTuning(elastic, 2, 100, 50, 20L));
+        KairosGate.arm(new KairosTuning(2, 100, 50, 20L));
         KairosGate.kernel(kernel);
         return this.scheduler = new KairosScheduler(min, this.threads, tick -> ((FakeTick) tick).deadline());
     }

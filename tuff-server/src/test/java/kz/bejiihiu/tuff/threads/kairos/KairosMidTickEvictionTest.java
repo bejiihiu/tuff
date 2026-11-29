@@ -132,9 +132,11 @@ class KairosMidTickEvictionTest {
     }
 
     private KairosScheduler fund(final int size) {
-        KairosGate.arm(true, new KairosTuning(false, -1, 5_000, 10, 20L));
+        // a ceiling equal to the floor: this test is about permit replacement, so the fund must not
+        // grow a second runner while the pass holds its mark
+        KairosGate.arm(new KairosTuning(size, 5_000, 10, 20L));
         KairosGate.kernel(KairosKernel.defaults());
-        KairosGate.idleWork(new KairosIdleWork(true, true, false, 100, 10_000, 100));
+        KairosGate.idleWork(new KairosIdleWork(100, 10_000, 100));
         return this.scheduler = new KairosScheduler(size, this.threads, tick -> ((MarkingTick) tick).deadline());
     }
 

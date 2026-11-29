@@ -135,6 +135,20 @@ public final class TuffCommand extends Command implements TabCompleter {
         return true;
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The command map asks this before it calls {@link #tabComplete} and drops the command when the
+     * answer is no. The class permission is the control one, so a sender that only holds
+     * {@code tuff.command.scheduler} would never reach the completer at all. Answering with either
+     * permission lets the map hand the request over; the completer then filters the words that sender
+     * may run.
+     */
+    @Override
+    public boolean testPermissionSilent(final CommandSender target) {
+        return this.allowed(target);
+    }
+
     @Override
     public List<String> tabComplete(
         final CommandSender sender,
@@ -225,8 +239,6 @@ public final class TuffCommand extends Command implements TabCompleter {
         return switch (status.state()) {
             case NOT_INITIALISED -> "not started yet; the ledger, the deductions and usable cores are n/a "
                 + "until the thread layer starts";
-            case DISABLED -> "disabled (thread-management.enabled: false); the ledger, the deductions and "
-                + "usable cores are n/a";
             case FAILED -> "failed to start (the cause is in the Tuff/Threads log); the ledger, the "
                 + "deductions and usable cores are n/a";
             case RUNNING -> "running, no sample yet (the refresher takes one pass per second); the ledger, "
@@ -239,7 +251,7 @@ public final class TuffCommand extends Command implements TabCompleter {
     }
 
     private boolean mayControl(final CommandSender sender) {
-        return this.testPermissionSilent(sender);
+        return sender.hasPermission(PERMISSION);
     }
 
     /**

@@ -13,15 +13,15 @@ import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Proves the experimental opt in is a real gate, not a comment.
+ * Kairos starts from the scheduler selection alone.
  *
- * <p>Two layers are checked: the runtime gate (a scheduler without the flag refuses to start and
- * leaves no thread behind) and the source of the flag ({@code kairos-unstable} in
- * {@code config/tuff.yml}), including the case where the file selects Kairos but forgets the flag.
+ * <p>There is no second switch to forget: {@code config/paper-global.yml} is what builds the region
+ * scheduler, and the Kairos fund is started by that scheduler and by nothing else. The tests pin both
+ * halves: a fund starts with no gate left armed, and the tuff file that names Kairos needs no extra
+ * key.
  */
 @Timeout(120)
 class KairosGateTest {
@@ -30,35 +30,21 @@ class KairosGateTest {
     Path directory;
 
     @AfterEach
-    void disarm() {
+    void reset() {
         KairosGate.disarm();
     }
 
     @Test
-    void kairosWithoutTheFlagRefusesToStart() {
+    void aFundStartsWithoutAnyOptIn() throws InterruptedException {
         KairosGate.disarm();
         final RecordingThreadFactory threads = new RecordingThreadFactory();
         final KairosScheduler scheduler = new KairosScheduler(2, threads, tick -> 0L);
-
-        final IllegalStateException refused = assertThrows(IllegalStateException.class, scheduler::start);
-
-        assertTrue(refused.getMessage().contains("kairos-unstable"), refused.getMessage());
-        assertTrue(refused.getMessage().contains("config/tuff.yml"), refused.getMessage());
-        assertEquals(0, scheduler.getAliveThreads().length);
-        assertFalse(threads.anyAlive(), "a refused start must not start a thread");
-    }
-
-    @Test
-    void kairosWithTheFlagStarts() throws InterruptedException {
-        KairosGate.arm(true);
-        final RecordingThreadFactory threads = new RecordingThreadFactory();
-        final KairosScheduler scheduler = new KairosScheduler(1, threads, tick -> 0L);
         try {
             scheduler.start();
             final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2L);
-            while (scheduler.getAliveThreads().length != 1) {
+            while (scheduler.getAliveThreads().length != 2) {
                 if (System.nanoTime() - deadline >= 0L) {
-                    throw new AssertionError("the fund did not start its thread");
+                    throw new AssertionError("the fund did not start its threads");
                 }
                 Thread.sleep(1L);
             }
@@ -70,33 +56,22 @@ class KairosGateTest {
     }
 
     @Test
-    void theFlagIsReadFromTuffYml() throws IOException {
+    void theRetiredFlagCannotHoldKairosBack() throws IOException {
         final Path file = this.directory.resolve("tuff.yml");
 
         Files.writeString(file, """
             thread-management:
               region-execution:
-                scheduler: kairos
-                kairos-unstable: true
+                kairos-unstable: false
+                kairos:
+                  catch-up:
+                    cap-ticks: 2
             """, StandardCharsets.UTF_8);
-        final ThreadsConfig.ThreadsLoadResult armed = new ThreadsConfig(file).load();
-        assertTrue(armed.problems().isEmpty(), () -> "unexpected problems: " + armed.problems());
-        assertTrue(armed.settings().regionExecution().kairosUnstable());
-
-        KairosGate.arm(armed.settings().regionExecution().kairosUnstable());
-        assertTrue(KairosGate.armed());
-        KairosGate.requireOptIn();
-
-        Files.writeString(file, """
-            thread-management:
-              region-execution:
-                scheduler: kairos
-            """, StandardCharsets.UTF_8);
-        final ThreadsConfig.ThreadsLoadResult missing = new ThreadsConfig(file).load();
-        assertFalse(missing.problems().isEmpty(), "kairos without the flag must be reported");
-        assertFalse(missing.settings().regionExecution().kairosUnstable());
-
-        KairosGate.arm(missing.settings().regionExecution().kairosUnstable());
-        assertThrows(IllegalStateException.class, KairosGate::requireOptIn);
+        final ThreadsConfig.ThreadsLoadResult selected = new ThreadsConfig(file).load();
+        assertTrue(selected.problems().isEmpty(), () -> "a retired key is not a problem: " + selected.problems());
+        assertTrue(selected.settings().regionExecution().kairosUnstable(),
+            "the removed switch cannot report an off state");
+        assertEquals(2, KairosGate.kernel().catchUpCapTicks(),
+            "the Kairos block is read whether or not the old flag is present");
     }
 }

@@ -53,25 +53,25 @@ class KairosIdleWorkTest {
     }
 
     @Test
-    void offByDefaultIsANoOp() throws InterruptedException {
+    void idleWorkParticipatesWithoutAnyConfiguration() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        final KairosScheduler fund = this.scheduler(KairosIdleWork.off(), null, clock);
-        final IdleTick tick = this.tick("region", System.nanoTime() + 150L * MILLIS);
+        final KairosScheduler fund = this.scheduler(KairosIdleWork.defaults(), null, clock);
+        final IdleTick tick = this.tick("region", System.nanoTime() + 150L * MILLIS).withOneTaskPerPass();
         fund.schedule(tick);
         fund.start();
 
         assertTrue(tick.entered().await(5L, TimeUnit.SECONDS), "the tick must run");
-        assertEquals(0, tick.hasTaskCalls(), "with the path off the handle is not even asked");
-        assertEquals(0, tick.passCalls(), "and no intermediate task is drained");
+        assertEquals(1, tick.hasTaskCalls(), "a waiting runner always asks its region for work");
+        assertEquals(1, tick.passCalls(), "one pass per wait");
         final KairosSnapshot.IdleWork idle = fund.snapshot().idleWork();
-        assertFalse(idle.enabled());
-        assertEquals(0L, idle.midTickPasses());
+        assertTrue(idle.midTick(), "the mid-tick source is part of the shipped path");
+        assertEquals(1L, idle.midTickPasses());
         assertEquals(0L, idle.jobsTaken());
         assertEquals(KairosSnapshot.IdleWork.Disabled.NONE, idle.disabled());
         assertTrue(
             KairosReport.overview("KAIROS", 1, fund.snapshot()).stream()
-                .anyMatch(line -> line.contains("idle work: off")),
-            "the report must say the path is off"
+                .anyMatch(line -> line.contains("idle work: on (mid-tick on")),
+            "the report must name the source that ran"
         );
     }
 
@@ -100,7 +100,7 @@ class KairosIdleWorkTest {
     @Test
     void aDueTickPreemptsThePass() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, true, false, 100, 5, 100), null, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(100, 5, 100), null, clock);
         final long deadline = System.nanoTime() + 60L * MILLIS;
         final IdleTick tick = this.tick("region", deadline);
         fund.schedule(tick);
@@ -128,7 +128,7 @@ class KairosIdleWorkTest {
     @Test
     void thePassIsBoundedByTheSlice() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, true, false, 10, 5, 100), null, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(10, 5, 100), null, clock);
         final IdleTick tick = this.tick("region", System.nanoTime() + 700L * MILLIS);
         fund.schedule(tick);
         fund.start();
@@ -163,7 +163,7 @@ class KairosIdleWorkTest {
     void anIdleJobStopsAtTheSliceBoundary() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
         final FakeIdleSource source = new FakeIdleSource();
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, false, true, 20, 5, 100), source, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(20, 5, 100), source, clock);
         fund.start();
 
         assertTrue(source.awaitFirstRun(5_000L), "the parked runner must take the job");
@@ -198,7 +198,7 @@ class KairosIdleWorkTest {
         final FakeIdleSource source = new FakeIdleSource();
         // one percent of a one second window is ten milliseconds: the first fifty millisecond job fits,
         // and nothing else fits until the window rolls over
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, false, true, 50, 5, 1), source, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(50, 5, 1), source, clock);
         fund.start();
 
         assertTrue(source.awaitFirstRun(5_000L), "the first job fits the window");
@@ -224,7 +224,7 @@ class KairosIdleWorkTest {
     void aJobThatIgnoresItsSliceDisablesThePath() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
         final FakeIdleSource source = new FakeIdleSource().ignoringTheSliceFor(40L * MILLIS);
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, false, true, 1, 5, 100), source, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(1, 5, 100), source, clock);
         fund.start();
 
         assertTrue(source.awaitFirstRun(5_000L), "the bad job must start");
@@ -251,7 +251,7 @@ class KairosIdleWorkTest {
     void thePathRearmsAfterTheStabilityWindow() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
         final FakeIdleSource source = new FakeIdleSource().ignoringTheSliceFor(40L * MILLIS);
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, false, true, 1, 5, 100), source, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(1, 5, 100), source, clock);
         fund.start();
         assertTrue(source.awaitFirstRun(5_000L), "the bad job must start");
         final IdleTick late = this.tick("late", System.nanoTime() - MILLIS);
@@ -272,23 +272,30 @@ class KairosIdleWorkTest {
     }
 
     @Test
-    void aSourceIsIgnoredWhenTheJobFlagIsOff() throws InterruptedException {
+    void aWiredSourceIsAlwaysPolled() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
         final FakeIdleSource source = new FakeIdleSource();
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, false, false, 5, 5, 100), source, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(5, 5, 100), source, clock);
         fund.start();
-        final IdleTick tick = this.tick("region", System.nanoTime() + 150L * MILLIS);
-        fund.schedule(tick);
-        assertTrue(tick.entered().await(5L, TimeUnit.SECONDS), "the tick must run");
 
-        assertEquals(0, source.polls(), "a source that was not enabled is not polled");
-        assertFalse(fund.snapshot().idleWork().sourcePresent(), "and the snapshot must say there is no source");
+        assertTrue(source.awaitFirstRun(5_000L), "a wired source is polled without any switch");
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+        while (fund.snapshot().idleWork().jobsTaken() < 1L) {
+            if (System.nanoTime() - deadline >= 0L) {
+                throw new AssertionError("the idle job never finished");
+            }
+            Thread.onSpinWait();
+        }
+        final KairosSnapshot.IdleWork idle = fund.snapshot().idleWork();
+        assertTrue(idle.utmiJobs(), "the parked runner may take idle-safe jobs");
+        assertTrue(idle.sourcePresent(), "the snapshot must name the source");
+        assertTrue(idle.jobsTaken() >= 1L, "the job must have run");
     }
 
     @Test
     void theUtmiSourceStaysInertWithoutAWiredSource() throws InterruptedException {
         final MutableNanoClock clock = new MutableNanoClock(System.nanoTime());
-        final KairosScheduler fund = this.scheduler(new KairosIdleWork(true, true, true, 5, 5, 100), null, clock);
+        final KairosScheduler fund = this.scheduler(new KairosIdleWork(5, 5, 100), null, clock);
         final IdleTick tick = this.tick("region", System.nanoTime() + 150L * MILLIS).withOneTaskPerPass();
         fund.schedule(tick);
         fund.start();
@@ -298,7 +305,7 @@ class KairosIdleWorkTest {
         final KairosSnapshot.IdleWork idle = fund.snapshot().idleWork();
         assertEquals(0L, idle.jobsTaken());
         assertFalse(idle.sourcePresent());
-        assertTrue(idle.utmiJobs(), "the flag was on; only the source is missing");
+        assertFalse(idle.utmiJobs(), "with no source wired there is no job to take");
     }
 
     private KairosScheduler scheduler(
@@ -316,8 +323,7 @@ class KairosIdleWorkTest {
         final Predicate<SchedulableTick> cancelled
     ) {
         KairosGate.arm(
-            true,
-            new KairosTuning(false, -1, 5_000, 10, 20L),
+            new KairosTuning(1, 5_000, 10, 20L),
             new KairosServices(null, KairosSupervisorSource.plain(), source)
         );
         KairosGate.kernel(KairosKernel.defaults());
@@ -334,7 +340,7 @@ class KairosIdleWorkTest {
     }
 
     private static KairosIdleWork midTickOnly(final int sharePercent) {
-        return new KairosIdleWork(true, true, false, 5, 5, sharePercent);
+        return new KairosIdleWork(5, 5, sharePercent);
     }
 
     private IdleTick tick(final String label, final long deadline) {

@@ -14,10 +14,13 @@ import org.jspecify.annotations.Nullable;
  * and tested without a running server, and so a command run during shutdown reads one consistent moment
  * instead of half a snapshot.
  *
- * <p>{@code settings} and {@code snapshot} are absent when the runtime does not exist (disabled, not
- * started yet, failed) or when the refresher has not published a pass yet. {@code unregisteredThreads}
- * follows the module-wide convention that {@code -1} means "we did not look": a disabled metrics
- * section is not the same statement as "zero unknown threads".
+ * <p>{@code settings} and {@code snapshot} are absent when the runtime does not exist (not started
+ * yet, failed) or when the refresher has not published a pass yet. {@code unregisteredThreads}
+ * follows the module-wide convention that {@code -1} means "we did not look", which is not the same
+ * statement as "zero unknown threads".
+ *
+ * <p>{@code metricsEnabled} is kept as a mirrored, always-true value for callers that predate the
+ * always-on metric path; nothing branches on it any more.
  *
  * <p>{@code sampleAgeMillis} is the age of the cached sample at the moment the status was built, not
  * the age of the snapshot object: the command reads only the cache, so the age is how long ago the
@@ -28,9 +31,8 @@ import org.jspecify.annotations.Nullable;
  * @param snapshot            latest resource snapshot, or {@code null} when there is no runtime
  * @param unregisteredThreads threads no pool accounts for, or {@code -1} when not measured
  * @param sampleAgeMillis     age of the cached sample, or {@code -1} when there is none
- * @param metricsEnabled      whether the runtime samples pool and thread state at all
- * @param pressure            last tick pressure decision, or {@code null} when the feature is off or
- *                            has not decided yet
+ * @param metricsEnabled      mirrored historical flag, always {@code true}
+ * @param pressure            last tick pressure decision, or {@code null} before it measures anything
  * @param kairos              snapshot of the Kairos fund, or {@code null} when Kairos is not running
  */
 public record ThreadsStatus(
@@ -75,7 +77,7 @@ public record ThreadsStatus(
      * @param snapshot            latest resource snapshot, or {@code null} when there is no runtime
      * @param unregisteredThreads threads no pool accounts for, or {@code -1} when not measured
      * @param sampleAgeMillis     age of the cached sample, or {@code -1} when there is none
-     * @param metricsEnabled      whether the runtime samples pool and thread state at all
+     * @param metricsEnabled      mirrored historical flag, always {@code true}
      * @param pressure            last tick pressure decision, or {@code null}
      */
     public ThreadsStatus(
@@ -114,21 +116,8 @@ public record ThreadsStatus(
             null,
             -1,
             -1L,
-            settings.metrics().enabled() && settings.lifecycle().monitorThreads(),
+            true,
             null
-        );
-    }
-
-    /**
-     * Returns the status of a configuration that switched the layer off.
-     *
-     * @param settings the settings that disabled it
-     * @return the disabled status
-     * @throws NullPointerException if {@code settings} is {@code null}
-     */
-    public static ThreadsStatus disabled(final ThreadManagementSettings settings) {
-        return new ThreadsStatus(
-            State.DISABLED, Objects.requireNonNull(settings, "settings"), null, -1, -1L, false, null
         );
     }
 
@@ -145,7 +134,7 @@ public record ThreadsStatus(
      * Returns a copy that carries a measured snapshot and its age.
      *
      * @param snapshot            the snapshot to publish
-     * @param unregisteredThreads the unaccounted thread count, or {@code -1} when metrics are disabled
+     * @param unregisteredThreads the unaccounted thread count, or {@code -1} when no sample was taken
      * @param sampleAgeMillis     how long ago the refresher took the sample
      * @return the copy
      * @throws NullPointerException     if {@code snapshot} is {@code null}
@@ -226,12 +215,7 @@ public record ThreadsStatus(
         NOT_INITIALISED,
 
         /**
-         * {@code thread-management.enabled: false}; no runtime exists and no thread is started.
-         */
-        DISABLED,
-
-        /**
-         * The runtime was created, started and every observe-only pool is registered.
+         * The runtime was created, started and every pool is registered.
          */
         RUNNING,
 

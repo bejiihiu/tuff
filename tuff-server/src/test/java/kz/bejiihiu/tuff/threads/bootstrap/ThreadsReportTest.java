@@ -14,6 +14,8 @@ import kz.bejiihiu.tuff.threads.ResourceSnapshot;
 import kz.bejiihiu.tuff.threads.SaturationReport;
 import kz.bejiihiu.tuff.threads.SheddingReport;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
+import kz.bejiihiu.tuff.threads.kairos.KairosGate;
+import kz.bejiihiu.tuff.threads.kairos.KairosScheduler;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureController;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureSnapshot;
 import kz.bejiihiu.tuff.threads.pressure.TickSignal;
@@ -32,14 +34,24 @@ class ThreadsReportTest {
     }
 
     @Test
-    void aDisabledLayerExplainsHowToEnableIt() {
-        final List<String> lines = ThreadsReport.overview(
-            ThreadsStatus.disabled(ThreadManagementSettings.defaults())
+    void aFailedLayerStillShowsTheRunningKairosFund() throws InterruptedException {
+        KairosGate.arm();
+        final KairosScheduler fund = new KairosScheduler(
+            1, Thread.ofPlatform().daemon().name("tuff-report-fund").factory(), tick -> 0L
         );
+        try {
+            fund.start();
+            final List<String> lines = ThreadsReport.overview(
+                ThreadsStatus.failed().withKairos(fund.snapshot())
+            );
 
-        assertContains(lines, "disabled in config/tuff.yml");
-        assertContains(lines, "thread-management.enabled: false");
-        assertContains(lines, "restart the server");
+            assertContains(lines, "\"Tuff/Threads\" logger");
+            assertContains(lines, "scheduler: kairos - elastic fund");
+        } finally {
+            fund.halt();
+            fund.join(5_000L);
+            KairosGate.disarm();
+        }
     }
 
     @Test
@@ -96,12 +108,28 @@ class ThreadsReportTest {
     }
 
     @Test
-    void disabledMetricsReportTheUnknownThreadCountAsUnavailable() {
+    void anEdfResizingLimitIsALimitationNotADegradation() {
+        final ResourceSnapshot snapshot = new ResourceSnapshot(
+            Instant.EPOCH, 8, 1, 4, 0, 4, 4, 0.0d, 0.0d, -1.0d, List.of(), List.of(),
+            Set.of(DegradedReason.SCHEDULER_LIMITATION)
+        );
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 412L, true, null
+        );
+
+        final String text = String.join("\n", ThreadsReport.overview(status));
+
+        assertTrue(text.contains("degraded: none"), "a resizing limit is not a fault: " + text);
+        assertTrue(text.contains("limitation: SCHEDULER_LIMITATION (the region scheduler cannot resize its "
+            + "thread arrays)"), text);
+    }
+
+    @Test
+    void anUnmeasuredThreadCountIsPrintedAsNA() {
         final String text = String.join("\n", ThreadsReport.overview(runningStatus(-1, false)));
 
-        assertTrue(text.contains("unknown threads: n/a (metrics collection is disabled)"), text);
-        assertTrue(text.contains("metrics: disabled"), text);
-        assertTrue(text.contains("degraded: unknown (metrics are disabled)"), text);
+        assertTrue(text.contains("unknown threads: n/a (no sample yet)"), text);
+        assertFalse(text.contains("metrics: disabled"), "there is no metrics switch left to report");
     }
 
     @Test

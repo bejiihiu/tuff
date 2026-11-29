@@ -23,10 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ReliefTriggerReportTest {
 
     @Test
-    void aDisabledTriggerIsStillPrinted() {
+    void aClosedTriggerIsStillPrinted() {
         final List<String> lines = ComputeReport.describeTrigger(ReliefTriggerSnapshot.empty());
 
-        assertTrue(String.join("\n", lines).contains("region relief trigger: off"), lines.toString());
+        assertTrue(String.join("\n", lines).contains("region relief trigger: stopped"), lines.toString());
     }
 
     @Test

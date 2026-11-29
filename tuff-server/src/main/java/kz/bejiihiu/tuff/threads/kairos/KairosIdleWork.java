@@ -50,29 +50,6 @@ public record KairosIdleWork(
     }
 
     /**
-     * Creates the knobs of a caller that still passes the removed switches.
-     *
-     * @param enabled            ignored, the path is always on
-     * @param midTick            ignored, a waiting runner always drains its region
-     * @param utmiJobs           ignored, a parked runner always takes idle-safe jobs
-     * @param sliceMillis        wall clock one idle slice may take
-     * @param maxAddedLagMillis  lateness a tick may suffer before the path disables itself
-     * @param maxSharePercent    share of a one second window idle work may spend
-     * @deprecated the idle path has no master switch and no per-source flags.
-     */
-    @Deprecated(forRemoval = true)
-    public KairosIdleWork(
-        final boolean enabled,
-        final boolean midTick,
-        final boolean utmiJobs,
-        final int sliceMillis,
-        final int maxAddedLagMillis,
-        final int maxSharePercent
-    ) {
-        this(sliceMillis, maxAddedLagMillis, maxSharePercent);
-    }
-
-    /**
      * Returns the shipped knobs: a one millisecond slice, five milliseconds of added lag and a quarter
      * of a one second window.
      *
@@ -80,61 +57,6 @@ public record KairosIdleWork(
      */
     public static KairosIdleWork defaults() {
         return new KairosIdleWork(1, 5, 25);
-    }
-
-    /**
-     * Returns the shipped knobs.
-     *
-     * @return the same as {@link #defaults()}
-     * @deprecated the path has no off mode; this alias only keeps old callers compiling.
-     */
-    @Deprecated(forRemoval = true)
-    public static KairosIdleWork off() {
-        return defaults();
-    }
-
-    /**
-     * Reports whether the idle path is configured.
-     *
-     * @return always {@code true}
-     * @deprecated the path has no master switch.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean enabled() {
-        return true;
-    }
-
-    /**
-     * Reports whether a waiting runner drains its region's intermediate tasks.
-     *
-     * @return always {@code true}
-     * @deprecated the source has no switch.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean midTick() {
-        return true;
-    }
-
-    /**
-     * Reports whether a parked runner takes idle-safe jobs.
-     *
-     * @return always {@code true}
-     * @deprecated the source has no switch; whether a producer exists is a runtime fact.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean utmiJobs() {
-        return true;
-    }
-
-    /**
-     * Reports whether at least one source would actually run under these knobs.
-     *
-     * @return always {@code true}
-     * @deprecated both sources are always selected.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean armed() {
-        return true;
     }
 
     /**

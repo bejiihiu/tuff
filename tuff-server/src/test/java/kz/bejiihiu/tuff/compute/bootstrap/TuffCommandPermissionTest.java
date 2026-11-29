@@ -124,6 +124,16 @@ class TuffCommandPermissionTest {
     }
 
     @Test
+    void theCommandMapLetsEitherPermissionReachTheCompleter() {
+        // SimpleCommandMap drops a command before its completer runs unless this answers yes; the
+        // class permission is the control one, so a read-only sender used to get no completions at all
+        assertTrue(this.command.testPermissionSilent(sender(TuffCommand.SCHEDULER_PERMISSION)),
+            "the read-only permission must reach the completer");
+        assertTrue(this.command.testPermissionSilent(sender(TuffCommand.PERMISSION)));
+        assertFalse(this.command.testPermissionSilent(sender()), "a sender with neither still gets nothing");
+    }
+
+    @Test
     void tabCompletionOfTheControlPermissionIsTheWholeGrammar() {
         final FakeSender sender = sender(TuffCommand.PERMISSION);
 

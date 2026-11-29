@@ -19,10 +19,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * Drives one real {@link KairosScheduler} through its public seams.
  *
- * <p>The rig exists so every soak test starts and stops the scheduler the same way: arm the opt-in
- * gate, give the scheduler the test factory and (optionally) a supervisor source, start it, and on the
- * way out halt, join every thread that ever existed and disarm the gate. A test that forgets the last
- * step would poison the next one through the static gate.
+ * <p>The rig exists so every soak test starts and stops the scheduler the same way: publish the knobs,
+ * give the scheduler the test factory and (optionally) a supervisor source, start it, and on the
+ * way out halt, join every thread that ever existed and reset the knobs. A test that forgets the last
+ * step would poison the next one through the static holder.
  *
  * <p>{@link #halt()} records the instant after {@code halt()} returned. Ticks created by the rig read
  * that flag, which is how "no tick started after halt" is asserted without timing guesses.
@@ -49,7 +49,7 @@ final class KairosRig implements AutoCloseable {
         final @Nullable KairosSupervisorSource source
     ) {
         this.threads = factory;
-        KairosGate.arm(true, tuning, new KairosServices(null, source == null ? KairosSupervisorSource.plain() : source));
+        KairosGate.arm(tuning, new KairosServices(null, source == null ? KairosSupervisorSource.plain() : source));
         this.scheduler = new KairosScheduler(floor, factory, this::deadline);
     }
 

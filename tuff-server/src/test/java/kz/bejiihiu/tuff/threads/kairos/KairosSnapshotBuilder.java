@@ -12,7 +12,6 @@ import java.util.List;
  */
 final class KairosSnapshotBuilder {
 
-    private boolean elastic = true;
     private int minThreads = 2;
     private int maxThreads = 4;
     private int liveThreads = 2;
@@ -39,7 +38,7 @@ final class KairosSnapshotBuilder {
     private long catchUpBursts;
     private long catchUpTicks;
     private KairosSnapshot.IdleWork idleWork = new KairosSnapshot.IdleWork(
-        false, false, false, false, 0L, 0L, 0L, 0L, 0L, 0.0d,
+        true, false, false, 0L, 0L, 0L, 0L, 0L, 0.0d,
         KairosSnapshot.IdleWork.Disabled.NONE
     );
     private long executedTicks;
@@ -57,11 +56,6 @@ final class KairosSnapshotBuilder {
     KairosSnapshotBuilder minMax(final int min, final int max) {
         this.minThreads = min;
         this.maxThreads = max;
-        return this;
-    }
-
-    KairosSnapshotBuilder elastic(final boolean value) {
-        this.elastic = value;
         return this;
     }
 
@@ -96,7 +90,6 @@ final class KairosSnapshotBuilder {
 
     KairosSnapshot build() {
         return new KairosSnapshot(
-            this.elastic,
             this.minThreads,
             this.maxThreads,
             this.liveThreads,

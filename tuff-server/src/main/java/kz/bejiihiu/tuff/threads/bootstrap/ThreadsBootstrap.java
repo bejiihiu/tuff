@@ -132,7 +132,7 @@ public final class ThreadsBootstrap {
     /**
      * Starts the layer from a specific configuration.
      *
-     * <p>Starting a layer that is already up - running, disabled or failed - is a no-op, so the
+     * <p>Starting a layer that is already up - running or failed - is a no-op, so the
      * startup hook can be called more than once without building a second runtime. After
      * {@link #shutdown()} the instance is reusable: the next call builds a fresh runtime from the
      * file as it is on disk then.
@@ -155,21 +155,18 @@ public final class ThreadsBootstrap {
             try {
                 final ThreadsConfig.ThreadsLoadResult result = config.load();
                 // the region scheduler object already exists by the time this file is read, so the
-                // explicit Kairos opt-in and the fund limits have to travel from here to start()
+                // fund limits have to travel from here to start()
                 final ThreadManagementSettings.RegionExecution region = result.settings().regionExecution();
                 final ThreadManagementSettings.RegionExecution.Kairos kairos = region.kairos();
-                KairosGate.arm(
-                    region.kairosUnstable(),
-                    new KairosTuning(
-                        kairos.elastic(),
-                        kairos.maxThreads(),
-                        kairos.keepAliveSeconds() * 1000,
-                        kairos.spawnRatePerSecond(),
-                        1_000L
-                    )
-                );
+                KairosGate.arm(new KairosTuning(
+                    kairos.maxThreads(),
+                    kairos.keepAliveSeconds() * 1000,
+                    kairos.spawnRatePerSecond(),
+                    1_000L
+                ));
                 // per-tick recording belongs to every scheduler, so it is armed here rather than by
-                // the Kairos gate; off means the tick path reads one volatile reference and nothing else
+                // the Kairos gate; a disabled recording means the tick path reads one volatile
+                // reference and nothing else
                 if (region.metricsJfr()) {
                     TickObservers.install(JfrTickObserver.INSTANCE);
                 } else {
@@ -266,7 +263,7 @@ public final class ThreadsBootstrap {
             }
             if (current == null) {
                 // one line even when there is nothing to stop, otherwise an operator cannot tell the hook
-                // ran at all (the disabled start already logged its own reason)
+                // ran at all (a failed start already logged its own reason)
                 LOGGER.info("Tuff thread management is {}; nothing to stop",
                     previous.state().name().toLowerCase(Locale.ROOT).replace('_', ' '));
                 return;
@@ -354,7 +351,9 @@ public final class ThreadsBootstrap {
     ThreadsStatus currentStatus() {
         final ThreadsStatus base = this.status;
         if (!base.isRunning()) {
-            return base;
+            // Kairos runs on its own fund, not on this layer: a failed or not yet started layer must
+            // not hide the scheduler that is actually ticking regions
+            return base.withKairos(KairosScheduler.activeSnapshot());
         }
         final TickPressureSnapshot pressure = this.pressure == null ? null : this.pressure.snapshot();
         final KairosSnapshot kairos = KairosScheduler.activeSnapshot();
@@ -376,8 +375,8 @@ public final class ThreadsBootstrap {
      * subtracted twice; the reserve is already inside {@code usable} and is never removed here again.
      * The supervisor is created through the provider, under the {@code service} pool the sampler
      * registered at L2, so it is accounted like any other Tuff thread. The idle source is the same
-     * layer's periodic metrics refresh; a scheduler with the idle path off never polls it, and one
-     * without a thread layer gets none at all.
+     * layer's periodic metrics refresh; a scheduler without a thread layer gets none at all, which is
+     * a runtime fact and not a mode.
      *
      * @param runtime running thread manager
      * @return the seams, never {@code null}

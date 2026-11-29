@@ -138,7 +138,7 @@ class KairosElasticFundTest {
 
     @Test
     void theSpawnRatePacesGrowth() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(true, 8, 30_000, 1, 10L));
+        KairosGate.arm(new KairosTuning(8, 30_000, 1, 10L));
         final KairosScheduler elastic = this.scheduler =
             new KairosScheduler(1, this.threads, tick -> ((FakeTick) tick).deadline());
         final CountDownLatch done = new CountDownLatch(6);
@@ -186,7 +186,7 @@ class KairosElasticFundTest {
 
     @Test
     void aBrokenFactoryLeavesTheFundAndTheTicksAlive() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(true, 4, 5_000, 50, 20L));
+        KairosGate.arm(new KairosTuning(4, 5_000, 50, 20L));
         final FailingThreadFactory factory = new FailingThreadFactory(1);
         final KairosScheduler broken = this.scheduler =
             new KairosScheduler(1, factory, tick -> ((FakeTick) tick).deadline());
@@ -204,26 +204,27 @@ class KairosElasticFundTest {
     }
 
     @Test
-    void aFixedFundNeverGrowsAndNeverStartsASupervisor() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(false, 4, 100, 50, 10L));
-        final KairosScheduler fixed = this.scheduler =
-            new KairosScheduler(2, this.threads, tick -> ((FakeTick) tick).deadline());
-        fixed.start();
+    void everyFundGrowsAndAlwaysHasItsSupervisor() throws InterruptedException {
+        KairosGate.arm(new KairosTuning(4, 100, 50, 10L));
+        final KairosScheduler elastic = this.scheduler = new KairosScheduler(2, this.threads,
+            tick -> ((FakeTick) tick).deadline());
+        elastic.start();
         this.awaitLive(2, 2_000L);
+        assertTrue(supervisorAlive(), "a fund with headroom always has a control thread");
 
         final CountDownLatch done = new CountDownLatch(4);
         final long now = System.nanoTime();
         for (int index = 0; index < 4; ++index) {
-            fixed.schedule(this.tick("t" + index, now, done).runFor(millis(100L)));
+            elastic.schedule(this.tick("t" + index, now, done).runFor(millis(100L)));
         }
         assertTrue(done.await(5L, TimeUnit.SECONDS));
+        this.awaitLive(4, 5_000L);
 
-        assertEquals(2, fixed.maxThreads(), "elasticity off means min == max, whatever the ceiling says");
-        assertFalse(fixed.elastic());
-        assertEquals(0L, fixed.spawnCount());
-        fixed.setThreads(4);
-        assertEquals(2, fixed.getAliveThreads().length, "a fixed fund ignores a live thread count change");
-        assertFalse(supervisorAlive(), "no control thread is created when the fund is fixed");
+        assertEquals(4, elastic.maxThreads(), "the configured ceiling is applied");
+        this.awaitSpawnCount(elastic, 2L, 5_000L);
+        elastic.setThreads(4);
+        this.awaitLive(4, 5_000L);
+        assertEquals(4, elastic.minThreads(), "a live thread count change is applied in place");
     }
 
     @Test
@@ -257,7 +258,7 @@ class KairosElasticFundTest {
         assertTrue(Set.of(elastic.getAliveThreads()).contains(original), "the first thread must survive a grow");
         assertEquals(3, elastic.minThreads());
         assertEquals(3, elastic.liveThreads());
-        assertEquals(2L, elastic.spawnCount());
+        this.awaitSpawnCount(elastic, 2L, 5_000L);
 
         elastic.setThreads(1);
         assertEquals(1, elastic.minThreads());
@@ -273,7 +274,7 @@ class KairosElasticFundTest {
         final int spawnRate,
         final long periodMillis
     ) {
-        KairosGate.arm(true, new KairosTuning(true, max, keepAliveMillis, spawnRate, periodMillis));
+        KairosGate.arm(new KairosTuning(max, keepAliveMillis, spawnRate, periodMillis));
         return this.scheduler = new KairosScheduler(min, this.threads, tick -> ((FakeTick) tick).deadline());
     }
 
@@ -288,6 +289,23 @@ class KairosElasticFundTest {
             if (System.nanoTime() - deadline >= 0L) {
                 throw new AssertionError(
                     "expected " + expected + " live threads, got " + elastic.liveThreads()
+                );
+            }
+            Thread.sleep(2L);
+        }
+    }
+
+    private void awaitSpawnCount(
+        final KairosScheduler elastic,
+        final long expected,
+        final long waitMillis
+    ) throws InterruptedException {
+        final long deadline = System.nanoTime() + millis(waitMillis);
+        while (elastic.spawnCount() != expected) {
+            if (System.nanoTime() - deadline >= 0L) {
+                throw new AssertionError(
+                    "expected " + expected + " spawns, got " + elastic.spawnCount() + " (live "
+                        + elastic.liveThreads() + ')'
                 );
             }
             Thread.sleep(2L);

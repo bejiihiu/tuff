@@ -54,38 +54,6 @@ public record KairosTuning(
     }
 
     /**
-     * Creates the knobs of a caller that still passes the removed elasticity switch.
-     *
-     * @param elastic                ignored, the fund is always elastic
-     * @param maxThreads             hard ceiling of the fund, or {@code -1}
-     * @param keepAliveMillis        idle time before a runner may be retired
-     * @param spawnRatePerSecond     new tick threads the supervisor may start per second
-     * @param supervisorPeriodMillis pause between two supervisor passes
-     * @deprecated the fund has no fixed mode; call the canonical constructor instead.
-     */
-    @Deprecated(forRemoval = true)
-    public KairosTuning(
-        final boolean elastic,
-        final int maxThreads,
-        final int keepAliveMillis,
-        final int spawnRatePerSecond,
-        final long supervisorPeriodMillis
-    ) {
-        this(maxThreads, keepAliveMillis, spawnRatePerSecond, supervisorPeriodMillis);
-    }
-
-    /**
-     * Reports whether the fund may grow and shrink.
-     *
-     * @return always {@code true}
-     * @deprecated the fixed fund was a prototype mode, not a supported deployment.
-     */
-    @Deprecated(forRemoval = true)
-    public boolean elastic() {
-        return true;
-    }
-
-    /**
      * Returns the shipped knobs: ceiling from the core count, thirty second keep alive, ten spawns per
      * second and a one second supervisor period.
      *
@@ -93,17 +61,6 @@ public record KairosTuning(
      */
     public static KairosTuning defaults() {
         return new KairosTuning(-1, 30_000, 10, 1_000L);
-    }
-
-    /**
-     * Returns the shipped knobs.
-     *
-     * @return the same as {@link #defaults()}
-     * @deprecated the fixed-fund prototype is gone; this alias only keeps old callers compiling.
-     */
-    @Deprecated(forRemoval = true)
-    public static KairosTuning fixed() {
-        return defaults();
     }
 
     /**

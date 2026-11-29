@@ -106,7 +106,7 @@ class KairosCancelTest {
     }
 
     private KairosScheduler fund() {
-        KairosGate.arm(true, new KairosTuning(false, -1, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(1, 5_000, 10, 20L));
         return this.scheduler = new KairosScheduler(1, this.threads, tick -> ((FakeTick) tick).deadline());
     }
 

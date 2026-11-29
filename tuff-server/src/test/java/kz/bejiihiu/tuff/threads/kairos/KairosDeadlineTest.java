@@ -37,7 +37,7 @@ class KairosDeadlineTest {
 
     @BeforeEach
     void newFactory() {
-        KairosGate.arm(true);
+        KairosGate.arm();
         this.threads = new RecordingThreadFactory();
     }
 

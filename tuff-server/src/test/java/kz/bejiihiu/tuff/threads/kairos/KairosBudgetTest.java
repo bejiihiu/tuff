@@ -75,7 +75,7 @@ class KairosBudgetTest {
 
     @Test
     void withoutARuntimeTheCoreCountIsTheFallback() {
-        KairosGate.arm(true, new KairosTuning(true, -1, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(-1, 5_000, 10, 20L));
         this.scheduler = new KairosScheduler(
             1, this.threads, tick -> ((FakeTick) tick).deadline()
         );
@@ -112,7 +112,7 @@ class KairosBudgetTest {
 
     @Test
     void withoutARuntimeTheSupervisorIsStillAPlainDaemon() throws InterruptedException {
-        KairosGate.arm(true, new KairosTuning(true, 3, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(3, 5_000, 10, 20L));
         this.scheduler = new KairosScheduler(1, this.threads, tick -> ((FakeTick) tick).deadline());
         this.scheduler.start();
         this.awaitLive(1);
@@ -122,24 +122,25 @@ class KairosBudgetTest {
     }
 
     @Test
-    void aFixedFundNeverAsksForASupervisor() {
+    void aCeilingWithoutHeadroomIsTheOnlyFundWithoutASupervisor() {
         final AtomicInteger created = new AtomicInteger();
         final KairosSupervisorSource counting = (name, body, handler) -> {
             created.incrementAndGet();
             return null;
         };
-        KairosGate.arm(true, new KairosTuning(false, 2, 5_000, 10, 20L),
-            new KairosServices(null, counting));
-        this.scheduler = new KairosScheduler(1, this.threads, tick -> ((FakeTick) tick).deadline());
+        KairosGate.arm(new KairosTuning(2, 5_000, 10, 20L), new KairosServices(null, counting));
+        this.scheduler = new KairosScheduler(2, this.threads, tick -> ((FakeTick) tick).deadline());
         this.scheduler.start();
-        this.awaitLive(1);
+        this.awaitLive(2);
 
-        assertEquals(0, created.get());
-        assertEquals(KairosSnapshot.SupervisorState.OFF, this.scheduler.snapshot().supervisor());
+        assertEquals(0, created.get(), "a ceiling equal to the floor has nothing to control");
+        final KairosSnapshot snapshot = this.scheduler.snapshot();
+        assertEquals(KairosSnapshot.SupervisorState.OFF, snapshot.supervisor());
+        assertTrue(snapshot.degradedReasons().contains(Degraded.NO_HEADROOM), snapshot.degradedReasons().toString());
     }
 
     private KairosScheduler elastic(final KairosServices services, final int floor) {
-        KairosGate.arm(true, new KairosTuning(true, -1, 5_000, 10, 20L), services);
+        KairosGate.arm(new KairosTuning(-1, 5_000, 10, 20L), services);
         final KairosScheduler created = new KairosScheduler(
             floor, this.threads, tick -> ((FakeTick) tick).deadline()
         );

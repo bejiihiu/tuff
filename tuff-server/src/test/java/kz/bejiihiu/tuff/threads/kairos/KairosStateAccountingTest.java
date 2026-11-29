@@ -34,7 +34,7 @@ class KairosStateAccountingTest {
     @BeforeEach
     void newFactory() {
         this.threads = new RecordingThreadFactory();
-        KairosGate.arm(true, new KairosTuning(false, -1, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(1, 5_000, 10, 20L));
     }
 
     @AfterEach

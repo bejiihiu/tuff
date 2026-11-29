@@ -50,8 +50,9 @@ import org.jspecify.annotations.Nullable;
  * a slot, shrink only retires a runner that is parked with no permit. Retired threads stay in the
  * join list, so shutdown still waits for every thread that ever existed (R13 of the rollout plan).
  *
- * <p>Elasticity is off by default ({@link KairosTuning#fixed()}), in which case there is no
- * supervisor and the fund behaves exactly like the first prototype: {@code min == max}.
+ * <p>The fund is always elastic. There is no fixed {@code min == max} deployment: the only case
+ * without a supervisor is a ceiling that is not above the floor, which the snapshot reports as
+ * {@link KairosSnapshot.Degraded#NO_HEADROOM}.
  *
  * <p>Two deliberate deviations from the port, both forced by the package boundary:
  * <ul>
@@ -99,16 +100,9 @@ public final class KairosScheduler extends Scheduler {
     private static final String SUPERVISOR_NAME = "Tuff Kairos Supervisor";
 
     /**
-     * How long a tick may sit in the wait queue before R5 starts caring when the fund has no period
-     * sample yet. Two periods at 20 TPS: a tick that is a whole tick late is starvation, a tick that is
-     * a few hundred microseconds late is noise. It is also the floor of the derived threshold, so a
-     * healthy 20 TPS server keeps exactly this number.
-     */
-    private static final long OVERDUE_FLOOR_NANOS = TimeUnit.MILLISECONDS.toNanos(100L);
-
-    /**
      * The period of a healthy server, 20 ticks per second. It seeds the observed period so the first
-     * pass of the detector uses the documented floor instead of a wild guess.
+     * pass of the detector compares against a whole tick instead of a wild guess; every later sample
+     * replaces it, so a 12 TPS server is judged against 83 ms.
      */
     private static final long NOMINAL_PERIOD_NANOS = TimeUnit.MILLISECONDS.toNanos(50L);
 
@@ -284,8 +278,7 @@ public final class KairosScheduler extends Scheduler {
     /** Equal to {@code minThreads} until the tuning is known; then the resolved ceiling. */
     private volatile int maxThreads;
 
-    private volatile boolean elastic;
-    private volatile KairosTuning tuning = KairosTuning.fixed();
+    private volatile KairosTuning tuning = KairosTuning.defaults();
 
     /** Tick level knobs, resolved at start. Defaults keep the stock queue. */
     private volatile KairosKernel kernel = KairosKernel.defaults();
@@ -293,8 +286,8 @@ public final class KairosScheduler extends Scheduler {
     /** Whether the per-tick and per-pass recording is armed. Read once per body, never allocates. */
     private volatile boolean jfr;
 
-    /** Idle path knobs resolved at start; off by default. */
-    private volatile KairosIdleWork idleWork = KairosIdleWork.off();
+    /** Idle path knobs resolved at start. */
+    private volatile KairosIdleWork idleWork = KairosIdleWork.defaults();
 
     /** Where idle-safe jobs come from, or {@code null}; from {@link KairosServices} at start. */
     private volatile @Nullable IdleWorkSource idleSource;
@@ -535,16 +528,16 @@ public final class KairosScheduler extends Scheduler {
     }
 
     /**
-     * Starts every runner of the floor, then the supervisor when the fund may grow.
+     * Starts every runner of the floor, then the supervisor.
      *
-     * <p>The gate and the fund knobs live here rather than in the constructor because the constructor
-     * runs while {@code paper-global.yml} is being loaded, before {@code config/tuff.yml} is read.
+     * <p>The fund knobs live here rather than in the constructor because the constructor runs while
+     * {@code paper-global.yml} is being loaded, before {@code config/tuff.yml} is read. Only the
+     * region scheduler starts this method, and it exists only when {@code paper-global.yml} selects
+     * KAIROS, so that file is the whole opt in.
      *
-     * @throws IllegalStateException if the operator did not opt in, the scheduler was halted, or it
-     *                               was already started
+     * @throws IllegalStateException if the scheduler was halted or was already started
      */
     public void start() {
-        KairosGate.requireOptIn();
         final KairosTuning fundTuning = KairosGate.tuning();
         final KairosServices services = KairosGate.services();
         synchronized (this.lifecycleLock) {
@@ -555,7 +548,6 @@ public final class KairosScheduler extends Scheduler {
                 throw new IllegalStateException("Kairos was already started");
             }
             this.tuning = fundTuning;
-            this.elastic = fundTuning.elastic();
             this.kernel = KairosGate.kernel();
             this.jfr = this.kernel.jfr();
             this.affinityQueueSize = this.kernel.affinityQueueSize();
@@ -565,12 +557,7 @@ public final class KairosScheduler extends Scheduler {
             // one source for the ceiling: the thread layer's controller when it runs, the documented
             // core fraction otherwise. the port already accounts for the reserve, so nothing here
             // subtracts it again
-            this.maxThreads = this.elastic
-                ? this.resolveMax(floor, fundTuning.maxThreads(), services.budget())
-                : floor;
-            if (!this.elastic) {
-                this.budgetSource = "fixed fund (elasticity is off)";
-            }
+            this.maxThreads = this.resolveMax(floor, fundTuning.maxThreads(), services.budget());
             this.targetThreads = floor;
             this.started = true;
             this.floorChangedNanos = this.clock.getAsLong();
@@ -591,7 +578,7 @@ public final class KairosScheduler extends Scheduler {
                 }
             }
 
-            if (this.elastic && this.maxThreads > floor) {
+            if (this.maxThreads > floor) {
                 final Thread.UncaughtExceptionHandler failureHandler =
                     (final Thread thread, final Throwable failure) ->
                         LOGGER.error("The Kairos supervisor died; the fund keeps its current size", failure);
@@ -616,9 +603,8 @@ public final class KairosScheduler extends Scheduler {
     /**
      * Moves the floor of the fund, clamped to what the fund can do, without recreating a live runner.
      *
-     * <p>With elasticity on this is a real live resize: the supervisor grows the fund towards the new
-     * floor and retires the surplus above it. With elasticity off the fund is the fixed prototype and
-     * the only honest answer is a warning that a restart is needed.
+     * <p>This is a real live resize: the supervisor grows the fund towards the new floor and retires
+     * the surplus above it.
      *
      * @param threads requested tick thread count, at least 1
      */
@@ -633,15 +619,6 @@ public final class KairosScheduler extends Scheduler {
                 synchronized (this.scheduleLock) {
                     this.resizeBeforeStart(threads);
                 }
-                return;
-            }
-            if (!this.elastic) {
-                LOGGER.warn(
-                    "Kairos: threaded-regions.threads is {} but the fund is fixed at {} (elasticity is off); "
-                        + "changing it needs a restart",
-                    threads,
-                    this.minThreads
-                );
                 return;
             }
             raise = threads > this.minThreads;
@@ -690,15 +667,6 @@ public final class KairosScheduler extends Scheduler {
      */
     public int liveThreads() {
         return this.live.get();
-    }
-
-    /**
-     * Returns whether the fund is allowed to change size.
-     *
-     * @return {@code true} when the supervisor runs
-     */
-    public boolean elastic() {
-        return this.elastic;
     }
 
     /**
@@ -810,7 +778,6 @@ public final class KairosScheduler extends Scheduler {
         }
         final double averageMillis = aged == 0 ? 0.0d : totalAge / (double) aged / 1_000_000.0d;
         return new KairosSnapshot(
-            this.elastic,
             this.minThreads,
             this.maxThreads,
             this.live.get(),
@@ -941,21 +908,18 @@ public final class KairosScheduler extends Scheduler {
     /**
      * Returns the wait above which a queued tick counts as overdue.
      *
-     * <p>Two observed periods, floored at the 20 TPS value so a healthy server keeps the documented
-     * number. The constant this replaces was blind at low TPS: at 12 TPS a whole period is 83 ms, so a
-     * tick that had already missed its slot never reached 100 ms and the detector stayed silent.
+     * <p>Two observed periods. The period is measured between two bodies of the same handle, so a
+     * server that manages 12 TPS is judged against 166 ms instead of a constant that a whole late
+     * period never reached. The seed is the 20 TPS period, which makes the first pass compare against
+     * exactly one tick.
      *
      * @return the threshold in nanoseconds
      */
     long overdueThresholdNanos() {
-        final long derived = 2L * this.observedPeriodNanos;
-        return Math.max(OVERDUE_FLOOR_NANOS, derived);
+        return 2L * this.observedPeriodNanos;
     }
 
     private KairosSnapshot.SupervisorState supervisorState() {
-        if (!this.elastic) {
-            return KairosSnapshot.SupervisorState.OFF;
-        }
         if (!this.started) {
             return KairosSnapshot.SupervisorState.NOT_STARTED;
         }
@@ -974,10 +938,10 @@ public final class KairosScheduler extends Scheduler {
 
     private List<KairosSnapshot.Degraded> degradedReasons(final int overdue) {
         final List<KairosSnapshot.Degraded> reasons = new ArrayList<>(3);
-        if (this.elastic && this.maxThreads <= this.minThreads) {
+        if (this.maxThreads <= this.minThreads) {
             reasons.add(KairosSnapshot.Degraded.NO_HEADROOM);
         }
-        if (this.elastic && this.started && !this.halted) {
+        if (this.started && !this.halted) {
             final Thread created = this.supervisor;
             if (created != null && !created.isAlive()) {
                 reasons.add(KairosSnapshot.Degraded.SUPERVISOR_DEAD);
@@ -1001,22 +965,22 @@ public final class KairosScheduler extends Scheduler {
     /**
      * Copies the idle knobs into the fund and remembers the job source.
      *
-     * <p>The source is only kept when the operator asked for idle-safe jobs, so a server that left the
-     * feature off does not even hold the reference. The slice and the budget are converted once here;
-     * a runner reads the fields and never converts anything on its path.
+     * <p>Both sources always participate: a waiting runner drains its region's intermediate tasks and
+     * a parked runner takes idle-safe jobs when the layer wired a source. The slice, the lag budget
+     * and the share are the self-protection and are converted once here; a runner reads the fields
+     * and never converts anything on its path.
      *
      * @param knobs  idle knobs from the configuration, never {@code null}
      * @param source job source from the thread layer, or {@code null}
      */
     private void resolveIdleWork(final KairosIdleWork knobs, final @Nullable IdleWorkSource source) {
         this.idleWork = knobs;
-        final boolean armed = knobs.armed();
-        this.idleMidTick = armed && knobs.midTick();
-        this.idleUtmiJobs = armed && knobs.utmiJobs();
+        this.idleMidTick = true;
+        this.idleUtmiJobs = source != null;
         this.idleSliceNanos = knobs.sliceNanos();
         this.idleLagBudgetNanos = knobs.maxAddedLagNanos();
         this.idleSharePercent = knobs.maxSharePercent();
-        this.idleSource = this.idleUtmiJobs ? source : null;
+        this.idleSource = source;
         this.shareWindowStartNanos.set(this.clock.getAsLong());
         this.shareWindowWorkNanos.set(0L);
     }
@@ -1024,9 +988,8 @@ public final class KairosScheduler extends Scheduler {
     /**
      * Builds the idle section of the snapshot.
      *
-     * <p>The share is work divided by measured idle time, both taken from the same counters: a server
-     * with the path off reports zero because neither counter moved, not because the answer was
-     * hardcoded.
+     * <p>The share is work divided by measured idle time, both taken from the same counters: a run
+     * that had no idle time reports zero because neither counter moved.
      *
      * @return the idle report, never {@code null}
      */
@@ -1036,7 +999,6 @@ public final class KairosScheduler extends Scheduler {
         final long total = work + wait;
         final double share = total <= 0L ? 0.0d : 100.0d * (double) work / (double) total;
         return new KairosSnapshot.IdleWork(
-            this.idleWork.enabled(),
             this.idleMidTick,
             this.idleUtmiJobs,
             this.idleSource != null,
@@ -1055,17 +1017,14 @@ public final class KairosScheduler extends Scheduler {
     /**
      * Returns whether idle work may start right now.
      *
-     * <p>Three gates in order: the configuration, the self-protection and the stability window. The
-     * last one is what re-arms the path after a violation: the region is called stable once a whole
-     * window passed without another one, which is a deliberate simplification - there is one fund, not
-     * one guard per region, and a per region state machine would cost more than the work it protects.
+     * <p>Two gates in order: the self-protection and the stability window. The last one is what
+     * re-arms the path after a violation: the region is called stable once a whole window passed
+     * without another one, which is a deliberate simplification - there is one fund, not one guard
+     * per region, and a per region state machine would cost more than the work it protects.
      *
      * @return {@code true} when a slice may start
      */
     boolean idleWorkArmed() {
-        if (!this.idleWork.armed()) {
-            return false;
-        }
         if (!this.idleDisarmed.get()) {
             return true;
         }
@@ -1155,12 +1114,9 @@ public final class KairosScheduler extends Scheduler {
      */
     private String describeIdleWork() {
         final KairosIdleWork knobs = this.idleWork;
-        if (!knobs.armed()) {
-            return "idle work off";
-        }
         return "idle work " + (this.idleMidTick ? "mid-tick" : "")
             + (this.idleMidTick && this.idleUtmiJobs ? " + " : "")
-            + (this.idleUtmiJobs ? (this.idleSource == null ? "utmi jobs (no source)" : "utmi jobs") : "")
+            + (this.idleUtmiJobs ? "utmi jobs" : "")
             + ", slice " + knobs.sliceMillis() + " ms, lag budget " + knobs.maxAddedLagMillis()
             + " ms, share " + knobs.maxSharePercent() + '%';
     }
@@ -2090,7 +2046,7 @@ public final class KairosScheduler extends Scheduler {
             if (this.halted) {
                 return false;
             }
-            if (this.live.get() >= this.maxThreads || this.slots.length >= this.maxThreads) {
+            if (this.live.get() >= this.maxThreads) {
                 return false;
             }
             final Runner[] before = this.slots;
@@ -2103,6 +2059,10 @@ public final class KairosScheduler extends Scheduler {
                 }
             }
             if (slot < 0) {
+                if (before.length >= this.maxThreads) {
+                    // the array is full and every slot is alive: there is nothing to reuse
+                    return false;
+                }
                 slot = before.length;
             }
             final Runner replaced = slot < before.length ? before[slot] : null;
@@ -2635,20 +2595,12 @@ public final class KairosScheduler extends Scheduler {
 
     private void logStart(final int floor) {
         final String tickKnobs = this.describeKernel();
-        if (!this.elastic) {
-            LOGGER.info(
-                "Kairos: fixed fund of {} tick thread(s) (elasticity is off); threaded-regions.threads "
-                    + "needs a restart; {}",
-                floor,
-                tickKnobs
-            );
-            return;
-        }
         if (this.maxThreads <= floor) {
             LOGGER.warn(
-                "Kairos: fund is fixed at {} tick thread(s): the ceiling {} gives no headroom ({}); {}",
-                floor,
+                "Kairos: the ceiling {} gives no headroom above the {} tick thread(s); the fund keeps its "
+                    + "floor ({}); {}",
                 this.maxThreads,
+                floor,
                 this.budgetSource,
                 tickKnobs
             );
@@ -2703,7 +2655,7 @@ public final class KairosScheduler extends Scheduler {
             this.budgetSource = "kairos.max-threads " + configured;
             if (configured < floor) {
                 LOGGER.warn(
-                    "Kairos: kairos.max-threads {} is below the {} requested tick threads; the fund stays fixed",
+                    "Kairos: kairos.max-threads {} is below the {} requested tick threads; the ceiling is the floor",
                     configured,
                     floor
                 );
@@ -2723,7 +2675,7 @@ public final class KairosScheduler extends Scheduler {
             if (ceiling < floor) {
                 this.budgetSource = budget.describe() + " (budget " + ceiling + " below floor " + floor + ')';
                 LOGGER.warn(
-                    "Kairos: the budget allows {} tick thread(s), below the floor {}; the fund stays fixed",
+                    "Kairos: the budget allows {} tick thread(s), below the floor {}; the ceiling is the floor",
                     ceiling,
                     floor
                 );
@@ -3158,7 +3110,7 @@ public final class KairosScheduler extends Scheduler {
                             // stops at the slice end or the deadline, whichever comes first
                             this.runMidTickPass(startState);
                         }
-                        final boolean trackWait = this.scheduler.idleWork.armed();
+                        final boolean trackWait = this.scheduler.idleUtmiJobs || this.scheduler.idleMidTick;
                         while (this.state == startState) {
                             Thread.interrupted();
                             final long park = KairosScheduler.parkNanos(deadline, System.nanoTime());

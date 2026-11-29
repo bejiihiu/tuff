@@ -8,10 +8,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * What the bootstrap currently knows about the compute engine.
  *
- * <p>The four states are deliberately more than "present or absent": an administrator has to be able
- * to tell a deliberate {@code async-compute.enabled: false} from a failure, and the command prints a
- * different sentence for each. A running state always carries the scheduler; every other state never
- * does, which the constructor enforces.
+ * <p>The three states are deliberately more than "present or absent": an administrator has to be able
+ * to tell a startup that has not happened from a failure, and the command prints a different sentence
+ * for each. A running state always carries the scheduler; every other state never does, which the
+ * constructor enforces.
  *
  * @param state     lifecycle state of the engine
  * @param scheduler the running scheduler when the state is {@link State#RUNNING}
@@ -43,15 +43,6 @@ public record ComputeStatus(State state, @Nullable AsyncComputeScheduler schedul
      */
     public static ComputeStatus notInitialised() {
         return new ComputeStatus(State.NOT_INITIALISED, null);
-    }
-
-    /**
-     * Returns the state of an engine that the configuration switched off.
-     *
-     * @return a disabled status
-     */
-    public static ComputeStatus disabled() {
-        return new ComputeStatus(State.DISABLED, null);
     }
 
     /**
@@ -101,12 +92,6 @@ public record ComputeStatus(State state, @Nullable AsyncComputeScheduler schedul
          * The bootstrap has not run yet, so nothing is known and nothing is installed.
          */
         NOT_INITIALISED,
-
-        /**
-         * {@code async-compute.enabled} is {@code false}: no pool exists and every submission was
-         * refused by not having an engine at all.
-         */
-        DISABLED,
 
         /**
          * The engine is running and installed for plugins.

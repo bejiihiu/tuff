@@ -146,13 +146,13 @@ class KairosCommandReportTest {
             "EDF",
             null,
             -1L,
-            "disabled (thread-management.enabled: false); the ledger, the deductions and usable cores are n/a",
+            "not started yet; the ledger, the deductions and usable cores are n/a until the thread layer starts",
             null,
             1,
             -1
         ));
 
-        assertTrue(lines.stream().anyMatch(line -> line.contains("thread layer: disabled")), lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains("thread layer: not started")), lines.toString());
         assertFalse(lines.stream().anyMatch(line -> line.contains("ledger:")), lines.toString());
         assertTrue(lines.stream().anyMatch(line -> line.contains(
             "effective budget n/a (no thread layer ledger to resolve it against)"
@@ -186,11 +186,14 @@ class KairosCommandReportTest {
             .orElseThrow();
         assertTrue(degraded.contains("BUDGET_EXHAUSTED (the reserves and minimums do not fit the usable cores)"),
             degraded);
-        assertTrue(degraded.contains("SCHEDULER_LIMITATION (the pool owner cannot expose the control this layer needs)"),
-            degraded);
+        assertFalse(degraded.contains("SCHEDULER_LIMITATION"),
+            "an EDF resizing limit is a limitation, not a degradation: " + degraded);
         assertTrue(degraded.contains("kairos NO_HEADROOM (the resolved ceiling is not above the floor)"), degraded);
         assertTrue(lines.stream().anyMatch(line -> line.contains(
-            "compute: not running (async-compute.enabled is false or the engine failed)"
+            "limitation: SCHEDULER_LIMITATION (the pool owner cannot expose the control this layer needs)"
+        )), lines.toString());
+        assertTrue(lines.stream().anyMatch(line -> line.contains(
+            "compute: not running (the engine did not start)"
         )), lines.toString());
     }
 

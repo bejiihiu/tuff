@@ -47,7 +47,7 @@ class KairosJfrTest {
             stream.startAsync();
             Thread.sleep(100L);
 
-            KairosGate.arm(true, new KairosTuning(true, 2, 5_000, 50, 20L));
+            KairosGate.arm(new KairosTuning(2, 5_000, 50, 20L));
             KairosGate.kernel(new KairosKernel(1, 50, 0, 3, 0, true));
             final KairosScheduler elastic = this.scheduler =
                 new KairosScheduler(1, this.threads, tick -> ((CatchUpTick) tick).scheduledStart());
@@ -84,7 +84,7 @@ class KairosJfrTest {
     }
 
     private KairosScheduler fund(final KairosKernel kernel) {
-        KairosGate.arm(true, new KairosTuning(false, -1, 5_000, 10, 20L));
+        KairosGate.arm(new KairosTuning(1, 5_000, 10, 20L));
         KairosGate.kernel(kernel);
         return this.scheduler = new KairosScheduler(
             1,
