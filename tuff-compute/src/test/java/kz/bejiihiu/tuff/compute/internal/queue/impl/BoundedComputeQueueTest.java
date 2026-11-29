@@ -324,18 +324,17 @@ class BoundedComputeQueueTest {
     }
 
     @Test
-    void stealAlwaysTakesFromAnotherConsumer() {
+    void aRefusedConsumerIsSkippedWithoutLosingItsWork() {
         final BoundedComputeQueue queue = this.queue(8, TestSupport.policy(-1, 1.0d, OverflowPolicy.REJECT));
-        final QueueEntry a = this.entry("a", ComputePriority.NORMAL);
-        final QueueEntry b = this.entry("b", ComputePriority.NORMAL);
-        queue.offer(a);
-        queue.offer(b);
+        final QueueEntry blocked = this.entry("a", ComputePriority.HIGH);
+        final QueueEntry open = this.entry("b", ComputePriority.NORMAL);
+        queue.offer(blocked);
+        queue.offer(open);
 
-        // stealing is unconditional: it needs only an admitted victim
-        assertNull(queue.steal(0, admitted -> false), "a refused victim stays where it is");
-        assertNotNull(queue.steal(-3, admitted -> true), "a negative index still rotates");
-        assertNotNull(queue.steal(7, admitted -> true), "an index past the consumer count still rotates");
-        assertTrue(queue.isEmpty());
+        // one selection pass over every consumer: a refused one is skipped, never dropped
+        assertEquals(open, queue.poll(consumerId -> !consumerId.equals("a")));
+        assertEquals(blocked, queue.poll(admitted -> true));
+        assertNull(queue.poll(admitted -> true));
     }
 
     /**

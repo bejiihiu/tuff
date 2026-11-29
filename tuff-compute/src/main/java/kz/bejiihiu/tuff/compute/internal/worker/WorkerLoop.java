@@ -24,8 +24,8 @@ public interface WorkerLoop {
      * {@link kz.bejiihiu.tuff.compute.ComputeSettings.Scheduling#idleWait()}) while there is nothing
      * to run. It must not block indefinitely, otherwise shutdown cannot complete.
      *
-     * @param workerIndex zero based index of the calling worker, used for work stealing and for
-     *                    per worker counters
+     * @param workerIndex zero based index of the calling worker, used for the dispatcher's carry
+     *                    slot and for per worker counters
      * @return {@code true} if the worker should keep running, {@code false} if it should exit
      */
     boolean executeNext(int workerIndex);

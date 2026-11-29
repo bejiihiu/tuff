@@ -54,12 +54,12 @@ import org.jspecify.annotations.Nullable;
  * only move one entry by one level, and the sequence tie break keeps the result deterministic.
  *
  * <p>Nothing leaves the queue unnoticed. Every path that removes an entry hands it back to the
- * scheduler: {@link #poll(ConsumerAdmission)} and {@link #steal(int, ConsumerAdmission)} return it,
- * {@link #remove(QueueEntry)} reports it, {@link #drainTo(Collection, int)},
- * {@link #drainExpired(long, Collection)}, {@link #clear()} and {@link #unregisterConsumer(String)}
- * return collections, and a {@link OverflowPolicy#DROP_OLDEST} eviction reports the entry to the
- * installed {@link EvictionListener} on the offering thread before {@code offer} returns. The queue
- * never completes a handle, because only the scheduler owns the futures.
+ * scheduler: {@link #poll(ConsumerAdmission)} returns it, {@link #remove(QueueEntry)} reports it,
+ * {@link #drainTo(Collection, int)}, {@link #drainExpired(long, Collection)}, {@link #clear()} and
+ * {@link #unregisterConsumer(String)} return collections, and a
+ * {@link OverflowPolicy#DROP_OLDEST} eviction reports the entry to the installed
+ * {@link EvictionListener} on the offering thread before {@code offer} returns. The queue never
+ * completes a handle, because only the scheduler owns the futures.
  *
  * <p>The hot path takes no locks. Producers and consumers only use compare and set on counters,
  * {@link java.util.concurrent.ConcurrentSkipListMap} operations and a volatile snapshot of the
@@ -350,44 +350,6 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
             this.charge(candidate.owner);
             return candidate.entry();
         }
-    }
-
-    @Override
-    public @Nullable QueueEntry steal(final int thiefIndex, final ConsumerAdmission admission) {
-        return this.steal(thiefIndex, Lane.PLATFORM, ALL_LEVELS, admission);
-    }
-
-    @Override
-    public @Nullable QueueEntry steal(
-        final int thiefIndex,
-        final Lane lane,
-        final int levelMask,
-        final ConsumerAdmission admission
-    ) {
-        Objects.requireNonNull(lane, "lane");
-        Objects.requireNonNull(admission, "admission");
-        final ConsumerState[] snapshot = this.streams;
-        final int length = snapshot.length;
-        if (length == 0) {
-            return null;
-        }
-        // start at a different victim for every thief so idle workers do not all hammer the same
-        // stream; the rotation is stable because it only depends on the index.
-        final int start = Math.floorMod(thiefIndex, length);
-        for (int offset = 0; offset < length; offset++) {
-            final ConsumerState state = snapshot[(start + offset) % length];
-            if (state.queued.get() == 0 || !admission.admits(state.id)) {
-                continue;
-            }
-            final Node candidate = this.nextFrom(state, this.clock.nanoTime(), levelMask);
-            if (candidate == null || !candidate.claim()) {
-                continue;
-            }
-            this.unlink(candidate);
-            this.charge(state);
-            return candidate.entry();
-        }
-        return null;
     }
 
     @Override

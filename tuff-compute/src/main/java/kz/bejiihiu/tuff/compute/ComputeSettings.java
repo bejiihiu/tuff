@@ -13,9 +13,10 @@ import java.util.Objects;
  * {@link AsyncComputeScheduler} without further checking.
  *
  * <p>Every feature of the engine is always on: workers start with the server, metrics are collected,
- * the adaptive controller steers the concurrency limit, work stealing and priority aging run, the
- * virtual lane exists and region relief offloads. What is left in this tree are limits - worker
- * counts, queue capacity, dispatch strategy, consumer caps, lane ceilings and the adaptive numbers.
+ * the adaptive controller steers the concurrency limit from queue pressure and latency, priority
+ * aging runs, the virtual lane exists and region relief offloads. What is left in this tree are
+ * limits - worker counts, queue capacity, dispatch strategy, consumer caps, lane ceilings and the
+ * adaptive numbers.
  *
  * <p>Sizing values use {@code -1} for "let the scheduler decide", which is resolved against the
  * processor budget when the scheduler starts (and again whenever the platform applies a new budget at
@@ -318,9 +319,9 @@ public record ComputeSettings(
     /**
      * Dispatch strategy and fairness options.
      *
-     * <p>Work stealing and priority aging are unconditional: an idle worker may take eligible work
-     * from another consumer's stream, and a task that waits gains effective priority so low priority
-     * work cannot starve.
+     * <p>Priority aging is unconditional: a task that waits gains effective priority so low priority
+     * work cannot starve. Every dispatch compares the head of each registered consumer, so there is
+     * no separate work-stealing step - an idle worker and a busy one run the same selection.
      *
      * @param strategy       how the next task is chosen when several are runnable
      * @param agingInterval  how long a task waits before it gains one aging step, must be positive
@@ -361,7 +362,7 @@ public record ComputeSettings(
          * Creates the scheduling options of a caller that still passes the removed switches.
          *
          * @param strategy      how the next task is chosen
-         * @param workStealing  ignored, stealing is unconditional
+         * @param workStealing  ignored, the queue preselects across every consumer
          * @param priorityAging ignored, aging is unconditional
          * @param agingInterval how long a task waits before it gains one aging step
          * @param maxAgingBoost maximum aging levels
@@ -381,10 +382,15 @@ public record ComputeSettings(
         }
 
         /**
-         * Reports whether an idle worker may steal eligible work.
+         * Reports the removed work-stealing switch of an older configuration.
+         *
+         * <p>The behaviour it used to name lives in the dispatch selection: the queue compares the
+         * head of every registered consumer in one pass, so there is no separate stealing pass to
+         * switch.
          *
          * @return always {@code true}
-         * @deprecated stealing has no switch.
+         * @deprecated the queue selects the best admitted entry across every consumer; there is no
+         *     stealing pass.
          */
         @Deprecated(forRemoval = true)
         public boolean workStealing() {

@@ -26,7 +26,7 @@ final class TestSupport {
     /**
      * Creates scheduling options with a one second aging interval.
      *
-     * <p>Aging and stealing have no switches; only the strategy and the aging cap are configurable.
+     * <p>Aging has no switch; only the strategy and the aging cap are configurable.
      *
      * @param strategy dispatch strategy
      * @param boost    maximum aging boost in levels

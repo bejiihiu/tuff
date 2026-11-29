@@ -51,20 +51,6 @@ public interface LaneAwareQueue extends ComputeQueue {
     @Nullable QueueEntry poll(Lane lane, int levelMask, ConsumerAdmission admission);
 
     /**
-     * Takes an eligible entry outside the normal dispatch order for one lane.
-     *
-     * <p>Same rotation and admission rules as {@link #steal(int, ConsumerAdmission)}, with entries
-     * outside {@code levelMask} skipped as in {@link #poll(Lane, int, ConsumerAdmission)}.
-     *
-     * @param thiefIndex zero based index of the stealing worker
-     * @param lane       lane the caller is dispatching for
-     * @param levelMask  bit set of priority levels the lane may take
-     * @param admission  admission check, typically the quota controller
-     * @return a stolen entry, or {@code null} if nothing is eligible
-     */
-    @Nullable QueueEntry steal(int thiefIndex, Lane lane, int levelMask, ConsumerAdmission admission);
-
-    /**
      * Returns the number of queued entries of one priority level.
      *
      * <p>Derived from a maintained counter, so it is {@code O(1)} and safe to read on the pump path.

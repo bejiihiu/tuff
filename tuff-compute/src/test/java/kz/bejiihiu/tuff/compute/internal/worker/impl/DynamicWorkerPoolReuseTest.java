@@ -26,7 +26,7 @@ class DynamicWorkerPoolReuseTest {
     void oneThreadRunsManySequentialTasks() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("reuse");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         final List<TestTask> tasks = new ArrayList<>();
         for (int i = 0; i < 20; i++) {
@@ -52,7 +52,7 @@ class DynamicWorkerPoolReuseTest {
     void keepAliveRetiresWorkersAboveTheMinimum() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("keepalive");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(
             automatic(1, 8, Duration.ofMillis(200), prefix),
             scheduling(Duration.ofMillis(5)), 16, loop, prefix);
@@ -78,7 +78,7 @@ class DynamicWorkerPoolReuseTest {
     void resizeGrowsAndShrinksUnderLoadWithoutLosingTasks() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("resize");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 8, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         final CountDownLatch release = new CountDownLatch(1);
         final List<TestTask> tasks = new ArrayList<>();
@@ -111,7 +111,7 @@ class DynamicWorkerPoolReuseTest {
     void concurrencyLimitCapsSimultaneousTasks() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("limit");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(4, 1, 4, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         pool.setConcurrencyLimit(2);
         assertEquals(2, pool.concurrencyLimit());
@@ -155,7 +155,7 @@ class DynamicWorkerPoolReuseTest {
     void peakWorkersTracksTheLargestPool() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("peak");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 6, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         pool.start();
         pool.resize(6);
@@ -172,7 +172,7 @@ class DynamicWorkerPoolReuseTest {
     void activeAndIdleCountersFollowTheWork() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("counters");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 2, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         loop.bindPool(pool);
         final CountDownLatch release = new CountDownLatch(1);

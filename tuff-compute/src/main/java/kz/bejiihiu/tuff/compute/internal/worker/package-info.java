@@ -7,7 +7,7 @@
  * the engine implements as "claim, run, complete, record".
  *
  * <p>The split exists so the trickiest part of the scheduler — executing arbitrary user code and
- * surviving its failures — is not entangled with thread park/unpark logic and work stealing.
+ * surviving its failures — is not entangled with thread park/unpark logic and pool sizing.
  */
 @NullMarked
 package kz.bejiihiu.tuff.compute.internal.worker;

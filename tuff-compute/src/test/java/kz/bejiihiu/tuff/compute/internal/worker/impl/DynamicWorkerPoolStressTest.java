@@ -25,7 +25,7 @@ class DynamicWorkerPoolStressTest {
     void everyShortTaskRunsExactlyOnce() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("stress");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(8, 1, 8, prefix), scheduling(Duration.ofMillis(1)), 16, loop, prefix);
         final AtomicIntegerArray runs = new AtomicIntegerArray(TASKS);
         final CountDownLatch allDone = new CountDownLatch(TASKS);
@@ -53,7 +53,7 @@ class DynamicWorkerPoolStressTest {
     void resizeUnderLoadDoesNotLoseOrDuplicateTasks() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("resizestress");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(4, 1, 8, prefix), scheduling(Duration.ofMillis(1)), 16, loop, prefix);
         final int taskCount = 20_000;
         final AtomicIntegerArray runs = new AtomicIntegerArray(taskCount);
@@ -97,7 +97,7 @@ class DynamicWorkerPoolStressTest {
     void shutdownUnderLoadLeavesNoWorkerThreads() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("shutdownstress");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(6, 1, 6, prefix), scheduling(Duration.ofMillis(1)), 16, loop, prefix);
         final CountDownLatch allDone = new CountDownLatch(10_000);
         for (int i = 0; i < 10_000; i++) {

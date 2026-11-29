@@ -188,11 +188,7 @@ final class DispatcherImpl implements Dispatcher {
             if (!this.accepting.getAsBoolean()) {
                 return null;
             }
-            QueueEntry entry = this.poll(lane, levelMask);
-            if (entry == null) {
-                // an idle worker always helps another consumer's stream before it parks
-                entry = this.steal(index, lane, levelMask);
-            }
+            final QueueEntry entry = this.poll(lane, levelMask);
             if (entry == null) {
                 return null;
             }
@@ -225,11 +221,6 @@ final class DispatcherImpl implements Dispatcher {
     private @Nullable QueueEntry poll(final LaneAwareQueue.Lane lane, final int levelMask) {
         final LaneAwareQueue aware = this.laneQueue;
         return aware == null ? this.queue.poll(this.quota) : aware.poll(lane, levelMask, this.quota);
-    }
-
-    private @Nullable QueueEntry steal(final int index, final LaneAwareQueue.Lane lane, final int levelMask) {
-        final LaneAwareQueue aware = this.laneQueue;
-        return aware == null ? this.queue.steal(index, this.quota) : aware.steal(index, lane, levelMask, this.quota);
     }
 
     @Override

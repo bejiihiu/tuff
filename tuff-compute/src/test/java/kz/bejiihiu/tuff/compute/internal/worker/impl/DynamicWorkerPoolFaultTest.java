@@ -27,7 +27,7 @@ class DynamicWorkerPoolFaultTest {
     void taskErrorDoesNotKillTheWorkerOrThePool() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("taskerror");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         final TestTask failing = new TestTask(() -> {
             throw new AssertionError("boom");
@@ -62,7 +62,7 @@ class DynamicWorkerPoolFaultTest {
     void escapedExecuteNextFailureIsContained() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("escape");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 2, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         loop.escapedFailuresRemaining.set(1);
         final TestTask first = new TestTask(() -> {
@@ -87,7 +87,7 @@ class DynamicWorkerPoolFaultTest {
     void workerExitsAfterRepeatedEscapesButThePoolShutsDownCleanly() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("strikes");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         loop.escapedFailuresRemaining.set(3);
 
@@ -104,7 +104,7 @@ class DynamicWorkerPoolFaultTest {
     void taskCancelledBeforeStartIsNotExecuted() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("precancel");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         final TestTask cancelled = new TestTask(() -> {
         });
@@ -129,7 +129,7 @@ class DynamicWorkerPoolFaultTest {
     void runningTaskCancellationIsCooperativeAndDoesNotInterruptTheWorker() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("runcancel");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(1, 1, 1, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         final AtomicBoolean cancel = new AtomicBoolean();
         final TestTask running = new TestTask(() -> {
@@ -160,7 +160,7 @@ class DynamicWorkerPoolFaultTest {
     void aStuckTaskDoesNotPreventShutdownNowFromReturningAfterItFinishes() throws InterruptedException {
         final String prefix = PoolTestSupport.uniquePrefix("stuck");
         final TestTaskQueue queue = new TestTaskQueue();
-        final TestWorkerLoop loop = new TestWorkerLoop(queue, false);
+        final TestWorkerLoop loop = new TestWorkerLoop(queue);
         final DynamicWorkerPool pool = pool(fixed(2, 1, 2, prefix), scheduling(Duration.ofMillis(2)), 16, loop, prefix);
         final CountDownLatch release = new CountDownLatch(1);
         final TestTask stuck = new TestTask(() -> awaitLatch(release, LONG_WAIT));
