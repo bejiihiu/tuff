@@ -100,7 +100,7 @@ thread-management:
         # Lateness a tick may suffer because of idle work before the whole idle path disables itself.
         # It re-arms after five seconds without another violation. 0 disables idle work on the first
         # late tick.
-        max-added-lag-millis: 5
+        max-added-lag-millis: 25
         # Most of a one second window idle work may spend, in percent. 0 disables it as well.
         max-share-percent: 25
 
