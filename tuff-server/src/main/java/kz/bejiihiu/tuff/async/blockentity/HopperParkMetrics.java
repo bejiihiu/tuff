@@ -4,6 +4,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
@@ -11,8 +12,8 @@ import java.util.concurrent.atomic.LongAdder;
  *
  * <p>Three questions an operator asks about this path: is it used ({@link #parks} entered, and how
  * many ticks they covered, split by why the hopper was allowed to sleep), what woke a hopper up
- * ({@link WakeReason}), and how often a hopper was kept out of another region's container
- * ({@link #foreignContainers}).
+ * ({@link WakeReason}), and how often a hopper was kept out of another region's position
+ * ({@link #refused}).
  *
  * <p>Written from region threads, read from the command thread, so the counters are adders.
  */
@@ -24,8 +25,9 @@ public final class HopperParkMetrics {
     private final LongAdder parkedFullTicks = new LongAdder();
     private final LongAdder parkedEmptyTicks = new LongAdder();
     private final Map<WakeReason, LongAdder> wakes = new EnumMap<>(WakeReason.class);
-    private final LongAdder foreignContainers = new LongAdder();
+    private final LongAdder refused = new LongAdder();
     private final LongAdder failures = new LongAdder();
+    private final AtomicBoolean failureLogged = new AtomicBoolean();
 
     /**
      * Creates an empty set of counters.
@@ -37,10 +39,13 @@ public final class HopperParkMetrics {
     }
 
     /**
-     * Records that a hopper went to sleep.
+     * Records that a hopper went to sleep. The tick it went to sleep in is a skipped tick too.
+     *
+     * @param kind the park the hopper decided on
      */
-    static void park() {
+    static void park(final byte kind) {
         INSTANCE.parks.increment();
+        parkedTick(kind);
     }
 
     /**
@@ -66,10 +71,10 @@ public final class HopperParkMetrics {
     }
 
     /**
-     * Records a container read that was refused because the container belongs to another region.
+     * Records a position whose container read was refused because the position belongs to another region.
      */
-    static void foreignContainer() {
-        INSTANCE.foreignContainers.increment();
+    static void refusedPosition() {
+        INSTANCE.refused.increment();
     }
 
     /**
@@ -80,7 +85,7 @@ public final class HopperParkMetrics {
      * @param failure what the hook tripped over
      */
     static void failed(final Throwable failure) {
-        if (INSTANCE.failures.sum() == 0L) {
+        if (INSTANCE.failureLogged.compareAndSet(false, true)) {
             HopperPark.logFailure(failure);
         }
         INSTANCE.failures.increment();
@@ -101,7 +106,7 @@ public final class HopperParkMetrics {
             INSTANCE.parkedFullTicks.sum(),
             INSTANCE.parkedEmptyTicks.sum(),
             byReason,
-            INSTANCE.foreignContainers.sum(),
+            INSTANCE.refused.sum(),
             INSTANCE.failures.sum()
         );
     }
@@ -139,7 +144,16 @@ public final class HopperParkMetrics {
         ITEM_ENTERED("item entered"),
 
         /** The hopper was not ticked for a whole region tick, so the change list it would have read is gone. */
-        TICK_GAP("tick gap");
+        TICK_GAP("tick gap"),
+
+        /**
+         * The hopper's own slots no longer match the park: a plugin wrote through {@code Container#setItem}
+         * or the Bukkit inventory view, which does not call {@code setChanged}.
+         */
+        CONTENTS("contents"),
+
+        /** A loot table, a check interval or a container search listener appeared while the hopper slept. */
+        RULES("rules");
 
         private final String label;
 
@@ -164,7 +178,7 @@ public final class HopperParkMetrics {
      * @param parkedFullTicks   ticks skipped by a full hopper with a full destination
      * @param parkedEmptyTicks  ticks skipped by an empty hopper under an empty container
      * @param wakes             wake-ups, by what moved
-     * @param foreignContainers container reads refused because the container is another region's
+     * @param refused           reads refused because the position belongs to another region
      * @param failures          throws out of the hook
      */
     public record Snapshot(
@@ -172,7 +186,7 @@ public final class HopperParkMetrics {
         long parkedFullTicks,
         long parkedEmptyTicks,
         Map<WakeReason, Long> wakes,
-        long foreignContainers,
+        long refused,
         long failures
     ) {
 
@@ -191,7 +205,7 @@ public final class HopperParkMetrics {
                     + (this.parkedFullTicks + this.parkedEmptyTicks) + " tick(s) skipped ("
                     + this.parkedFullTicks + " full, " + this.parkedEmptyTicks + " empty), "
                     + wakeTotal + " wake-up(s) (" + this.describeWakes() + "), "
-                    + this.foreignContainers + " foreign container(s) refused, "
+                    + this.refused + " foreign position(s) refused, "
                     + this.failures + " hook failure(s)"
             );
         }
