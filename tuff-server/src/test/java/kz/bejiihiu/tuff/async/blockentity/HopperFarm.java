@@ -32,12 +32,14 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.HopperBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
 import org.bukkit.support.RegistryHelper;
 import org.jspecify.annotations.Nullable;
 import org.mockito.Mockito;
@@ -58,25 +60,36 @@ import org.spigotmc.SpigotWorldConfig;
  */
 final class HopperFarm {
 
-    // the chain: chest, three hoppers, chest
+    // the chain: chest, three hoppers, a double chest
     static final BlockPos SOURCE_CHEST = new BlockPos(2, 7, 2);
     static final BlockPos UPPER = new BlockPos(2, 6, 2);
     static final BlockPos MIDDLE = new BlockPos(2, 5, 2);
     static final BlockPos LOWER = new BlockPos(2, 4, 2);
     static final BlockPos SINK_CHEST = new BlockPos(2, 3, 2);
+    static final BlockPos SINK_CHEST_FAR = new BlockPos(3, 3, 2);
 
     // a full hopper over a full chest
     static final BlockPos FULL_HOPPER = new BlockPos(6, 5, 6);
     static final BlockPos FULL_CHEST = new BlockPos(6, 4, 6);
 
+    // a full hopper over a full double chest
+    static final BlockPos DOUBLE_HOPPER = new BlockPos(13, 5, 6);
+    static final BlockPos DOUBLE_CHEST = new BlockPos(13, 4, 6);
+    static final BlockPos DOUBLE_CHEST_FAR = new BlockPos(14, 4, 6);
+
     // a full hopper over a full furnace
     static final BlockPos FURNACE_HOPPER = new BlockPos(9, 5, 9);
     static final BlockPos FURNACE = new BlockPos(9, 4, 9);
 
-    // a hopper pushing sideways into a hopper that went to sleep under an empty chest
+    // a hopper pushing sideways into a hopper that went to sleep under an empty chest, receiver ticked first
     static final BlockPos PUSHER = new BlockPos(4, 4, 12);
     static final BlockPos RECEIVER = new BlockPos(5, 4, 12);
     static final BlockPos RECEIVER_SOURCE = new BlockPos(5, 5, 12);
+
+    // the same pair the other way round: the pusher ticks first, so vanilla gives the receiver 8, not 7
+    static final BlockPos PUSHER_EARLY = new BlockPos(7, 4, 12);
+    static final BlockPos RECEIVER_EARLY = new BlockPos(6, 4, 12);
+    static final BlockPos RECEIVER_EARLY_SOURCE = new BlockPos(6, 5, 12);
 
     // a hopper over air, which must keep ticking
     static final BlockPos OPEN_HOPPER = new BlockPos(12, 4, 12);
@@ -86,7 +99,8 @@ final class HopperFarm {
     static final BlockPos EDGE_CHEST = new BlockPos(16, 4, 2);
 
     private static final BlockPos[] ORDER = {
-        RECEIVER, LOWER, MIDDLE, UPPER, PUSHER, FULL_HOPPER, FURNACE_HOPPER, OPEN_HOPPER, EDGE_HOPPER
+        RECEIVER, LOWER, MIDDLE, UPPER, PUSHER, PUSHER_EARLY, RECEIVER_EARLY, FULL_HOPPER, DOUBLE_HOPPER,
+        FURNACE_HOPPER, OPEN_HOPPER, EDGE_HOPPER
     };
 
     private final ServerLevel level = Mockito.mock(ServerLevel.class);
@@ -99,6 +113,7 @@ final class HopperFarm {
     private final Set<Long> before = new HashSet<>();
     private final List<BlockPos> changes = new ArrayList<>();
     private final List<BlockPos> signals = new ArrayList<>();
+    private final List<Step> steps = new ArrayList<>();
     private long redstoneTime;
     private int entityLookups;
 
@@ -113,6 +128,8 @@ final class HopperFarm {
         Mockito.when(this.level.getCurrentWorldData()).thenReturn(this.worldData);
         Mockito.when(this.level.paperConfig()).thenReturn(paperConfig());
         Mockito.when(this.level.getBlockState(Mockito.any())).thenAnswer(call -> this.stateAt(call.getArgument(0)));
+        // the chest combiner asks this one, and a null means "that chunk is not loaded"
+        Mockito.when(this.level.getBlockStateIfLoaded(Mockito.any())).thenAnswer(call -> this.states.get(call.getArgument(0)));
         Mockito.when(this.level.getBlockEntity(Mockito.any())).thenAnswer(call -> this.blocks.get(call.getArgument(0)));
         Mockito.when(this.level.hasChunkAt(Mockito.any())).thenReturn(true);
         Mockito.when(this.level.getRedstoneGameTime()).thenAnswer(call -> this.redstoneTime);
@@ -158,8 +175,9 @@ final class HopperFarm {
     }
 
     /**
-     * Builds the farm every gate runs: a chain, a full pair, a full furnace, a sideways push into a
-     * parked hopper and one hopper over air.
+     * Builds the farm every gate runs: a chain whose sink is a double chest, a full pair, a full hopper
+     * over a full double chest, a full furnace, two sideways pushes into a sleeping hopper (one with the
+     * receiver ticking first, one with the pusher first), a hopper through a chunk border and one over air.
      *
      * @return the farm
      */
@@ -169,19 +187,33 @@ final class HopperFarm {
         farm.hopper(UPPER, Direction.DOWN);
         farm.hopper(MIDDLE, Direction.DOWN);
         farm.hopper(LOWER, Direction.DOWN);
-        farm.chest(SINK_CHEST, 0, 1);
+        farm.doubleChest(SINK_CHEST, SINK_CHEST_FAR, 0);
         farm.fill(farm.hopper(FULL_HOPPER, Direction.DOWN), 64);
         farm.chest(FULL_CHEST, 64, 27);
+        farm.fill(farm.hopper(DOUBLE_HOPPER, Direction.DOWN), 64);
+        farm.doubleChest(DOUBLE_CHEST, DOUBLE_CHEST_FAR, 64);
         farm.fill(farm.hopper(FURNACE_HOPPER, Direction.DOWN), 64);
         farm.furnace(FURNACE, 64, 64);
         farm.fill(farm.hopper(PUSHER, Direction.EAST), 64);
         farm.hopper(RECEIVER, Direction.DOWN);
         farm.chest(RECEIVER_SOURCE, 0, 1);
+        farm.fill(farm.hopper(PUSHER_EARLY, Direction.WEST), 64);
+        farm.hopper(RECEIVER_EARLY, Direction.DOWN);
+        farm.chest(RECEIVER_EARLY_SOURCE, 0, 1);
         farm.hopper(OPEN_HOPPER, Direction.DOWN);
         farm.fill(farm.hopper(EDGE_HOPPER, Direction.EAST), 64);
         farm.chest(EDGE_CHEST, 0, 27);
         farm.order(ORDER);
         return farm;
+    }
+
+    /**
+     * One ticker step: the hopper that ran, and the cooldown class of every hopper right after it.
+     *
+     * @param ticked    the hopper whose tick just finished
+     * @param cooldowns cooldown class of every hopper of the farm at that moment
+     */
+    record Step(BlockPos ticked, Map<BlockPos, Integer> cooldowns) {
     }
 
     HopperBlockEntity hopper(final BlockPos pos, final Direction facing) {
@@ -217,6 +249,28 @@ final class HopperFarm {
             chest.setItem(slot, count == 0 ? ItemStack.EMPTY : new ItemStack(Items.COBBLESTONE, count));
         }
         return chest;
+    }
+
+    /**
+     * Builds a double chest - the first half connected east to the second - and fills both.
+     *
+     * @param first  the half at this position
+     * @param second the other half, one block east
+     * @param count  items per slot, in both halves
+     * @return the first half
+     */
+    ChestBlockEntity doubleChest(final BlockPos first, final BlockPos second, final int count) {
+        final BlockState nearState = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.TYPE, ChestType.LEFT);
+        final BlockState farState = Blocks.CHEST.defaultBlockState().setValue(ChestBlock.TYPE, ChestType.RIGHT);
+        final ChestBlockEntity near = new ChestBlockEntity(first, nearState);
+        this.place(near, nearState);
+        final ChestBlockEntity far = new ChestBlockEntity(second, farState);
+        this.place(far, farState);
+        for (int slot = 0; slot < 27; slot++) {
+            near.setItem(slot, count == 0 ? ItemStack.EMPTY : new ItemStack(Items.COBBLESTONE, count));
+            far.setItem(slot, count == 0 ? ItemStack.EMPTY : new ItemStack(Items.COBBLESTONE, count));
+        }
+        return near;
     }
 
     FurnaceBlockEntity furnace(final BlockPos pos, final int input, final int fuel) {
@@ -259,6 +313,7 @@ final class HopperFarm {
     void tick(final boolean park) {
         this.redstoneTime++;
         this.changes.clear();
+        this.steps.clear();
         for (final BlockPos pos : this.tickers) {
             final BlockEntity block = this.blocks.get(pos);
             if (!(block instanceof HopperBlockEntity hopper) || hopper.isRemoved()) {
@@ -270,9 +325,23 @@ final class HopperFarm {
             } else {
                 HopperBlockEntity.pushItemsTickVanilla(this.level, pos, state, hopper);
             }
+            this.steps.add(new Step(pos, this.cooldownClasses()));
         }
         // what the patched Level.tickBlockEntities does at the end of its loop
         HopperPark.endTick(this.worldData);
+    }
+
+    /**
+     * Returns what happened inside the last tick, one entry per hopper that ticked.
+     *
+     * <p>Cooldowns are compared after every ticker step and not only at the end of the tick: a pusher
+     * that runs before its receiver sets a cooldown that the receiver then decrements in its own step, so
+     * the end of the tick cannot tell 7 from 8. This can.
+     *
+     * @return the steps of the last tick, in ticker order
+     */
+    List<Step> steps() {
+        return List.copyOf(this.steps);
     }
 
     /**
@@ -536,7 +605,7 @@ final class HopperFarm {
             after.parkedFullTicks() - before.parkedFullTicks(),
             after.parkedEmptyTicks() - before.parkedEmptyTicks(),
             wakes,
-            after.foreignContainers() - before.foreignContainers(),
+            after.refused() - before.refused(),
             after.failures() - before.failures()
         );
     }

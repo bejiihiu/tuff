@@ -1,8 +1,10 @@
 package kz.bejiihiu.tuff.async.blockentity;
 
+import ca.spottedleaf.moonrise.common.util.TickThread;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import org.bukkit.support.environment.AllFeatures;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +34,11 @@ class HopperParkParityTest {
 
     private static final int TICKS = 400;
 
+    @AfterEach
+    void restoreOwnership() {
+        HopperPark.ownership = TickThread::isTickThreadFor;
+    }
+
     @Test
     @DisplayName("every tick of a parked farm ends where the vanilla farm ends")
     void farmParity() {
@@ -42,9 +49,10 @@ class HopperParkParityTest {
         final HopperParkMetrics.Snapshot before = HopperParkMetrics.snapshot();
 
         int bytes = 0;
-        int pushTick = -1;
-        int referenceCooldown = -1;
-        int parkedCooldown = -1;
+        int lateReference = -1;
+        int lateParked = -1;
+        int earlyReference = -1;
+        int earlyParked = -1;
 
         for (int tick = 1; tick <= TICKS; tick++) {
             reference.tick(false);
@@ -58,31 +66,37 @@ class HopperParkParityTest {
                 bytes += payload.length;
             }
             assertEquals(reference.cooldownClasses(), parked.cooldownClasses(), "tick " + tick + ", hopper cooldowns");
+            assertEquals(reference.steps(), parked.steps(), "tick " + tick + ", hopper cooldowns after every ticker step");
             assertEquals(reference.changes(), parked.changes(), "tick " + tick + ", changed block entities");
             assertEquals(reference.signals(), parked.signals(), "tick " + tick + ", comparator notifications");
 
-            if (pushTick < 0 && HopperFarm.items(parked.containerAt(HopperFarm.RECEIVER)) > 0) {
-                pushTick = tick;
-                referenceCooldown = reference.hopperAt(HopperFarm.RECEIVER).cooldownTime;
-                parkedCooldown = parked.hopperAt(HopperFarm.RECEIVER).cooldownTime;
+            if (lateReference < 0) {
+                lateReference = pushCooldown(reference, HopperFarm.PUSHER, HopperFarm.RECEIVER);
+                lateParked = pushCooldown(parked, HopperFarm.PUSHER, HopperFarm.RECEIVER);
+            }
+            if (earlyReference < 0) {
+                earlyReference = pushCooldown(reference, HopperFarm.PUSHER_EARLY, HopperFarm.RECEIVER_EARLY);
+                earlyParked = pushCooldown(parked, HopperFarm.PUSHER_EARLY, HopperFarm.RECEIVER_EARLY);
             }
         }
 
         final HopperParkMetrics.Snapshot since = HopperFarm.since(before, HopperParkMetrics.snapshot());
         System.out.println(HopperFarm.parityLine(TICKS, bytes, itemsBefore, since));
 
-        // the trap: the pusher handed an item to a sleeping hopper, and that hopper gets the same head
-        // start vanilla gives it, one tick off the transfer cooldown and not two
-        assertTrue(pushTick > 0, "the sideways push must happen inside the run");
-        assertEquals(7, referenceCooldown, "tick " + pushTick + ", the receiver's cooldown in the vanilla run");
-        assertEquals(7, parkedCooldown, "tick " + pushTick + ", the receiver's cooldown in the parked run");
+        // the trap, both ticker orders: a push into a sleeping hopper gives it the head start vanilla gives
+        // it. The receiver ticking first means it already ticked this game tick (7), the pusher ticking
+        // first means it has not (8) - and a frozen tickedGameTime would answer 7 both times.
+        assertEquals(7, lateReference, "the receiver that ticked first gets seven in the vanilla run");
+        assertEquals(7, lateParked, "the receiver that ticked first gets seven in the parked run");
+        assertEquals(8, earlyReference, "the receiver whose turn is still ahead gets eight in the vanilla run");
+        assertEquals(8, earlyParked, "the receiver whose turn is still ahead gets eight in the parked run");
 
         // the park was actually used, on both branches, and never threw
         assertTrue(since.parks() > 0L, "the farm must park something");
         assertTrue(since.parkedFullTicks() > 0L, "the full pair must sleep");
         assertTrue(since.parkedEmptyTicks() > 0L, "the dry chain must sleep");
         assertEquals(0L, since.failures(), "the hook must not throw");
-        assertEquals(0L, since.foreignContainers(), "one chunk, nothing to refuse");
+        assertEquals(0L, since.refused(), "one chunk, nothing to refuse");
 
         // nothing was created or lost, and the hopper over air never went to sleep
         assertEquals(itemsBefore, total(reference), "items in the vanilla run");
@@ -107,13 +121,37 @@ class HopperParkParityTest {
         }
     }
 
+    /**
+     * Returns the cooldown a receiver was given in the step of one pusher, or {@code -1} when that push
+     * did not happen in the last tick.
+     *
+     * @param farm     farm to read
+     * @param pusher   the hopper that pushed
+     * @param receiver the hopper that received
+     * @return the receiver's cooldown class right after the pusher's step
+     */
+    private static int pushCooldown(final HopperFarm farm, final BlockPos pusher, final BlockPos receiver) {
+        for (final HopperFarm.Step step : farm.steps()) {
+            if (!step.ticked().equals(pusher)) {
+                continue;
+            }
+            final int cooldown = step.cooldowns().getOrDefault(receiver, 0);
+            if (cooldown > 0) {
+                return cooldown;
+            }
+        }
+        return -1;
+    }
+
     private static int total(final HopperFarm farm) {
         int items = 0;
         for (final BlockPos pos : new BlockPos[] {
-            HopperFarm.SOURCE_CHEST, HopperFarm.UPPER, HopperFarm.MIDDLE, HopperFarm.LOWER, HopperFarm.SINK_CHEST,
-            HopperFarm.FULL_HOPPER, HopperFarm.FULL_CHEST, HopperFarm.FURNACE_HOPPER, HopperFarm.FURNACE,
-            HopperFarm.PUSHER, HopperFarm.RECEIVER, HopperFarm.RECEIVER_SOURCE, HopperFarm.OPEN_HOPPER,
-            HopperFarm.EDGE_HOPPER, HopperFarm.EDGE_CHEST
+            HopperFarm.SOURCE_CHEST, HopperFarm.UPPER, HopperFarm.MIDDLE, HopperFarm.LOWER,
+            HopperFarm.SINK_CHEST, HopperFarm.SINK_CHEST_FAR, HopperFarm.FULL_HOPPER, HopperFarm.FULL_CHEST,
+            HopperFarm.DOUBLE_HOPPER, HopperFarm.DOUBLE_CHEST, HopperFarm.DOUBLE_CHEST_FAR,
+            HopperFarm.FURNACE_HOPPER, HopperFarm.FURNACE, HopperFarm.PUSHER, HopperFarm.RECEIVER,
+            HopperFarm.RECEIVER_SOURCE, HopperFarm.PUSHER_EARLY, HopperFarm.RECEIVER_EARLY,
+            HopperFarm.RECEIVER_EARLY_SOURCE, HopperFarm.OPEN_HOPPER, HopperFarm.EDGE_HOPPER, HopperFarm.EDGE_CHEST
         }) {
             items += HopperFarm.items(farm.containerAt(pos));
         }
