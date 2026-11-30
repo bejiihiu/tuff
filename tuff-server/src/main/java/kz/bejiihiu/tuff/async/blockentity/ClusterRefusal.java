@@ -33,9 +33,6 @@ enum ClusterRefusal {
     /** A comparator or an observer is next to a container, so the delayed state would be visible. */
     OBSERVED("observed"),
 
-    /** The hopper shape is not a block-container to block-container transfer. */
-    INELIGIBLE("ineligible"),
-
     /** The cluster is larger than the configured ceiling or the snapshot budget is spent. */
     BUDGET("budget"),
 
