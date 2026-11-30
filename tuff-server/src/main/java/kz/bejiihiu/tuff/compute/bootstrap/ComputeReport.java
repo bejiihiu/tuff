@@ -71,7 +71,10 @@ public final class ComputeReport {
     public static List<String> overview(final ComputeStatus status) {
         final @Nullable AsyncComputeScheduler scheduler = status.engine().orElse(null);
         if (scheduler == null) {
-            return unavailable(status);
+            // the redstone counters do not depend on the compute engine, so they still print when it failed
+            final List<String> lines = new ArrayList<>(unavailable(status));
+            lines.addAll(RedstoneMetrics.reportLines());
+            return List.copyOf(lines);
         }
         final SchedulerMetrics metrics = scheduler.metrics();
         final ComputeSettings settings = scheduler.settings();

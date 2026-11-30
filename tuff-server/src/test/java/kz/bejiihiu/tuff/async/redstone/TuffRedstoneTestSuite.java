@@ -19,7 +19,8 @@ import org.junit.platform.suite.api.SuiteDisplayName;
     RedstonePhysicsGateTest.class,
     RedstoneOwnershipCountersTest.class,
     RedstoneCascadeMemoTest.class,
-    WireCircuitParityTest.class
+    WireCircuitParityTest.class,
+    RedstoneWiringTest.class
 })
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffRedstoneTestSuite {

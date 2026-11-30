@@ -46,10 +46,27 @@ final class WireWorld implements BlockGetter {
         this.level = Mockito.mock(Level.class, Mockito.withSettings().stubOnly());
         Mockito.when(this.level.getBlockState(Mockito.any(BlockPos.class))).thenAnswer(call -> this.read(call.getArgument(0)));
         Mockito.when(this.level.getBlockStateIfLoaded(Mockito.any(BlockPos.class))).thenAnswer(call -> this.read(call.getArgument(0)));
+        if (redstone != null) {
+            // the fixture has no region: every position in its map is "owned" unless a test says otherwise
+            redstone.ownership = (levelAt, pos) -> true;
+        }
     }
 
     Level level() {
         return this.level;
+    }
+
+    /**
+     * Overrides which positions the memo is allowed to remember.
+     *
+     * @param ownership ownership check to use
+     * @throws IllegalStateException if this world has no region state
+     */
+    void owner(final RedstoneRegionState.Ownership ownership) {
+        if (this.redstone == null) {
+            throw new IllegalStateException("no region state in this world");
+        }
+        this.redstone.ownership = ownership;
     }
 
     ScheduledTickAccess ticks() {
@@ -67,9 +84,8 @@ final class WireWorld implements BlockGetter {
      * @return     the state stored there, or air
      */
     BlockState read(final BlockPos pos) {
-        final @Nullable RedstoneCascadeMemo memo = this.memo();
-        if (memo != null) {
-            final @Nullable BlockState cached = memo.get(pos);
+        if (this.redstone != null) {
+            final @Nullable BlockState cached = this.redstone.readMemo(pos);
             if (cached != null) {
                 return cached;
             }
@@ -78,8 +94,8 @@ final class WireWorld implements BlockGetter {
         this.chunkReads++;
         final @Nullable BlockState stored = this.states.get(pos);
         final BlockState state = stored == null ? AIR : stored;
-        if (memo != null) {
-            memo.put(pos, state);
+        if (this.redstone != null) {
+            this.redstone.rememberRead(this.level, pos, state);
         }
         return state;
     }
@@ -92,9 +108,8 @@ final class WireWorld implements BlockGetter {
      */
     void write(final BlockPos pos, final BlockState state) {
         this.states.put(pos.immutable(), state);
-        final @Nullable RedstoneCascadeMemo memo = this.memo();
-        if (memo != null) {
-            memo.put(pos, state);
+        if (this.redstone != null) {
+            this.redstone.publishWrite(pos, state);
         }
     }
 
@@ -117,10 +132,6 @@ final class WireWorld implements BlockGetter {
     BlockState stored(final BlockPos pos) {
         final @Nullable BlockState stored = this.states.get(pos);
         return stored == null ? AIR : stored;
-    }
-
-    private @Nullable RedstoneCascadeMemo memo() {
-        return this.redstone == null ? null : this.redstone.memo();
     }
 
     @Override

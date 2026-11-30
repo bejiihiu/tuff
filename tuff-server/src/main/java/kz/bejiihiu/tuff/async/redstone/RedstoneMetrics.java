@@ -17,14 +17,20 @@ import net.minecraft.world.level.Level;
  * <p>The numbers answer four questions an operator asks when redstone misbehaves at a region border:
  *
  * <ul>
- *   <li>how many cascades the server runs and how many entries their queues accepted ({@link #cascades},
- *       {@link #updates}; a multi update counts once even though it expands to six directions);</li>
- *   <li>how many updates were refused because the target belongs to another region, and how many because its
- *       chunk is not loaded ({@link #crossRegionDrops}, {@link #unloadedDrops});</li>
+ *   <li>how many cascades the server runs and how many entries their queues were offered ({@link #cascades},
+ *       {@link #updates}; the number is attempts, not accepted entries - the collector counts an update before
+ *       the chained-update limit can refuse it, and a multi update counts once although it expands to six
+ *       directions);</li>
+ *   <li>how many updates were refused because the target belongs to another region, and how many because the
+ *       target chunk could not answer ({@link #crossRegionDrops}, {@link #unloadedDrops}); the second bucket is
+ *       collective - "the chunk is not there", "it is not loaded to full status" and "the state read came back
+ *       empty" all land in it;</li>
  *   <li>how many {@code BlockPhysicsEvent} objects were not built because no plugin listens
  *       ({@link #physicsEventsSkipped});</li>
  *   <li>whether the read memo inside a cascade is actually used ({@link #memoHits}, {@link #memoMisses}).</li>
  * </ul>
+ *
+ * <p>All of them accumulate from server start; nothing resets them on a tick boundary or on a reload.
  */
 public final class RedstoneMetrics {
 
@@ -42,10 +48,13 @@ public final class RedstoneMetrics {
     }
 
     /**
-     * Records one root neighbour cascade and the number of entries its queue accepted.
+     * Records one root neighbour cascade and the number of entries its queue was offered.
      *
-     * @param updates neighbour updates the cascade queued, including the ones it dropped; a multi update
-     *                counts once, even though it expands to six directions
+     * <p>This is an attempt count: the collector increments its counter before the chained-update limit can
+     * refuse an entry, so the number is never lower than what was queued. A multi update counts once, even
+     * though it expands to six directions.
+     *
+     * @param updates update attempts the cascade made, including the ones it dropped or refused
      */
     public static void cascade(final int updates) {
         INSTANCE.cascades.increment();
@@ -58,8 +67,9 @@ public final class RedstoneMetrics {
      * Records a neighbour or shape update refused because the target is outside the ticking region.
      *
      * <p>This is the drop that used to be silent and that changes behaviour at a border: the block is not
-     * notified at all. The first one in a region logs, with the position, because a restarted region should
-     * not repeat its whole history; the counter keeps counting.
+     * notified at all. The first one in a region logs, with the position; the log line itself is limited to one
+     * per minute across the process, so a region that is split and re-created under churn cannot flood it. The
+     * counter keeps counting through all of it.
      *
      * @param level level the update was about to touch
      * @param pos   position that belongs to another region
@@ -161,7 +171,7 @@ public final class RedstoneMetrics {
         public List<String> lines() {
             return List.of(String.format(
                 Locale.ROOT,
-                "  redstone: %d cascade(s), %d update(s), %d cross-region drop(s), %d unloaded drop(s), "
+                "  redstone: %d cascade(s), %d update attempt(s), %d cross-region drop(s), %d unloaded drop(s), "
                     + "%d physics event(s) skipped, cascade memo %d hit(s) / %d miss(es)",
                 this.cascades,
                 this.updates,
