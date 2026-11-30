@@ -2,9 +2,11 @@ package kz.bejiihiu.tuff.async.gen;
 
 import ca.spottedleaf.concurrentutil.executor.PrioritisedExecutor;
 import ca.spottedleaf.concurrentutil.util.Priority;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
@@ -72,6 +74,15 @@ public final class RentedChunkExecutor implements ChunkGenExecutor {
      * is what the chunk system's halt wait needs to see.
      */
     private final AtomicInteger inFlight = new AtomicInteger();
+
+    /**
+     * Tasks the engine accepted but that have not started, been cancelled or been handed back yet.
+     *
+     * <p>{@link #inFlight} only covers bodies that already run, so the shutdown drain would return
+     * while the engine queue still held stage work. This set is what makes that work visible; the
+     * task removes itself on the first of those four transitions.
+     */
+    private final Set<RentedPrioritisedTask> accepted = ConcurrentHashMap.newKeySet();
 
     private final AtomicBoolean halted = new AtomicBoolean();
 
@@ -371,6 +382,53 @@ public final class RentedChunkExecutor implements ChunkGenExecutor {
 
     int inFlight() {
         return this.inFlight.get();
+    }
+
+    /**
+     * Counts the accepted submissions that are still waiting in the engine queue.
+     *
+     * @return tasks handed to the engine that have not started, finished or been handed back
+     */
+    int accepted() {
+        return this.accepted.size();
+    }
+
+    /**
+     * Remembers a submission that is about to be offered to the engine.
+     *
+     * <p>Registered before the submission on purpose: a body may run on a worker before
+     * {@code enqueue} returns its handle, and a registration after the fact would then leak an entry
+     * that never leaves the set again.
+     *
+     * @param task task being submitted
+     */
+    void acceptedQueued(final RentedPrioritisedTask task) {
+        this.accepted.add(task);
+    }
+
+    /**
+     * Forgets a submission that started, was cancelled, was refused or was handed back.
+     *
+     * @param task task that left the engine queue
+     */
+    void acceptedSettled(final RentedPrioritisedTask task) {
+        this.accepted.remove(task);
+    }
+
+    /**
+     * Hands every accepted-but-not-started submission back to Moonrise's queue.
+     *
+     * <p>Called by the shutdown drain when the wait runs out: a cancellation of a queued engine task
+     * completes its future, and the adapter's completion handler then queues the body on the fallback,
+     * so the stage chain continues after the compute workers are gone.
+     *
+     * @return tasks that were still pending after the hand-back attempt
+     */
+    int handBackAccepted() {
+        for (final RentedPrioritisedTask task : List.copyOf(this.accepted)) {
+            task.handBack();
+        }
+        return this.accepted.size();
     }
 
     void bodyStarted() {

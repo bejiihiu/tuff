@@ -301,6 +301,11 @@ The relief counters are part of `SchedulerMetrics#regionRelief()` and printed by
 The `1 work unit (block-entities)` fragment lists the registered ids; with every unit unregistered the line
 reads `no work units registered` and nothing is offloaded.
 
+The numbers in that block show the shape of each line, not a measured farm: the smoke run of this build
+printed `1 work unit (block-entities)` and `0 window(s)`, because a server that never overruns never opens
+one. A live run that plans clusters is owner-run, and the cluster byte counts on
+[Hoppers](block-entities.md#parity) come from the synchronous gate, not from production.
+
 The word `enabled` on the first line is the report's label for "the path exists on this engine", not a
 state an operator can change: there is no key that turns relief off, and the line reads the same on an
 idle server and on a busy one. What varies is the counters below it.

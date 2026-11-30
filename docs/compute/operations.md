@@ -56,7 +56,7 @@ sender holding only the read-only one is refused the other forms with a line tha
 | `/tuff`, `/tuff compute`, `/tuff status` | Summary | `tuff.command.compute` |
 | `/tuff compute consumers` | Per-consumer breakdown, the region relief block and its trigger, then one block each for container slot diffs, loot unpacks, pathfinding searches, entity tracking, hopper parks and hopper clusters | `tuff.command.compute` |
 | `/tuff compute tasks [n]` | Running tasks and the slowest recent completions | `tuff.command.compute` |
-| `/tuff gen` | Rented chunk generation: rented/limit, queue depth, fallbacks and refusals, priority moves, cancellation counters | `tuff.command.compute` |
+| `/tuff gen` | Rented chunk generation: rented/limit, queue depth, fallbacks and refusals, priority moves, cancellation counters. When `rented` is zero the third line names the cause: refused submissions, accepted work handed back to Moonrise, every stage so far on Moonrise, or nothing submitted yet | `tuff.command.compute` |
 | `/tuff gen digest [radius]` | Hashes a square of chunks and writes `debug/gen-digest/seed-<seed>-r<radius>.txt` for an A/B run | `tuff.command.compute` |
 | `/tuff compute reload`, `/tuff reload` | Re-read `config/tuff.yml` | `tuff.command.compute` |
 | `/tuff compute jfr start\|stop\|dump` | Flight Recorder control | `tuff.command.compute` |
@@ -360,9 +360,11 @@ These are deliberate, with the technical reason:
   expiry (see [Hoppers](block-entities.md)). These five are the only feature subsystems that submit;
   every other id is a plugin's own. `region-relief` is registered by the engine at startup but only
   receives relief submissions.
-- **One built-in rental.** The chunk adapter registers `chunk-generation` when the first world's chunk
-  system is created and submits the body of every parallel-capable generation stage under it. The limit
-  is a consumer limit inside the compute pool, not a second processor grant: `chunk-worker` stays the
+- **One built-in rental.** The chunk adapter is installed with the first world's chunk system and
+  submits the body of every parallel-capable generation stage under `chunk-generation`. The id is
+  registered at start from the shipped template section; if an operator removes that section, the
+  adapter registers it on the first stage that actually rents a worker. The limit is a consumer limit
+  inside the compute pool, not a second processor grant: `chunk-worker` stays the
   deduction of Moonrise's own worker pool, so the same core is never budgeted twice. Area-dependent
   stages, the load path and every refusal stay on Moonrise; see
   [Chunk generation rental](chunk-generation.md).

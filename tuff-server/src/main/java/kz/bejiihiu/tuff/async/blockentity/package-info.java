@@ -1,11 +1,17 @@
 /**
- * The hopper park, and the rule that keeps a hopper inside its own region.
+ * The hopper park, the hopper clusters, and the rule that keeps a hopper inside its own region.
  *
  * <p>Paper already skips <em>part</em> of a hopper tick when the hopper is empty or full. This package
  * skips the rest of it: a hopper that provably has nothing to do - every slot is a full stack and the
  * container in front of it is full, or the hopper and the container above it are both empty - does not
  * run its tick body at all. The decision is made on the region, in the tick body, and it never leaves
- * the region: nothing here is a compute task and nothing here is a queue.
+ * the region.
+ *
+ * <p>The cluster half is different, and it is a compute task. A relief window lets the region collect
+ * the hoppers of a provably calm rectangle and hand their timeline to the {@code block-entities}
+ * consumer of the compute engine; the region then applies the plan and skips the member ticks. Nothing
+ * is submitted outside a relief window, and a refusal - no engine, a plugin listener, a border, a
+ * changed slot - puts the hopper back on the vanilla path for that tick.
  *
  * <p>A parked hopper has to know when the world moved around it, so the region records the positions
  * whose contents changed ({@code Level.blockEntityChanged}) and the positions whose block changed

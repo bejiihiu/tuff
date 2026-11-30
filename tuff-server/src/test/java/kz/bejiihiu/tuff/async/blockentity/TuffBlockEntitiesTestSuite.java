@@ -16,7 +16,7 @@ import org.junit.platform.suite.api.SuiteDisplayName;
 @Suite(failIfNoTests = false)
 @SuiteDisplayName("Tuff block entity tests")
 @IncludeTags("AllFeatures")
-@SelectClasses({HopperParkParityTest.class, HopperParkGuardTest.class, HopperClusterParityTest.class, HopperClusterDupeTest.class, HopperClusterReliefTest.class})
+@SelectClasses({HopperParkParityTest.class, HopperParkGuardTest.class, HopperClusterParityTest.class, HopperClusterDupeTest.class, HopperClusterReliefTest.class, HopperClusterWiringTest.class})
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffBlockEntitiesTestSuite {
 }

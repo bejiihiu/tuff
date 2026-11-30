@@ -560,8 +560,13 @@ public final class ComputeBootstrap {
      * <p>The trigger always runs. Opening a window does nothing until a subsystem registers a
      * {@link kz.bejiihiu.tuff.threads.relief.ReliefUnit}, which is a fact about the workloads, not a
      * switch.
+     *
+     * <p>Package private so the registration of the shipped unit can be asserted without a live
+     * server: the method is the production wiring, not a copy of it.
+     *
+     * @return the armed trigger
      */
-    private static void startReliefTrigger() {
+    static ReliefTrigger startReliefTrigger() {
         final @Nullable TuffComputeConfig loaded = config;
         final RegionReliefSettings.Trigger settings = loaded == null
             ? RegionReliefSettings.Trigger.defaults()
@@ -576,9 +581,10 @@ public final class ComputeBootstrap {
             settings.cooldown().toSeconds(), settings.maxWindows(), settings.rateWindow().toSeconds());
         LOGGER.info("Tuff compute: the hopper cluster planner is the registered work unit; a window with no data "
             + "does nothing until a region reports overruns");
+        return trigger;
     }
 
-    private static void stopReliefTrigger() {
+    static void stopReliefTrigger() {
         final @Nullable ReliefTrigger trigger = reliefTrigger;
         reliefTrigger = null;
         if (trigger == null) {

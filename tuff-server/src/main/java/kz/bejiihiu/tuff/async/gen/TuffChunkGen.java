@@ -156,15 +156,23 @@ public final class TuffChunkGen {
     }
 
     /**
-     * Closes the rental and waits until rented bodies are done.
+     * Closes the rental and waits until every rented stage is done or handed back.
      *
      * <p>Must run before the compute engine is stopped. It is not needed for correctness - the chunk
      * system halts and saves on its own later - but it removes the window in which the engine stops
      * its workers under a body that is still writing a {@code ProtoChunk}, and it makes the shutdown
      * log say how long the body took.
      *
-     * @param timeout maximum wait
-     * @return {@code true} if no rented body was running when the wait ended
+     * <p>Waiting only for executing bodies is not enough: a task can be accepted by the engine and
+     * still sit in its queue when the shutdown starts, and stopping the engine under it would throw
+     * the stage away. So the wait covers both the bodies and the accepted submissions, and whatever
+     * is still queued when the timeout ends is handed back to Moonrise's own queue before this returns
+     * - the chunk system's halt then drains it exactly like a non-rented stage.
+     *
+     * @param timeout maximum wait for the running and accepted work
+     * @return {@code true} if nothing was running and nothing was left on the rental when the wait
+     *     ended; a {@code false} means the remaining bodies keep running and Moonrise keeps waiting
+     *     for them during the chunk system's own halt
      * @throws NullPointerException if {@code timeout} is {@code null}
      */
     public static boolean awaitRentalDrain(final Duration timeout) {
@@ -172,26 +180,41 @@ public final class TuffChunkGen {
         final long startedNanos = System.nanoTime();
         final long deadline = startedNanos + Math.max(0L, timeout.toNanos());
         int running;
+        int accepted;
         while (true) {
             running = 0;
+            accepted = 0;
             for (final RentedChunkExecutor executor : LIVE) {
                 running += executor.inFlight();
+                accepted += executor.accepted();
             }
-            if (running == 0 || System.nanoTime() >= deadline) {
+            if (running + accepted == 0 || System.nanoTime() >= deadline) {
                 break;
             }
             LockSupport.parkNanos(DRAIN_POLL_NANOS);
         }
+        if (accepted > 0) {
+            // the engine is about to stop and would cancel these itself, but handing them back here
+            // means the stage chain is already on Moonrise before the compute workers go away
+            for (final RentedChunkExecutor executor : LIVE) {
+                executor.handBackAccepted();
+            }
+            accepted = 0;
+            for (final RentedChunkExecutor executor : LIVE) {
+                accepted += executor.accepted();
+            }
+        }
         final long elapsedMillis = (System.nanoTime() - startedNanos) / 1_000_000L;
-        if (running == 0) {
+        if (running == 0 && accepted == 0) {
             LOG.log(System.Logger.Level.INFO,
                 "chunk generation: rented tasks drained in " + elapsedMillis + "ms (0 still running)");
         } else {
             LOG.log(System.Logger.Level.WARNING,
                 "chunk generation: rented tasks did not drain in " + elapsedMillis + "ms (" + running
-                    + " still running); the chunk system keeps waiting for them during its own halt");
+                    + " running, " + accepted + " queued); the chunk system keeps waiting for them during"
+                    + " its own halt");
         }
-        return running == 0;
+        return running == 0 && accepted == 0;
     }
 
     /**
@@ -205,15 +228,6 @@ public final class TuffChunkGen {
             total = add(total, executor.snapshot());
         }
         return total;
-    }
-
-    /**
-     * Returns the live adapters.
-     *
-     * @return an immutable copy of the installed adapters
-     */
-    public static Set<RentedChunkExecutor> adapters() {
-        return Set.copyOf(LIVE);
     }
 
     /**

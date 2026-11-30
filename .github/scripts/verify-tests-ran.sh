@@ -5,7 +5,7 @@
 # linted with, so its own tests breaking must break the build.
 set -euo pipefail
 
-modules="tuff-compute tuff-api tuff-server tuff-threads tuff-checkstyle"
+modules="tuff-compute tuff-api tuff-server tuff-threads tuff-parity tuff-checkstyle"
 
 for module in $modules; do
   results="$module/build/test-results/test"

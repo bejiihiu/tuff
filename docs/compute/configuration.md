@@ -208,9 +208,9 @@ the engine's startup snapshot, so it needs a restart.
 
 The template carries three sections: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
 `ai-computation` (`0.20`). The first two belong to built-in consumers. The server ships five feature
-consumers and registers each the first time it has work:
+consumers; each one starts submitting when its subsystem first has work:
 
-| Consumer | Limit | Queue | Overflow | Max wait | Registered on |
+| Consumer | Limit | Queue | Overflow | Max wait | First submission |
 | --- | --- | --- | --- | --- | --- |
 | `container-sync` | `0.5` of the capacity | `1024` | `reject` | none | the first tick of the first open menu |
 | `loot-unpack` | `0.5` of the capacity | `512` | `reject` | none | the first open of a loot container |
@@ -218,8 +218,11 @@ consumers and registers each the first time it has work:
 | `entity-tracking` | `4` tasks | `512` | `reject` | `1` s | the first tracked entity tick |
 | `block-entities` | `0.20` of the capacity | `64` | `reject` | none | the first relief window that plans a hopper cluster |
 
-The chunk adapter adds one more id when the first world's chunk system is created. It is not a
-feature consumer; it is the generation rental:
+The chunk adapter adds one more id. The adapter is installed when a world's chunk system is created,
+and it is not a feature consumer; it is the generation rental. The `chunk-generation` consumer itself
+is registered by the engine at start, because the template carries a section for it; when the section is
+removed, the adapter registers the id on the first parallel-capable stage that actually rents a worker,
+so `/tuff compute consumers` does not list it before that:
 
 - **`chunk-generation`** - `0.60` of the capacity in the template, `max(1, Moonrise workers)` when the
   section is absent, only the global queue bound, `reject`, no expiry. It bounds how many
@@ -233,8 +236,10 @@ built-in policy used when the section is absent bounds it at 256. Either way a r
 inline. See [Pathfinding](pathfinding.md).
 
 Only `pathfinding` and `chunk-generation` have sections in the template. The other four feature
-consumers run on the built-in policy above; a `consumers.<id>` section for one of them tunes it
-instead of creating it, and every key it does not set is inherited from `default`.
+consumers run on the built-in policy above. A `consumers.<id>` section for one of them only changes its
+policy, and every key it does not set is inherited from `default`; the subsystem is still what registers
+it on first use. Because the section is a configured override, though, the engine registers the id at
+start and it shows zero counters until that first use.
 
 `ai-computation` is a **reserved limit**, not an integration: nothing on a stock server submits under
 that id. The engine registers every configured override at start, so the id appears in
