@@ -47,6 +47,10 @@ untouched. Our own patches are appended after Folia's:
 | `tuff-server/minecraft-patches/features/0019-Tuff-compute-the-container-slot-diff-off-the-region.patch` | NMS | menu broadcasts capture on the region and compare/encode on a compute worker (see [container-sync.md](compute/container-sync.md)) |
 | `tuff-server/minecraft-patches/features/0020-Tuff-roll-the-loot-unpack-off-the-region.patch` | NMS | `RandomizableContainer` plans the loot table on a compute worker and writes the stacks back on the region (see [loot-unpack.md](compute/loot-unpack.md)) |
 | `tuff-server/minecraft-patches/features/0021-Tuff-search-paths-on-the-compute-pool.patch` | NMS | a mob's A\* search runs on a compute worker against a captured snapshot and installs on the region (see [pathfinding.md](compute/pathfinding.md)) |
+| `tuff-server/minecraft-patches/features/0022-Tuff-park-no-op-hopper-ticks-and-keep-hoppers-in-the.patch` | NMS | a hopper whose tick is a provable no-op skips its body, and a hopper refuses a container owned by another region (see [block-entities.md](compute/block-entities.md)) |
+| `tuff-server/minecraft-patches/features/0023-Tuff-compute-the-entity-tracking-update-off-the-regi.patch` | NMS | the tracker applies the previous plan, captures the tick's state and sends the planned packets from the region (see [entity-tracking.md](compute/entity-tracking.md)) |
+| `tuff-server/minecraft-patches/features/0024-Tuff-skip-physics-events-and-memo-wire-reads.patch` | NMS | `BlockPhysicsEvent` is not built without a listener, a neighbour cascade memoises its reads, and cross-region drops are counted (see [redstone.md](compute/redstone.md)) |
+| `tuff-server/minecraft-patches/features/0025-Tuff-count-map-band-colours-without-a-multiset.patch` | NMS | `MapItem.update` tallies a band's colours in fixed arrays instead of a multiset per pixel (see [map-colour.md](compute/map-colour.md)) |
 
 ## Before you start
 

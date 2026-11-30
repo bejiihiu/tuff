@@ -129,6 +129,7 @@ Two suites cover the path, both against the loaded vanilla data pack:
   every component. The same suite covers the two opens in one tick, the hopper in the same tick, the
   reopen, the reload between submission and apply, and the tables that must stay inline.
 - `TuffLootSoakTestSuite` - the same comparison over ten thousand seeds, in a JVM of its own. It is a
-  normal suite and runs with the rest of the build; to run it alone:
-  `gradlew :tuff-server:test --init-script <narrow> -PtuffSuites=kz.bejiihiu.tuff.async.loot.TuffLootSoakTestSuite`.
+  normal suite and runs with the rest of the build. Gradle cannot select a single JUnit Platform suite
+  with `--tests` here, so narrowing a run needs a temporary init script that include-matches the classes;
+  `-PtuffSuites` is not wired into the build.
 

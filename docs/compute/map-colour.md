@@ -46,9 +46,10 @@ the loop add at least one colour - but the branch is kept because it is free and
 Per pixel the old path built a multiset (a linked hash map, its table, an entry and a count per distinct
 colour) and then a sorted immutable copy of it (an entry array, a list view, an immutable multiset and its
 own table): ten or more objects for work that is two array writes. A band is 1024 pixels, so a tick of a
-held map allocated more than ten thousand objects, and a cascading map - a player walking, which redraws the
-whole window - more than a hundred and sixty thousand. The tally removes that whole layer; what a band still
-allocates is the two arrays and the tally itself.
+held map built more than ten thousand objects, and a cascading map - a player walking, which redraws the
+whole window - more than a hundred and sixty thousand. Those counts come from the object graph of the
+vanilla path, not from a heap measurement on a live server; the band gate below is a model of the update.
+The tally removes that whole layer; what a band still allocates is the two arrays and the tally itself.
 
 The pixel's arithmetic - the water depth, the average area height, the brightness dither, the packed id -
 is untouched, as are the chunk lookup and its ownership check, the banner check, the `synchronized` guard on

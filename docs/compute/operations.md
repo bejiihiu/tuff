@@ -54,7 +54,7 @@ sender holding only the read-only one is refused the other forms with a line tha
 | Invocation | Action | Permission |
 | --- | --- | --- |
 | `/tuff`, `/tuff compute`, `/tuff status` | Summary | `tuff.command.compute` |
-| `/tuff compute consumers` | Per-consumer breakdown, the relief block, the container slot diff counters and the relief trigger | `tuff.command.compute` |
+| `/tuff compute consumers` | Per-consumer breakdown, the region relief block and its trigger, then one block each for container slot diffs, loot unpacks, pathfinding searches, entity tracking and hopper parks | `tuff.command.compute` |
 | `/tuff compute tasks [n]` | Running tasks and the slowest recent completions | `tuff.command.compute` |
 | `/tuff compute reload`, `/tuff reload` | Re-read `config/tuff.yml` | `tuff.command.compute` |
 | `/tuff compute jfr start\|stop\|dump` | Flight Recorder control | `tuff.command.compute` |
@@ -66,19 +66,25 @@ The summary prints the scheduler state, live/busy/idle platform workers, concurr
 lane line, queue depth and capacity, submitted/completed/failed/rejected/cancelled/expired counters,
 throughput, queue-wait and execution averages with their longest values, the process CPU estimate, the
 requested worker sizing with the live worker count, the queue and scheduling settings, the lane
-settings the engine was created with, and the recipe lookup cache counters. It reads the public
+settings the engine was created with, the recipe lookup cache counters and the redstone cascade
+counters. It reads the public
 `SchedulerMetrics` snapshot, which has no
 percentiles, so the command shows averages and longest values only.
 
 `consumers` prints, for every registered consumer, its policy (concurrency limit, weight, queue
 bound, overflow policy, max wait), active/limit and queued/bound, the same counters, and wait/execution
 averages. Below the table it prints the region relief block (in-flight/limit, reserve, requests,
-accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time), then the
-container slot diff counters (captures, applied, warm-ups, inline fallbacks, stale, rejected, failed, packets
-and bytes assembled off the region). `warm-ups` are the first broadcast of every open menu, where there is
-nothing to apply yet; they are not refusals.
+accepted, completed, stale, inline fallbacks, failures, drops and the estimated saved time), then one
+block per feature: the container slot diff (captures, applied, warm-ups, inline fallbacks, stale,
+rejected, failed, packets and bytes assembled off the region), the loot unpack (submitted, applied,
+inline by reason, stale, cancelled, replayed, failed, criteria), the pathfinding pipeline (submitted,
+applied, stale, deduped, superseded, inline by reason, search percentiles, capture and apply time,
+sections copied and reused), entity tracking (captures, applied, inline by reason, awaiting, stale,
+rejected, failed, plans, packets and worker nanos) and the hopper park (parks, skipped ticks split by
+park, wake-ups by channel, refused foreign positions, hook failures). `warm-ups` are the first broadcast
+of every open menu, where there is nothing to apply yet; they are not refusals.
 
-After the relief block it prints the overrun trigger: the registered work units, the
+After those blocks it prints the overrun trigger: the registered work units, the
 regions it tracks, the open windows, the entered/exited/abandoned windows, overrun and calm bodies,
 suppressed openings, unit failures, the age of the last window and the busiest regions. With no unit
 registered the trigger still counts bodies and windows; nothing is offloaded.
@@ -334,15 +340,22 @@ These are deliberate, with the technical reason:
 - **`queue.overflow-policy` is a default, not an override.** It applies to the `default` consumer and to
   consumers registered on the fly; `consumers.<id>.overflow-policy` and an explicit `registerConsumer`
   policy take precedence for their ids.
-- **Three built-in consumers, each registered on first use.** `container-sync` is registered by the
-  server on the first tick of the first open menu; it exists because vanilla compares every slot of every
-  open menu every tick. `pathfinding` is registered on the first path a mob asks for (see
-  [Pathfinding](pathfinding.md)), and `loot-unpack` on the first open of a loot container (see
-  [Loot unpack](loot-unpack.md)). Nothing else on the server submits to the pool. The consumer
-  sections in the template are limits for ids a plugin may use; a plugin must submit under its own id. The
-  chunk system in
-  particular stays on its own ordered-stream executors — see [Chunk system](chunk-system.md) for why its
-  scheduling contract does not translate to this queue.
+- **Four built-in consumers, each registered on first use.** `container-sync` is registered by the
+  server on the first tick of the first open menu (vanilla compares every slot of every open menu every
+  tick); it runs at most half the execution capacity with a 1024-capture queue, `REJECT` and no wait
+  (see [Container slot sync](container-sync.md)). `loot-unpack` registers on the first open of a loot
+  container and runs on `LOW` at most half the capacity with a 512-roll queue and no wait (see
+  [Loot unpack](loot-unpack.md)). `pathfinding` registers on the first path a mob asks for, at thirty
+  percent of the capacity; the shipped section sets `max-queued-tasks: -1`, so only the global queue
+  bounds it, while the built-in policy it falls back to without a section bounds it at 256 (see
+  [Pathfinding](pathfinding.md)). `entity-tracking` registers on the first tracked entity tick: four
+  plans at a time, weight 0.5, a 512-plan queue, `REJECT` and a one-second wait (see
+  [Entity tracking](entity-tracking.md)). These four are the only server subsystems that submit; every
+  other id is a plugin's own. `region-relief` is registered by the engine at startup but only receives
+  relief submissions. The consumer sections in the template are limits for ids a plugin may use, and
+  `chunk-generation` and `ai-computation` are reserved ids with nothing behind them - the chunk system
+  stays on its own ordered-stream executors, see [Chunk system](chunk-system.md) for why its scheduling
+  contract does not translate to this queue.
 - **No metrics exporter.** `/tuff` prints text and `SchedulerMetrics` returns an immutable snapshot;
   there is no Prometheus/OpenMetrics endpoint. Pushing the numbers anywhere is the job of the consumer of
   that API.

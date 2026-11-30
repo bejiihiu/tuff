@@ -86,9 +86,14 @@ lives a tick or two longer than a goal that would have been told "no path".
 ## Configuration
 
 None. The consumer id is `pathfinding`, the priority is `NORMAL`, the task type is `PATHFINDING`, at most
-thirty percent of the execution capacity runs path searches concurrently and the queue is bounded at 256
-requests with `REJECT` overflow and no queue-wait expiry - a refused request is an inline search, never a
-lost move.
+thirty percent of the execution capacity runs path searches concurrently, overflow is `REJECT` and there
+is no queue-wait expiry - a refused request is an inline search, never a lost move.
+
+The queue bound comes from the section. The shipped `config/tuff.yml` sets
+`consumers.pathfinding.max-queued-tasks: -1`, so on a stock server only the global
+`async-compute.queue.capacity` (8192) bounds pending searches. The built-in policy the consumer falls
+back to when the section is absent bounds it at 256. A positive `max-queued-tasks` bounds this consumer
+on top of the global queue; `-1` leaves only the global bound.
 
 `NORMAL` is deliberate. The `LOW` priority does not reach the platform lane at all: it is always taken by the
 virtual lane, which is meant for blocking work and is the wrong place for a search that burns CPU for a few
@@ -120,9 +125,9 @@ offloaded search, because the search does not happen on that thread. The time is
 
 Two gates, both in `tuff-server`:
 
-- the pure search, ten thousand seeded searches over ground, water, amphibious and flying terrain, compares a
-  search over copied sections with a search over the same sections read live: same result, same target, same
-  reached flag, same node sequence;
+- the pure search, 11 994 seeded searches over ground, water, amphibious and flying terrain (6 000 walk,
+  1 998 amphibious, 999 + 999 swim, 1 998 fly), compares a search over copied sections with a search over
+  the same sections read live: same result, same target, same reached flag, same node sequence;
 - the wiring, over a real engine and a real snapshot, compares the path the pipeline installs with the path
   the synchronous search produces for the same case, and covers the failure paths: two moves to one target in
   one tick, a removed mob, an aged result, a cross region cube, an evaluator that cannot be rebuilt, no

@@ -3,9 +3,11 @@
 # Two subsystems read this file. "thread-management" is the unified thread layer: it registers the
 # pools the server already runs, divides the processor budget between them and protects the critical
 # lanes. "async-compute" is the shared worker pool for server side work that must not touch world
-# state from a foreign thread: chunk generation, pathfinding, AI planning and anything a plugin wants
-# to offload. Workers never own entities or chunks; results are handed back to the region thread that
-# asked for them.
+# state from a foreign thread. Four consumers ship with the server and register themselves on first
+# use: container-sync, loot-unpack, pathfinding and entity-tracking. A plugin may submit under any
+# other id it chooses and gives that id its limits in the consumers section; chunk generation keeps
+# its own ordered-stream executors and does not run here. Workers never own entities or chunks;
+# results are handed back to the region thread that asked for them.
 #
 # Everything in both subsystems is always on. There are no switches in this file: every key is a
 # limit, a window, a threshold or a weight. The only booleans left are diagnostics (JFR recording) and
@@ -194,8 +196,12 @@ async-compute:
       # the expiry.
       max-queue-wait-seconds: 0
 
-    # The three consumers below are the server subsystems that offload work first. Their limits are
-    # relative shares, not CPU guarantees - tune them under real load.
+    # Consumer policies. pathfinding is a built-in consumer, so this section is its live policy: the
+    # shipped max-queued-tasks of -1 leaves its queue bounded only by the global capacity above, and
+    # the built-in policy used when the section is absent bounds it at 256. chunk-generation and
+    # ai-computation are reserved limits for ids a plugin may use - nothing on a stock server submits
+    # under those ids, although both are registered at startup and show zero counters in
+    # /tuff compute consumers. Every value here is a limit, not a CPU guarantee; tune it under load.
     chunk-generation:
       max-concurrent: 0.60
       fair-share-weight: 1.0
@@ -220,7 +226,8 @@ async-compute:
   metrics:
     # Emit Java Flight Recorder events for submissions, executions and worker state changes.
     jfr: false
-    # Seconds in the rolling window used for throughput and averages. Must be positive.
+    # Seconds in the rolling window behind the throughput rate. Queue-wait and execution averages
+    # are lifetime averages, not windowed. Must be positive.
     throughput-window-seconds: 10
     # Seconds between gauge samples for JFR and periodic logging. Must be positive.
     sample-interval-seconds: 1
@@ -280,8 +287,9 @@ async-compute:
       overflow-policy: reject
       max-queue-wait-seconds: 2
     # Overrun trigger: watches the per-region tick feed and opens a relief window when one region keeps
-    # running long. A window is a permission for a registered work unit, not a task; with no work unit
-    # registered it opens nothing. Restart only.
+    # running long. A window is a permission for a registered work unit, not a task. No work unit ships
+    # with the server, so with nothing registered a window only moves counters and offloads nothing.
+    # Restart only.
     trigger:
       # Body duration, or start lag past the deadline, that counts as an overrun.
       overrun-millis: 40
