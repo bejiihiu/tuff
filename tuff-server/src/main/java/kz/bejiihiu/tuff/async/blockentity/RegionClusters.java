@@ -407,9 +407,17 @@ final class RegionClusters {
 
     private static boolean observed(final Level level, final BlockPos pos) {
         for (final Direction direction : Direction.Plane.HORIZONTAL) {
-            final BlockState state = level.getBlockState(pos.relative(direction));
+            final BlockPos neighbour = pos.relative(direction);
+            final BlockState state = level.getBlockState(neighbour);
             if (state.is(Blocks.COMPARATOR) || state.is(Blocks.OBSERVER)) {
                 return true;
+            }
+            // vanilla notifies a comparator behind a redstone conductor too, so the check follows it
+            if (state.isRedstoneConductor(level, neighbour)) {
+                final BlockState behind = level.getBlockState(neighbour.relative(direction));
+                if (behind.is(Blocks.COMPARATOR) || behind.is(Blocks.OBSERVER)) {
+                    return true;
+                }
             }
         }
         return false;
