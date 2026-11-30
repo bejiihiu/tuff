@@ -5,14 +5,14 @@ Subject: [PATCH] Tuff: skip physics events and memo wire reads
 
 
 diff --git a/alternate/current/wire/LevelHelper.java b/alternate/current/wire/LevelHelper.java
-index dd533953f33aacfc91a8acad6c9a9d601df0bd86..1c9b4b8ee5d7cef66f9ded130ad95a3b066ad77a 100644
+index dd533953f33aacfc91a8acad6c9a9d601df0bd86..f29fe757fa2bb09107c5a02c2d10dd4f6851df7d 100644
 --- a/alternate/current/wire/LevelHelper.java
 +++ b/alternate/current/wire/LevelHelper.java
 @@ -45,6 +45,8 @@ class LevelHelper {
              return false;
          }
  
-+        kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.publishWrite(level, pos, state); // Tuff - read memo: this write is invisible to Level.setBlock
++        kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.publishWrite(level.getCurrentWorldData(), pos, state); // Tuff - read memo: this write is invisible to Level.setBlock
 +
          // notify clients of the BlockState change
          level.getChunkSource().blockChanged(pos);
@@ -42,7 +42,7 @@ index 342c8838b1fadebe5a6927a280002bc2764022a3..79354cc18d3e11102cfb84ea09c9b76e
      public Reference2ObjectOpenHashMap<EnvironmentAttribute<?>, EnvironmentAttributeSystem.ValueSampler<?>> attributeSamplers;
  
 diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
-index 4d57a9b149f731b6c005385da54b975490a93b49..e9ee0c771950cde9f042b10f4a4b620b1b235762 100644
+index 4d57a9b149f731b6c005385da54b975490a93b49..a4b0273a52893496ce2f3d5369b35be193014157 100644
 --- a/net/minecraft/world/level/Level.java
 +++ b/net/minecraft/world/level/Level.java
 @@ -1122,7 +1122,8 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
@@ -51,11 +51,11 @@ index 4d57a9b149f731b6c005385da54b975490a93b49..e9ee0c771950cde9f042b10f4a4b620b
  
 -        BlockState newState = this.getBlockState(pos);
 +        BlockState newState = chunk.getBlockState(pos); // Tuff - read memo: the same value this.getBlockState(pos) would answer, published below
-+        kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.publishWrite(this, pos, newState); // Tuff - read memo: a later read in this cascade has to see this write
++        kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.publishWrite(worldData, pos, newState); // Tuff - read memo: a later read in this cascade has to see this write
          /* // CraftBukkit
          if (newState == blockState) {
              if (oldState != newState) {
-@@ -1346,19 +1347,33 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+@@ -1346,19 +1347,34 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
      @Override
      public BlockState getBlockState(final BlockPos pos) {
          // CraftBukkit start - tree generation
@@ -69,9 +69,10 @@ index 4d57a9b149f731b6c005385da54b975490a93b49..e9ee0c771950cde9f042b10f4a4b620b
          }
          // CraftBukkit end
 +        // Tuff start - one cascade remembers its reads; outside a cascade this is one null check
-+        final kz.bejiihiu.tuff.async.redstone.RedstoneCascadeMemo tuffMemo = tuffWorldData.tuffRedstone.memo();
-+        if (tuffMemo != null) {
-+            final BlockState tuffCached = tuffMemo.get(pos);
++        final kz.bejiihiu.tuff.async.redstone.RedstoneRegionState tuffRedstone =
++            kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.of(tuffWorldData);
++        if (tuffRedstone != null) {
++            final BlockState tuffCached = tuffRedstone.readMemo(pos);
 +            if (tuffCached != null) {
 +                return tuffCached;
 +            }
@@ -84,14 +85,14 @@ index 4d57a9b149f731b6c005385da54b975490a93b49..e9ee0c771950cde9f042b10f4a4b620b
          ChunkAccess chunk = this.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, true); // Paper - manually inline to reduce hops and avoid unnecessary null check to reduce total byte code size, this should never return null and if it does we will see it the next line but the real stack trace will matter in the chunk engine
 -        return chunk.getBlockState(pos);
 +        final BlockState tuffState = chunk.getBlockState(pos); // Tuff - read memo
-+        if (tuffMemo != null) {
-+            tuffMemo.put(pos, tuffState); // Tuff - read memo
++        if (tuffRedstone != null) {
++            tuffRedstone.rememberRead(this, pos, tuffState); // Tuff - read memo: only a chunk this region owns
 +        }
 +        return tuffState;
      }
  
      @Override
-@@ -2143,16 +2158,24 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+@@ -2143,16 +2159,24 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
      public void updateNeighbourForOutputSignal(final BlockPos pos, final Block changedBlock) {
          for (Direction direction : Direction.Plane.HORIZONTAL) {
              BlockPos relativePos = pos.relative(direction);
