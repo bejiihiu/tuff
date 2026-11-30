@@ -70,7 +70,7 @@ identical with and without it.
 
 ## The report line
 
-`/tuff compute` prints one line next to the compute counters:
+`/tuff compute` prints one line next to the compute counters. For a busy farm it looks like:
 
 ```
   redstone: 1841 cascade(s), 61204 update(s), 17 cross-region drop(s), 3 unloaded drop(s),
