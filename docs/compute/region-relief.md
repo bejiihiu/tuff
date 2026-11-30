@@ -280,7 +280,7 @@ The relief counters are part of `SchedulerMetrics#regionRelief()` and printed by
 ```
   region relief: enabled, 0 in flight / 8 per region, reserve 1 core(s)
     12 requests, 10 accepted, 9 completed, 1 stale, 2 inline fallbacks (1 expired), 0 failed, 0 dropped, 3.40 ms estimated saved
-  region relief trigger: on, 1 work unit (pathfinding), 3 region(s), 1 window(s) open
+  region relief trigger: on, no work units registered, 3 region(s), 1 window(s) open
     4 windows entered, 3 exited, 0 abandoned; 27 overrun / 1800 calm bodies; 0 unit failures; last window 1.20 s ago
     suppressed 2 by cooldown, 0 by rate
     top offenders: region 5 (11 overrun, 2 windows, open), region 7 (4 overrun, 1 window)

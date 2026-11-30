@@ -186,5 +186,6 @@ Then check what it sees:
 /tuff threads
 ```
 
-The command needs `tuff.command.compute` (granted to operators) and works from the console. There is
+The command needs `tuff.command.compute` for its control forms, or `tuff.command.scheduler` for the
+read-only thread and scheduler views; both are granted to operators. It works from the console. There is
 no separate thread-management command; `/tuff` is the single entry point.

@@ -71,6 +71,25 @@ class ComputeCommandTest {
     }
 
     @Test
+    void genParsesTheDigestRadius() {
+        assertAction(ComputeCommand.Action.GEN_STATUS, "gen");
+        assertAction(ComputeCommand.Action.GEN_STATUS, "gen", "status");
+        final ComputeCommand.Request defaultRadius = ComputeCommand.parse(new String[] {"gen", "digest"});
+        assertEquals(ComputeCommand.Action.GEN_DIGEST, defaultRadius.action());
+        assertEquals(ComputeCommand.DEFAULT_DIGEST_RADIUS, defaultRadius.limit());
+
+        final ComputeCommand.Request explicit = ComputeCommand.parse(new String[] {"gen", "digest", "16"});
+        assertEquals(16, explicit.limit());
+
+        assertError("'0x10' must be a number between 0 and", "gen", "digest", "0x10");
+        assertError("'-4' must be a number between 0 and", "gen", "digest", "-4");
+        assertError("Unknown gen subcommand", "gen", "dump");
+        final ComputeCommand.Request clamped =
+            ComputeCommand.parse(new String[] {"gen", "digest", Integer.toString(ComputeCommand.MAX_DIGEST_RADIUS + 10)});
+        assertEquals(ComputeCommand.MAX_DIGEST_RADIUS, clamped.limit());
+    }
+
+    @Test
     void unknownSubcommandsAreRejected() {
         assertError("'nonsense' must be one of: consumers, tasks, reload, jfr", "compute", "nonsense");
         assertError("'dumpme' must be one of: start, stop, dump", "compute", "jfr", "dumpme");
@@ -168,13 +187,16 @@ class ComputeCommandTest {
 
     @Test
     void completionsWalkDownTheArgumentTree() {
-        assertEquals(List.of("compute", "status", "reload", "threads", "scheduler"), completions(""));
+        assertEquals(List.of("compute", "status", "reload", "threads", "scheduler", "gen"), completions(""));
         assertEquals(List.of("compute"), completions("c"));
         assertEquals(List.of("consumers", "tasks", "reload", "jfr"), completions("compute", ""));
         assertEquals(List.of("tasks"), completions("compute", "t"));
         assertEquals(List.of("jfr"), completions("compute", "j"));
         assertEquals(List.of("start", "stop"), completions("compute", "jfr", "s"));
         assertEquals(List.of("scheduler"), completions("sch"));
+        assertEquals(List.of("status", "digest"), completions("gen", ""));
+        assertEquals(List.of("digest"), completions("gen", "d"));
+        assertEquals(List.of(), completions("gen", "digest", ""));
         assertEquals(List.of(), completions("compute", "tasks", ""));
         assertEquals(List.of(), completions("compute", "consumers", ""));
         assertEquals(List.of(), completions("reload", ""));

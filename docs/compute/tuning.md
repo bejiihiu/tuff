@@ -71,7 +71,8 @@ key that turns it off; they are on for the life of the server, and the keys only
 pass and moves the pool's processor budget; the pool is resized through the same single writer the startup
 budget uses, so the workers, the gate and the consumer capacity follow together.
 
-- Entering needs a lagging share of regions at or above `async-compute.tick-pressure.enter-lag-fraction`
+- Entering needs a lagging share of regions at or above
+  `thread-management.async-compute.tick-pressure.enter-lag-fraction`
   (below 18 TPS), or the slowest region below `enter-min-tps`. Leaving needs no lagging region and the
   slowest one at or above `exit-min-tps`; the band between the two moves nothing.
 - A change is a ramp: at most `step-cores` per decision, no more often than `cooldown-seconds`, and at
@@ -115,9 +116,13 @@ the lane, not with a reserve the machine does not have.
 
 Only the keys a preset changes are shown; where a shipped default is repeated it is there for
 readability and can be omitted. Consumer ids such as `my-plugin` are placeholders: replace them with the
-ids your plugins use. The server registers three built-in consumers on its own - `container-sync`,
-`pathfinding` and `loot-unpack` - so a `consumers.<id>` section for one of those tunes it rather than
-creating it. A `max-threads` ceiling above the budget never binds while `threads: -1`; keep it at the budget as a
+ids your plugins use. The server registers four built-in consumers on its own - `container-sync` (half
+the capacity, a 1024-capture queue, no wait), `loot-unpack` (half the capacity, a 512-roll queue, no
+wait), `pathfinding` (thirty percent, queue shape from its template section) and `entity-tracking`
+(four plans at a time, a 512-plan queue, a one-second wait) - so a `consumers.<id>` section for one of
+those tunes it rather than creating it. Only `pathfinding` has a section in the shipped template; the
+other three run on their built-in policy until a section is added. A `max-threads` ceiling above the
+budget never binds while `threads: -1`; keep it at the budget as a
 guard. Only a fixed `threads` can go above the live budget, and it does so by skipping the live budget
 entirely. Any `lanes.*` change needs a restart; consumer policies are the only keys a reload applies to
 an already registered consumer, together with `queue.overflow-policy` where it feeds them.

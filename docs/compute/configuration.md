@@ -206,18 +206,32 @@ the engine's startup snapshot, so it needs a restart.
 
 ### Shipped consumer sections
 
-The template carries three policies: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
-`ai-computation` (`0.20`). Only `pathfinding` is a built-in consumer: it is registered on the first path a
-mob asks for, and this section is its policy - the shipped values leave its queue unbounded
-(`max-queued-tasks: -1`) with no expiry, while the engine's own default policy, used when the section is
-absent, bounds it at 256 queued requests. See [Pathfinding](pathfinding.md).
+The template carries three sections: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
+`ai-computation` (`0.20`). Only `pathfinding` belongs to a built-in consumer. The server ships four
+built-in consumers and registers each on first use:
 
-`chunk-generation` and `ai-computation` are **placeholders**, not integrations: nothing in the server
-submits under those ids (the chunk system keeps its own ordered-stream executors, see
-[Chunk system](chunk-system.md)), so the sections only predefine limits for a plugin that chooses the same
-id. The engine registers every configured override at start, so such a consumer inherits the section
-automatically, and a section nobody uses costs nothing but can be deleted. Treat those two ids as
-placeholders to copy, rename or remove.
+| Consumer | Limit | Queue | Overflow | Max wait | Registered on |
+| --- | --- | --- | --- | --- | --- |
+| `container-sync` | `0.5` of the capacity | `1024` | `reject` | none | the first tick of the first open menu |
+| `loot-unpack` | `0.5` of the capacity | `512` | `reject` | none | the first open of a loot container |
+| `pathfinding` | `0.30` of the capacity | `-1` (template) / `256` (built-in) | `reject` | none | the first path a mob asks for |
+| `entity-tracking` | `4` tasks | `512` | `reject` | `1` s | the first tracked entity tick |
+
+The `pathfinding` row has two queue bounds on purpose: the shipped section sets
+`max-queued-tasks: -1`, which leaves the queue bounded only by the global `queue.capacity`, while the
+built-in policy used when the section is absent bounds it at 256. Either way a refused search runs
+inline. See [Pathfinding](pathfinding.md).
+
+Only `pathfinding` has a section in the template. The other three run on the built-in policy above; a
+`consumers.<id>` section for one of them tunes it instead of creating it, and every key it does not set
+is inherited from `default`.
+
+`chunk-generation` and `ai-computation` are **reserved limits**, not integrations: nothing on a stock
+server submits under those ids (the chunk system keeps its own ordered-stream executors, see
+[Chunk system](chunk-system.md)). The engine registers every configured override at start, so both ids
+appear in `/tuff compute consumers` with zero counters from the moment the server is up, and a plugin
+that chooses one of those ids inherits the section. A section nobody uses costs nothing and can be
+deleted; treat the two ids as limits to copy, rename or remove.
 
 One consumer is registered by the engine itself: **`region-relief`**, the path an overloaded region uses to
 shed pure computation. It is always at `NORMAL` priority, only for `GENERAL` and `CUSTOM` tasks, and its

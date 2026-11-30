@@ -116,14 +116,16 @@ blocks.
 
 - A healthy pool answers within one tick, so a capture that was accepted is almost always applied;
   `inline` is mostly `nothing to send` and `no viewers`.
-- On a packed world the consumer's own queue is the governor, not an error: `maxQueuedTasks` is 512 and
-  four plans run at a time, so a region with hundreds of moving entities will see `rejected` grow and
-  those ticks simple run inline. That is the designed ceiling, not a symptom; if `rejected` stays at zero
-  the world is too small to matter.
+- On a packed world the consumer's own queue is the governor, not an error: with the shipped policy
+  `maxQueuedTasks` is 512 and four plans run at a time, so a region with hundreds of moving entities
+  will see `rejected` grow and those ticks simply run inline. That is the designed ceiling, not a
+  symptom; if `rejected` stays at zero the world is too small to matter.
 - A slow pool coalesces movement: the plan of the tick that was lost and the state of the tick after it
   end up in one packet. The client reaches the same place, one packet later and with one fewer packet.
-- Nothing in this path is configurable or switchable. There is one mode, and the failure path is the
-  vanilla block.
+- There is no switch: the path is on, and the failure path is the vanilla block. Its limits are an
+  ordinary consumer policy (`entity-tracking`: four plans at a time, 512 queued, a one-second wait as
+  shipped), so a `consumers.entity-tracking` section in `config/tuff.yml` tunes them - a limit, not an
+  enable.
 
 ## Gates
 

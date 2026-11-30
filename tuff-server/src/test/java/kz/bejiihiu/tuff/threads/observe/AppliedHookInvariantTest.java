@@ -38,9 +38,10 @@ class AppliedHookInvariantTest {
 
     /**
      * The only Tuff call sites the three patched files may contain: the engine start, stop and budget
-     * hooks, the command registration and the update check's startup line.
+     * hooks, the command registration, the update check's startup line and the chunk generation
+     * rental drain that has to sit right before the engine stop.
      */
-    private static final int EXPECTED_TUFF_LINES = 5;
+    private static final int EXPECTED_TUFF_LINES = 7;
 
     @Test
     void theExistingComputeHooksStayTheOnlyOnes() throws IOException {
@@ -57,6 +58,8 @@ class AppliedHookInvariantTest {
         assertEquals(1, count(minecraft, "ComputeBootstrap.stop()"), "one stop hook in MinecraftServer");
         assertEquals(1, count(minecraft, "ComputeBootstrap.applyRegionBudget()"), "one budget hook in MinecraftServer");
         assertEquals(1, count(commands, "TuffCommand.create()"), "one command registration in PaperCommands");
+        assertEquals(1, count(minecraft, "TuffChunkGen.awaitRentalDrain"),
+            "one drain hook in MinecraftServer, right before the engine stop");
 
         assertEquals(
             EXPECTED_TUFF_LINES,

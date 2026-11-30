@@ -100,8 +100,9 @@ server:
 The counters are cheap adders written from region threads and read from the command thread; they are not a
 timer and do not claim to be one. They accumulate from server start and never reset on a tick or a reload.
 
-A `consumers.redstone` section in `config/tuff.yml` is not a thing: there is no such consumer, and a section
-under that id is accepted by the config parser as an unknown id and does nothing.
+A `consumers.redstone` section in `config/tuff.yml` is not a thing: there is no such consumer to
+configure. The parser accepts any consumer id and the engine registers it at startup, so such a section
+produces a registered consumer with zero counters that does nothing for redstone.
 
 ## What is deliberately not here
 

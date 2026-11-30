@@ -415,6 +415,47 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
     }
 
     @Override
+    public @Nullable QueueEntry reprioritise(final QueueEntry entry, final ComputePriority priority) {
+        Objects.requireNonNull(entry, "entry");
+        Objects.requireNonNull(priority, "priority");
+        final int targetLevel = priority.level();
+        if (targetLevel == entry.priority().level()) {
+            return null;
+        }
+        final ConsumerState state = this.consumers.get(entry.consumerId());
+        if (state == null) {
+            return null;
+        }
+        final Node probe = new Node(entry.sequence(), entry.taskId());
+        final Node current = state.bucket(entry.priority().level()).ceilingKey(probe);
+        if (current == null || current.sequence != entry.sequence() || current.taskId != entry.taskId()) {
+            return null;
+        }
+        if (!current.claim()) {
+            // a worker, a cancel or an earlier move already owns the node
+            return null;
+        }
+        // relocation, not re-offer: both depth counters stay put and the submission sequence and
+        // timestamp travel with the entry, so aging and FIFO keep counting from the original offer
+        state.bucket(current.level).remove(current);
+        this.levelCounts[current.level].decrementAndGet();
+        final QueueEntry moved = new QueueEntry(
+            entry.taskId(),
+            entry.consumerId(),
+            entry.taskType(),
+            priority,
+            entry.sequence(),
+            entry.submittedAtNanos(),
+            entry.task(),
+            entry.handle()
+        );
+        final Node fresh = new Node(moved, state, targetLevel);
+        state.bucket(targetLevel).put(fresh, fresh);
+        this.levelCounts[targetLevel].incrementAndGet();
+        return moved;
+    }
+
+    @Override
     public int size() {
         return this.queued.get();
     }
@@ -1158,11 +1199,7 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
          * @param owner stream that owns it
          */
         Node(final QueueEntry entry, final ConsumerState owner) {
-            this.sequence = entry.sequence();
-            this.taskId = entry.taskId();
-            this.level = entry.priority().level();
-            this.entry = entry;
-            this.owner = owner;
+            this(entry, owner, entry.priority().level());
         }
 
         /**
@@ -1177,6 +1214,25 @@ public final class BoundedComputeQueue implements LaneAwareQueue {
             this.level = 0;
             this.entry = null;
             this.owner = null;
+        }
+
+        /**
+         * Creates a queued node in an explicit bucket.
+         *
+         * <p>Used by {@link #reprioritise(QueueEntry, ComputePriority)}: the entry carries the new
+         * priority, but the node has to say which bucket it lives in, and the two must not be
+         * derived from each other by accident during a move.
+         *
+         * @param entry entry being queued
+         * @param owner stream that owns it
+         * @param level priority level of the bucket
+         */
+        Node(final QueueEntry entry, final ConsumerState owner, final int level) {
+            this.sequence = entry.sequence();
+            this.taskId = entry.taskId();
+            this.level = level;
+            this.entry = entry;
+            this.owner = owner;
         }
 
         /**

@@ -21,9 +21,12 @@ flowchart LR
 ```
 
 One engine owns exactly one queue, one worker pool and one metrics collector. Consumers are just ids with
-policies; they do not own threads. The engine registers the `default` consumer and every configured
-override at start. The only server-side submitter is the container slot diff, which registers
-`container-sync` on the first tick of the first open menu; every other id waits for a plugin.
+policies; they do not own threads. The engine registers the `default` consumer, the `region-relief`
+consumer and every configured override at start. Four server subsystems register their own consumer on
+first use: the container slot diff (`container-sync`, on the first tick of the first open menu), the
+loot unpack (`loot-unpack`, on the first open of a loot container), the path search (`pathfinding`, on
+the first path a mob asks for) and entity tracking (`entity-tracking`, on the first tracked entity
+tick). Every other id is a plugin's own.
 
 | Component | Responsibility | Source |
 | --- | --- | --- |

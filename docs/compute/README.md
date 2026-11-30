@@ -50,7 +50,7 @@ only read it.
 
 | Topic | What it means for you |
 | --- | --- |
-| Built-in consumers | `container-sync` is registered by the server itself on the first tick of the first open menu and takes at most half the execution capacity (see [Container slot sync](container-sync.md)); `pathfinding` is registered on the first path a mob asks for and takes at most thirty percent (see [Pathfinding](pathfinding.md)); `loot-unpack` rolls on the first open of a loot container; `entity-tracking` plans the tracker update of one entity per task at most four at a time (see [Entity tracking](entity-tracking.md)). The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
+| Built-in consumers | Four, each registered on first use. `container-sync` on the first tick of the first open menu, at most half the execution capacity with a 1024-capture queue (see [Container slot sync](container-sync.md)); `loot-unpack` on the first open of a loot container, at most half the capacity with a 512-roll queue (see [Loot unpack](loot-unpack.md)); `pathfinding` on the first path a mob asks for, at most thirty percent (see [Pathfinding](pathfinding.md)); `entity-tracking` on the first tracked entity tick, one plan per entity, four at a time, a 512-plan queue and a one-second wait (see [Entity tracking](entity-tracking.md)). All four refuse overflow. The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server, and chunk generation stays on its own ordered-stream executors (see [Chunk system](chunk-system.md)) |
 | Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
 
 `/tuff` reports the engine state and controls its JFR recording.
@@ -78,13 +78,14 @@ during startup or shutdown. Plugins with a synchronous fallback should use `Tuff
 
 ## Command
 
-`/tuff` is registered at startup and needs `tuff.command.compute` (granted to operators by default). It
-works from the console and from players.
+`/tuff` is registered at startup and needs `tuff.command.compute` for its control forms, or
+`tuff.command.scheduler` for the read-only `threads` and `scheduler` views. Both are granted to operators
+by default. It works from the console and from players.
 
 | Form | Shows |
 | --- | --- |
-| `/tuff`, `/tuff compute`, `/tuff status` | Engine summary: state, platform and virtual lane lines, queue, task counters, throughput, wait/execution averages, CPU, startup settings, recipe cache counters |
-| `/tuff compute consumers` | Per-consumer policy, active/queued tasks, counters and latency, plus the relief, container and trigger blocks |
+| `/tuff`, `/tuff compute`, `/tuff status` | Engine summary: state, platform and virtual lane lines, queue, task counters, throughput, wait/execution averages, CPU, startup settings, recipe cache counters and redstone counters |
+| `/tuff compute consumers` | Per-consumer policy, active/queued tasks, counters and latency, plus the relief, container, loot, pathfinding, tracking, hopper and trigger blocks |
 | `/tuff compute tasks [n]` | Running tasks and the slowest recent completions |
 | `/tuff compute reload`, `/tuff reload` | Re-reads `config/tuff.yml`, applies consumer policies, lists deferred keys and validation problems |
 | `/tuff compute jfr start\|stop\|dump` | Controls a JFR recording with the `tuff.compute` events |
@@ -135,6 +136,9 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   lifecycle and idle latency, with the harness caveats.
 - [Chunk system](chunk-system.md) — why the chunk system's ordered streams stay on their own executors and
   what would break if its tasks were moved onto this queue.
+- [Chunk generation rental](chunk-generation.md) — which generation stages may run on a rented compute
+  worker, the arity discriminator that keeps area-dependent stages on Moonrise, the cancellation gate,
+  the queue move and the digest harness.
 - [Updating from upstream](../upstream.md) — merging Folia, rebuilding the patch stack, and the build,
   test and smoke checks that gate a merge. Not specific to the compute module, but every merge has to
   keep the engine hooks alive.
