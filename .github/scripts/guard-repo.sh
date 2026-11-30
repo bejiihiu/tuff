@@ -24,10 +24,17 @@ grep -qxF '/tuff-server/src/minecraft' .gitignore \
   || fail ".gitignore must keep ignoring /tuff-server/src/minecraft - otherwise applyAllPatches can leak the decompiled NMS tree into a commit."
 
 expect_one_in_patches() {
-  local pattern="$1" what="$2" hits files
-  hits=$(grep -rF -h -e "$pattern" tuff-server/paper-patches tuff-server/minecraft-patches 2>/dev/null | wc -l | tr -d ' ')
-  files=$(grep -rF -l -e "$pattern" tuff-server/paper-patches tuff-server/minecraft-patches 2>/dev/null || true)
-  [ "$hits" -eq 1 ] || fail "$what: expected '$pattern' in exactly one patch, found $hits. Files: ${files:-none}"
+  local pattern="$1" what="$2" hits=0 files="" f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    # count only ADDED lines: a new patch that merely quotes an existing hook in its
+    # context must not look like a second owner of that seam.
+    if awk -v p="$pattern" '/^\+/ && index($0, p) { found = 1 } END { exit !found }' "$f"; then
+      hits=$((hits + 1))
+      files="$files $f"
+    fi
+  done < <(find tuff-server/paper-patches tuff-server/minecraft-patches -type f -name '*.patch' 2>/dev/null)
+  [ "$hits" -eq 1 ] || fail "$what: expected '$pattern' added by exactly one patch, found $hits. Files: ${files:-none}"
 }
 
 expect_one_in_patches 'ComputeBootstrap.start()' 'compute start hook'
