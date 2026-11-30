@@ -56,7 +56,7 @@ public record KairosIdleWork(
      * @return the idle knobs of an always-on path, never {@code null}
      */
     public static KairosIdleWork defaults() {
-        return new KairosIdleWork(1, 5, 25);
+        return new KairosIdleWork(1, 25, 25);
     }
 
     /**

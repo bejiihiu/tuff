@@ -84,7 +84,7 @@ public final class TuffChunkGen {
         );
         register(executor);
         LOG.log(System.Logger.Level.INFO,
-            "chunk generation: parallel stage bodies rent from the compute pool as consumer '"
+            "chunk generation (" + worldName + "): parallel stage bodies rent from the compute pool as consumer '"
                 + CONSUMER_ID + "' (limit " + describeLimit() + ", fair share weight "
                 + ChunkGenPolicy.DEFAULT_FAIR_SHARE_WEIGHT + "); area dependent stages stay on Moonrise");
         return executor;
