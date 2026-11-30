@@ -14,8 +14,10 @@
  *       renders the line {@code /tuff compute} prints.</li>
  * </ul>
  *
- * <p>Neighbour-update coalescing, a power batch and a topology cache are all absent on purpose: each of them
- * changes behaviour that plugins observe, and the reasons are recorded in the wave's decisions.
+ * <p>Neighbour-update coalescing, a power batch and a topology cache are all absent on purpose. Each one
+ * changes behaviour that plugins observe: the number of {@code BlockPhysicsEvent}s, the power a plugin
+ * rewrites through {@code BlockRedstoneEvent}, or the cost of proving that a cached connection mask is still
+ * valid. The read memo and the event guard above buy their share without touching any of that.
  */
 @NullMarked
 package kz.bejiihiu.tuff.async.redstone;
