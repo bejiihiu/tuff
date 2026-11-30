@@ -11,6 +11,7 @@ import kz.bejiihiu.tuff.async.blockentity.HopperParkMetrics;
 import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
 import kz.bejiihiu.tuff.async.loot.LootUnpack;
 import kz.bejiihiu.tuff.async.paths.PathfindingSync;
+import kz.bejiihiu.tuff.async.redstone.RedstoneMetrics;
 import kz.bejiihiu.tuff.async.tracking.TrackingSync;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
@@ -103,6 +104,9 @@ public final class ComputeReport {
         // recipe counters belong to the same "what is this server doing" answer, and they are the only
         // proof that the lookup cache is on the hot path instead of being a configuration promise
         lines.addAll(RecipeCaches.snapshot().lines());
+        // redstone answers the same "what is this server doing" question, and the counters are the only way
+        // to see the updates Folia refuses at a region border
+        lines.addAll(RedstoneMetrics.reportLines());
         return List.copyOf(lines);
     }
 

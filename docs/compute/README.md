@@ -120,6 +120,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   profile, which requests stay on the region, what changes for a goal, and the parity gates.
 - [Hoppers](block-entities.md) - the park of a hopper whose tick is a provable no-op, what wakes it, the
   rule that keeps a hopper out of another region's containers, and the counters.
+- [Redstone at region borders](redstone.md) - the physics event that is no longer built for nobody, the reads
+  a cascade remembers, the neighbour updates a region refuses, and the counters that make them visible.
 - [Entity tracking](entity-tracking.md) - how the per-tick update of a tracked entity is planned on a
   worker and sent from the region: the descriptor, the pipeline slot, what stays inline, and the parity
   gates.
