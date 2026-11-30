@@ -21,6 +21,9 @@ build
 # local notes, not part of the repository
 /notes/
 
+# local release builds and jars
+/dist/
+
 # jvm crash dumps
 *.hprof
 *.log
