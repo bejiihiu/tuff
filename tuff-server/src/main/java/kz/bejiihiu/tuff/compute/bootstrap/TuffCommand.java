@@ -2,10 +2,15 @@ package kz.bejiihiu.tuff.compute.bootstrap;
 
 import io.papermc.paper.threadedregions.RegionizedServer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import kz.bejiihiu.tuff.async.gen.ChunkGenDigest;
 import kz.bejiihiu.tuff.async.gen.ChunkGenReport;
 import kz.bejiihiu.tuff.async.gen.TuffChunkGen;
+import kz.bejiihiu.tuff.bars.BarCommand;
+import kz.bejiihiu.tuff.bars.BarId;
+import kz.bejiihiu.tuff.bars.BarsBootstrap;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
@@ -66,6 +71,11 @@ public final class TuffCommand extends Command implements TabCompleter {
     public static final String SCHEDULER_PERMISSION = "tuff.command.scheduler";
 
     /**
+     * The root verb of the info bars; the five Purpur compatible aliases reach the same code.
+     */
+    private static final String BAR_ROOT = "bar";
+
+    /**
      * Root subcommands the read-only permission may run.
      */
     private static final List<String> READ_ONLY_ROOT = List.of("threads", "scheduler");
@@ -87,6 +97,13 @@ public final class TuffCommand extends Command implements TabCompleter {
      */
     public static TuffCommand create() {
         registerPermission();
+        final PluginManager pluginManager = Bukkit.getPluginManager();
+        if (pluginManager != null) {
+            BarCommand.registerPermissions(pluginManager);
+        }
+        // the bars need the region schedulers, and this is the one hook into the server's own startup
+        // where Tuff code runs after they exist; the call is idempotent and never throws
+        BarsBootstrap.start();
         return new TuffCommand();
     }
 
@@ -98,13 +115,38 @@ public final class TuffCommand extends Command implements TabCompleter {
      * permissions.
      */
     TuffCommand() {
-        super("tuff", "Inspects and controls the Tuff compute engine.", ComputeCommand.USAGE, List.of());
+        super("tuff", "Inspects and controls the Tuff compute engine.", ComputeCommand.USAGE, barAliases());
         this.setPermission(PERMISSION);
         this.permissionMessage(Component.text(NO_PERMISSION, NamedTextColor.RED));
     }
 
+    /**
+     * Returns the five standalone bar commands, registered as aliases of {@code /tuff}.
+     *
+     * <p>They are aliases rather than separate commands on purpose: the command map registers them with
+     * this command, so a player who types {@code /rambar} lands in the same permission decision and the
+     * same implementation as {@code /tuff bar ram}.
+     *
+     * @return the alias labels
+     */
+    private static List<String> barAliases() {
+        final BarId[] bars = BarId.values();
+        final List<String> aliases = new ArrayList<>(bars.length);
+        for (final BarId bar : bars) {
+            aliases.add(bar.commandName());
+        }
+        return List.copyOf(aliases);
+    }
+
     @Override
     public boolean execute(final CommandSender sender, final String commandLabel, final String[] args) {
+        final @Nullable BarId aliasBar = BarCommand.aliasBar(commandLabel);
+        if (aliasBar != null) {
+            return BarCommand.run(sender, aliasBar, args);
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase(BAR_ROOT)) {
+            return BarCommand.run(sender, null, Arrays.copyOfRange(args, 1, args.length));
+        }
         if (!this.allowed(sender)) {
             sender.sendMessage(Component.text(NO_PERMISSION, NamedTextColor.RED));
             return true;
@@ -153,7 +195,7 @@ public final class TuffCommand extends Command implements TabCompleter {
      */
     @Override
     public boolean testPermissionSilent(final CommandSender target) {
-        return this.allowed(target);
+        return this.allowed(target) || BarCommand.mayUse(target);
     }
 
     @Override
@@ -162,14 +204,27 @@ public final class TuffCommand extends Command implements TabCompleter {
         final String alias,
         final String[] args
     ) throws IllegalArgumentException {
+        final @Nullable BarId aliasBar = BarCommand.aliasBar(alias);
+        if (aliasBar != null) {
+            return BarCommand.complete(sender, aliasBar, args);
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase(BAR_ROOT)) {
+            return BarCommand.complete(sender, null, Arrays.copyOfRange(args, 1, args.length));
+        }
         if (!this.allowed(sender)) {
             return List.of();
         }
         final List<String> candidates = ComputeCommand.completions(args);
-        if (this.mayControl(sender) || candidates.isEmpty()) {
-            return candidates;
+        final List<String> visible = this.mayControl(sender) || candidates.isEmpty()
+            ? candidates
+            : readOnly(candidates, args);
+        if (args.length == 1 && BarCommand.mayUse(sender)
+            && BAR_ROOT.startsWith(args[0].toLowerCase(Locale.ROOT)) && !visible.contains(BAR_ROOT)) {
+            final List<String> withBar = new ArrayList<>(visible);
+            withBar.add(BAR_ROOT);
+            return List.copyOf(withBar);
         }
-        return readOnly(candidates, args);
+        return visible;
     }
 
     /**

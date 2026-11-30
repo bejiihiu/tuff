@@ -36,7 +36,8 @@ public final class ComputeCommand {
      */
     public static final String USAGE =
         "/tuff [compute] [consumers|tasks [n]|reload|jfr <start|stop|dump>] | /tuff threads | "
-            + "/tuff scheduler [leases [n]|budget|reset|help] | /tuff gen digest [radius]";
+            + "/tuff scheduler [leases [n]|budget|reset|help] | /tuff gen digest [radius] | "
+            + "/tuff bar <ram|tps|mspt|players|world> [player]";
 
     /**
      * Usage line of the scheduler subcommand, shown by {@code /tuff scheduler help} and on a wrong

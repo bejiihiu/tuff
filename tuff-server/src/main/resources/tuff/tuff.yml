@@ -1,17 +1,18 @@
 # Tuff - server configuration.
 #
-# Two subsystems read this file. "thread-management" is the unified thread layer: it registers the
-# pools the server already runs, divides the processor budget between them and protects the critical
-# lanes. "async-compute" is the shared worker pool for server side work that must not touch world
-# state from a foreign thread. Five consumers ship with the server and register themselves the first
-# time they have work: container-sync, loot-unpack, pathfinding, entity-tracking and block-entities.
-# Chunk generation also submits here: the body of a parallel-capable generation stage rents a compute
-# worker as the chunk-generation consumer, while area-dependent stages and every refusal stay on
-# Moonrise's own ordered streams. A plugin may submit under any other id it chooses and gives that id
-# its limits in the consumers section. Workers never own entities or chunks; results are handed back
-# to the region thread that asked for them.
+# Three parts of the server read this file. "thread-management" is the unified thread layer: it
+# registers the pools the server already runs, divides the processor budget between them and protects
+# the critical lanes. "async-compute" is the shared worker pool for server side work that must not
+# touch world state from a foreign thread. Five consumers ship with the server and register themselves
+# the first time they have work: container-sync, loot-unpack, pathfinding, entity-tracking and
+# block-entities. Chunk generation also submits here: the body of a parallel-capable generation stage
+# rents a compute worker as the chunk-generation consumer, while area-dependent stages and every
+# refusal stay on Moonrise's own ordered streams. A plugin may submit under any other id it chooses and
+# gives that id its limits in the consumers section. Workers never own entities or chunks; results are
+# handed back to the region thread that asked for them. "bars" is the per player info bars: cadences,
+# colour bands and units, never switches.
 #
-# Everything in both subsystems is always on. There are no switches in this file: every key is a
+# Everything in all three parts is always on. There are no switches in this file: every key is a
 # limit, a window, a threshold or a weight. The only booleans left are diagnostics (JFR recording) and
 # metric detail. The region scheduler is not chosen here either - paper-global.yml owns
 # threaded-regions.scheduler, and this file only carries the limits of the fund that scheduler runs.
@@ -323,6 +324,53 @@ async-compute:
   # The whole stop waits at most five seconds (or grace + 1 s, whichever is smaller), so a large
   # value here cannot stall the restart forever.
   shutdown-grace-seconds: 5
+
+# Info bars are per player display preferences, not server features: every bar is available on every
+# server, and a player who never asked for one sees nothing. There are no switches here either - only
+# how often a bar redraws, which region window the tps bar shows, the two edges that decide a bar's
+# colour and the unit the mspt bar prints. A player's choice lives in config/tuff-bars.json and
+# survives a rejoin; deleting that file resets everyone to "nothing shown".
+#
+# The tps and mspt bars are about the region the player stands in, not the whole server: Folia keeps
+# one tick report per region, and a bar that showed a server wide number would be showing an average
+# of regions the player is not in. The mspt bar prints the region's own tick report when the region
+# has one, and a tilde before a number that was derived from the tps instead.
+bars:
+  # How often the service compares the online players with the stored choices, in ticks. This starts a
+  # bar for a player who just joined and stops it for one who left, and it repairs drift a join hook
+  # would miss. A second is plenty.
+  reconcile-ticks: 40
+
+  ram:
+    # The heap is sampled once per this many ticks on the shared async scheduler; the bar redraws on
+    # the same cadence from that snapshot.
+    interval-ticks: 20
+    # Heap percentage at or below which the bar is green, then yellow, then red.
+    good-percent: 60.0
+    medium-percent: 80.0
+
+  tps:
+    interval-ticks: 20
+    # Which region window to show: 5s, 15s, 1m, 5m or 15m.
+    window: 1m
+    # Region tps at or above which the bar is green, then yellow, then red.
+    good: 18.0
+    medium: 15.0
+
+  mspt:
+    interval-ticks: 20
+    # Unit printed after the number.
+    badge: ms
+    # Milliseconds per tick at or below which the bar is green, then yellow, then red. Fifty is where
+    # a region starts losing ticks.
+    good-millis: 40.0
+    medium-millis: 50.0
+
+  players:
+    interval-ticks: 40
+
+  world:
+    interval-ticks: 40
 
 # bStats is the only section that talks to the network. It stays off until you name a service: put
 # the numeric id of the Tuff page (https://bstats.org/what-is-my-plugin-id) here and the server sends
