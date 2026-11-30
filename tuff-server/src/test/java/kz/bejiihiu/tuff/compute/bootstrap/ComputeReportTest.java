@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import kz.bejiihiu.tuff.commands.TuffStyle;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputePriority;
@@ -23,6 +24,10 @@ import kz.bejiihiu.tuff.compute.internal.engine.impl.ComputeSchedulers;
 import kz.bejiihiu.tuff.compute.internal.util.ComputeClock;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsReport;
 import kz.bejiihiu.tuff.threads.bootstrap.ThreadsStatus;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -93,6 +98,27 @@ class ComputeReportTest {
             assertTrue(report.contains("recipe cache: "), "the recipe counters are part of the overview: " + report);
             assertTrue(report.contains(" hits, "), report);
             assertTrue(report.contains(" invalidations"), report);
+        } finally {
+            stopScheduler(scheduler);
+        }
+    }
+
+    @Test
+    void theSummaryIsPaintedByTheOneHelperWithoutChangingItsText() throws Exception {
+        final AsyncComputeScheduler scheduler = startScheduler();
+        try {
+            scheduler.submit(() -> "value").get(10L, TimeUnit.SECONDS);
+            awaitCompleted(scheduler, 1L);
+
+            final List<String> lines = ComputeReport.overview(ComputeStatus.running(scheduler));
+            final Component block = TuffStyle.report(lines);
+
+            assertEquals(String.join("\n", lines), plain(block), "the console text is the report text, byte for byte");
+            final Component title = block.children().get(0);
+            assertEquals(TuffStyle.HEADER, title.color(), "the title uses the Folia header colour");
+            assertTrue(title.hasDecoration(TextDecoration.BOLD), "the title is bold like the server health report");
+            assertEquals(TuffStyle.PRIMARY, find(block, "workers: ").color(), "keys use the Folia label colour");
+            assertEquals(TuffStyle.INFORMATION, find(block, "submitted").color(), "values use the information colour");
         } finally {
             stopScheduler(scheduler);
         }
@@ -485,6 +511,34 @@ class ComputeReportTest {
             }
             Thread.sleep(1L);
         }
+    }
+
+    private static String plain(final Component component) {
+        return PlainTextComponentSerializer.plainText().serialize(component);
+    }
+
+    private static Component find(final Component root, final String needle) {
+        if (root instanceof TextComponent text && text.content().contains(needle)) {
+            return root;
+        }
+        for (final Component child : root.children()) {
+            if (contains(child, needle)) {
+                return find(child, needle);
+            }
+        }
+        throw new AssertionError("no component contains '" + needle + "'");
+    }
+
+    private static boolean contains(final Component root, final String needle) {
+        if (root instanceof TextComponent text && text.content().contains(needle)) {
+            return true;
+        }
+        for (final Component child : root.children()) {
+            if (contains(child, needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static int occurrences(final String text, final String needle) {

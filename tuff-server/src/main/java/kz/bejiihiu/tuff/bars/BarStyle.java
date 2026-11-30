@@ -1,8 +1,8 @@
 package kz.bejiihiu.tuff.bars;
 
+import kz.bejiihiu.tuff.commands.TuffStyle;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 
@@ -10,12 +10,13 @@ import net.kyori.adventure.text.format.TextDecoration;
  * Every line and every colour a bar can show, in one place.
  *
  * <p>The metrics own numbers and the store owns choices; this class owns how a bar looks. That split is
- * deliberate: a later style pass - a different mark, a palette that matches a resource pack, a compact
- * wording - is an edit to this file alone, not a hunt through five metrics.
+ * deliberate: a later style pass - a different mark, a compact wording - is an edit to this file alone,
+ * not a hunt through five metrics. Colours are not chosen here; they come from {@link TuffStyle}.
  *
  * <p>Adventure's bossbar colour is a client side enum, not a hex value, so the brand mark carries the
- * gold and the enum carries health as green, yellow, red. The actionbar has no fill to carry anything,
- * so there the mark itself is coloured by health.
+ * shared Folia palette and the enum carries health as green, yellow, red. The actionbar has no fill to
+ * carry anything, so there the mark itself is coloured by health. Every colour comes from
+ * {@link TuffStyle}; this class only decides which one a reading gets.
  *
  * <p>Ported from ServerCore bars (https://github.com/bejiihiu/servercore).
  */
@@ -31,33 +32,36 @@ public final class BarStyle {
 
     /**
      * Colour of the brand mark and of the bar's name.
+     *
+     * <p>The palette is the Folia {@code /tps} one, owned by {@link TuffStyle}; a bar has no palette of
+     * its own.
      */
-    public static final TextColor BRAND = NamedTextColor.GOLD;
+    public static final TextColor BRAND = TuffStyle.HEADER;
 
     /**
      * Colour of a plain value.
      */
-    public static final NamedTextColor VALUE = NamedTextColor.WHITE;
+    public static final TextColor VALUE = TuffStyle.INFORMATION;
 
     /**
      * Colour of separators, units and anything secondary.
      */
-    public static final NamedTextColor MUTED = NamedTextColor.GRAY;
+    public static final TextColor MUTED = TuffStyle.SECONDARY;
 
     /**
      * Colour of a healthy reading.
      */
-    public static final NamedTextColor OK = NamedTextColor.GREEN;
+    public static final TextColor OK = TuffStyle.OK;
 
     /**
      * Colour of a reading past the good band.
      */
-    public static final NamedTextColor WARN = NamedTextColor.YELLOW;
+    public static final TextColor WARN = TuffStyle.WARN;
 
     /**
      * Colour of a reading past the middle band.
      */
-    public static final NamedTextColor DANGER = NamedTextColor.RED;
+    public static final TextColor DANGER = TuffStyle.BAD;
 
     private BarStyle() {
     }

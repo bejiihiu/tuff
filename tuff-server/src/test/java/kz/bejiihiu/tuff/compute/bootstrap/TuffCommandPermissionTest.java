@@ -4,7 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import kz.bejiihiu.tuff.commands.TuffStyle;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Server;
 import org.bukkit.command.CommandSender;
 import org.bukkit.permissions.Permission;
@@ -151,6 +154,19 @@ class TuffCommandPermissionTest {
         assertReducesTo("Tuff scheduler: counters not reset", this.execute(sender, "scheduler", "reset"));
     }
 
+    @Test
+    void theAnswerIsPaintedWithTheSharedPalette() {
+        final FakeSender sender = sender(TuffCommand.SCHEDULER_PERMISSION);
+
+        this.execute(sender, "scheduler", "leases");
+        final Component answer = sender.components().get(0);
+        final Component title = answer.children().get(0);
+
+        assertEquals(TuffStyle.HEADER, title.color(), "the title uses the Folia header colour");
+        assertTrue(title.hasDecoration(TextDecoration.BOLD), "the title is bold like the server health report");
+        assertEquals("Tuff scheduler: leases", plain(title), "the console still reads the same sentence");
+    }
+
     private String execute(final FakeSender sender, final String... args) {
         sender.clear();
         assertTrue(this.command.execute(sender, "tuff", args), "execute always answers");
@@ -171,6 +187,10 @@ class TuffCommandPermissionTest {
         assertFalse(sender.text().contains("You do not have permission"), sender.text());
     }
 
+    private static String plain(final Component component) {
+        return PlainTextComponentSerializer.plainText().serialize(component);
+    }
+
     private static void assertNeedsControl(final String form, final String answer) {
         assertTrue(answer.contains("You do not have permission to run " + form), answer);
         assertTrue(answer.contains(TuffCommand.PERMISSION), answer);
@@ -187,6 +207,7 @@ class TuffCommandPermissionTest {
 
         private final Set<String> permissions;
         private final List<String> messages = new ArrayList<>(4);
+        private final List<Component> components = new ArrayList<>(4);
 
         private FakeSender(final String... permissions) {
             this.permissions = Set.of(permissions);
@@ -194,10 +215,21 @@ class TuffCommandPermissionTest {
 
         private void clear() {
             this.messages.clear();
+            this.components.clear();
         }
 
         private String text() {
             return String.join("\n", this.messages);
+        }
+
+        private List<Component> components() {
+            return List.copyOf(this.components);
+        }
+
+        @Override
+        public void sendMessage(final Component message) {
+            this.components.add(message);
+            this.messages.add(plain(message));
         }
 
         @Override

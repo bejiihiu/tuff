@@ -1,9 +1,9 @@
 package kz.bejiihiu.tuff.bars;
 
 import java.util.Map;
+import kz.bejiihiu.tuff.commands.TuffStyle;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
 
@@ -138,9 +138,20 @@ class BarStyleTest {
 
     @Test
     void theColoursAreNamedSoAStylePassTouchesOneFile() {
-        assertEquals(NamedTextColor.GOLD, BarStyle.BRAND);
-        assertEquals(NamedTextColor.GRAY, BarStyle.MUTED);
-        assertEquals(NamedTextColor.WHITE, BarStyle.VALUE);
+        assertEquals(TuffStyle.HEADER, BarStyle.BRAND);
+        assertEquals(TuffStyle.SECONDARY, BarStyle.MUTED);
+        assertEquals(TuffStyle.INFORMATION, BarStyle.VALUE);
+        assertEquals(TuffStyle.OK, BarStyle.OK);
+        assertEquals(TuffStyle.WARN, BarStyle.WARN);
+        assertEquals(TuffStyle.BAD, BarStyle.DANGER);
+    }
+
+    @Test
+    void theHealthBandsUseTheSharedStatusColours() {
+        assertEquals(TuffStyle.OK, BarStyle.healthColour(BarHealth.GOOD));
+        assertEquals(TuffStyle.WARN, BarStyle.healthColour(BarHealth.MEDIUM));
+        assertEquals(TuffStyle.BAD, BarStyle.healthColour(BarHealth.LOW));
+        assertEquals(TuffStyle.SECONDARY, BarStyle.healthColour(BarHealth.UNKNOWN));
     }
 
     private static String text(final Component component) {
