@@ -1,5 +1,6 @@
 package kz.bejiihiu.tuff.async.tracking;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import kz.bejiihiu.tuff.parity.Seeded;
@@ -17,8 +18,8 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.PositionPath;
 import net.minecraft.world.phys.Vec3;
-import org.jspecify.annotations.Nullable;
 import org.bukkit.support.environment.AllFeatures;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -49,15 +50,15 @@ class TrackingPlannerTest {
     @Test
     @DisplayName("a fresh entity sends a zero delta, not an absolute sync")
     void freshEntitySendsZeroDelta() {
-        final In in = new In().position(1.0D, 64.0D, 2.0D).previous(new Vec3(1.0D, 64.0D, 2.0D));
+        final In in = new In().position(1.0d, 64.0d, 2.0d).previous(new Vec3(1.0d, 64.0d, 2.0d));
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
         assertEquals(1, update.packets().size(), "a zero delta is one packet");
         final ClientboundMoveEntityPacket.Pos pos =
             assertInstanceOf(ClientboundMoveEntityPacket.Pos.class, update.packets().getFirst().packet());
-        final Vec3 decoded = decode(pos.getPositionDelta(), new Vec3(1.0D, 64.0D, 2.0D));
-        assertEquals(1.0D, decoded.x, 0.0D, "the delta is measured from the base");
-        assertEquals(new Vec3(1.0D, 64.0D, 2.0D), update.next().positionBase(), "the base follows the send");
+        final Vec3 decoded = decode(pos.getPositionDelta(), new Vec3(1.0d, 64.0d, 2.0d));
+        assertEquals(1.0d, decoded.x, 0.0d, "the delta is measured from the base");
+        assertEquals(new Vec3(1.0d, 64.0d, 2.0d), update.next().positionBase(), "the base follows the send");
         assertEquals(1, update.next().tickCount(), "the counter advances once per tick");
     }
 
@@ -65,29 +66,29 @@ class TrackingPlannerTest {
     @DisplayName("a one block walk sends a relative delta against the base the client has")
     void walkSendsRelativeDelta() {
         final In in = new In()
-            .position(2.0D, 64.0D, 2.0D)
-            .yRot(90.0F)
-            .xRot(22.5F)
-            .previous(new Vec3(1.0D, 64.0D, 2.0D));
+            .position(2.0d, 64.0d, 2.0d)
+            .yRot(90.0f)
+            .xRot(22.5f)
+            .previous(new Vec3(1.0d, 64.0d, 2.0d));
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
         final ClientboundMoveEntityPacket.PosRot packet =
             assertInstanceOf(ClientboundMoveEntityPacket.PosRot.class, update.packets().getFirst().packet());
-        final Vec3 decoded = decode(packet.getPositionDelta(), new Vec3(1.0D, 64.0D, 2.0D));
-        assertEquals(2.0D, decoded.x, 0.0D, "the delta is measured from the base");
-        assertEquals(90.0F, packet.getYRot(), 0.0F, "the packet carries the same yaw");
-        assertEquals((byte) 64, Mth.packDegrees(90.0F), "the rotation travels packed");
-        assertEquals(new Vec3(2.0D, 64.0D, 2.0D), update.next().positionBase(), "the base moved with the entity");
+        final Vec3 decoded = decode(packet.getPositionDelta(), new Vec3(1.0d, 64.0d, 2.0d));
+        assertEquals(2.0d, decoded.x, 0.0d, "the delta is measured from the base");
+        assertEquals(90.0f, packet.getYRot(), 0.0f, "the packet carries the same yaw");
+        assertEquals((byte) 64, Mth.packDegrees(90.0f), "the rotation travels packed");
+        assertEquals(new Vec3(2.0d, 64.0d, 2.0d), update.next().positionBase(), "the base moved with the entity");
     }
 
     @Test
     @DisplayName("a teleport that does not fit into a short becomes an absolute sync")
     void teleportBecomesAbsoluteSync() {
-        final In in = new In().position(500.0D, 64.0D, 2.0D).previous(new Vec3(1.0D, 64.0D, 2.0D));
+        final In in = new In().position(500.0d, 64.0d, 2.0d).previous(new Vec3(1.0d, 64.0d, 2.0d));
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
         assertInstanceOf(ClientboundEntityPositionSyncPacket.class, update.packets().getFirst().packet());
-        assertEquals(new Vec3(500.0D, 64.0D, 2.0D), update.next().positionBase(), "the base is the new position");
+        assertEquals(new Vec3(500.0d, 64.0d, 2.0d), update.next().positionBase(), "the base is the new position");
         assertEquals(1, update.next().teleportDelay(), "a delta that does not fit does not reset the delay");
     }
 
@@ -95,8 +96,8 @@ class TrackingPlannerTest {
     @DisplayName("a forced resync sends the position absolutely even without movement")
     void forcedResyncIsAbsolute() {
         final In in = new In()
-            .position(1.0D, 64.0D, 2.0D)
-            .previous(new Vec3(1.0D, 64.0D, 2.0D))
+            .position(1.0d, 64.0d, 2.0d)
+            .previous(new Vec3(1.0d, 64.0d, 2.0d))
             .forceStateResync(true);
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
@@ -130,7 +131,7 @@ class TrackingPlannerTest {
         assertTrue(update.packets().getFirst().self(), "synched data goes to the entity itself as well");
         assertTrue(update.sentData(), "the plan says the data left");
         assertEquals(List.of(new SynchedEntityData.DirtyValue(value, 7L)), update.sentDirty(), "what to clear");
-        assertEquals(new Vec3(0.0D, 0.0D, 0.0D), update.next().positionBase(), "the base did not move");
+        assertEquals(new Vec3(0.0d, 0.0d, 0.0d), update.next().positionBase(), "the base did not move");
     }
 
     @Test
@@ -149,25 +150,25 @@ class TrackingPlannerTest {
     void hurtingProjectileBundlesPower() {
         final In in = new In()
             .hurtingProjectile(true)
-            .accelerationPower(0.25D)
-            .deltaMovement(new Vec3(0.1D, 0.2D, 0.3D))
+            .accelerationPower(0.25d)
+            .deltaMovement(new Vec3(0.1d, 0.2d, 0.3d))
             .lastSentMovement(Vec3.ZERO)
             .trackDelta(true);
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
         final @Nullable ClientboundBundlePacket bundle = first(update.packets(), ClientboundBundlePacket.class);
         assertNotNull(bundle, "a hurting projectile sends its power with its movement");
-        final List<Packet<?>> sub = new java.util.ArrayList<>();
+        final List<Packet<?>> sub = new ArrayList<>();
         bundle.subPackets().forEach(sub::add);
         assertEquals(2, sub.size(), "movement and power, one bundle");
         assertInstanceOf(ClientboundSetEntityMotionPacket.class, sub.getFirst());
-        assertEquals(new Vec3(0.1D, 0.2D, 0.3D), update.next().lastSentMovement(), "the movement is remembered");
+        assertEquals(new Vec3(0.1d, 0.2d, 0.3d), update.next().lastSentMovement(), "the movement is remembered");
     }
 
     @Test
     @DisplayName("the head rotation travels on its own when nothing else changed")
     void headRotationAlone() {
-        final In in = new In().tickCount(1).yHeadRot(180.0F);
+        final In in = new In().tickCount(1).yHeadRot(180.0f);
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
         assertEquals(1, update.packets().size(), "one packet");
@@ -187,7 +188,7 @@ class TrackingPlannerTest {
             final Vec3 base = new Vec3(fork.nextInt(400) - 200, fork.nextInt(64) + 32, fork.nextInt(400) - 200);
             final Vec3 position = fork.chance(15)
                 ? base.add(fork.nextInt(400) - 200, fork.nextInt(64) - 32, fork.nextInt(400) - 200)
-                : base.add((fork.nextInt(5) - 2) * 0.25D, 0.0D, (fork.nextInt(5) - 2) * 0.25D);
+                : base.add((fork.nextInt(5) - 2) * 0.25d, 0.0d, (fork.nextInt(5) - 2) * 0.25d);
             final In in = new In()
                 .tickCount(fork.nextInt(120))
                 .intervalDue(fork.chance(70))
@@ -199,7 +200,7 @@ class TrackingPlannerTest {
                 .forceStateResync(fork.chance(3))
                 .requiresPrecisePosition(fork.chance(2))
                 .wasRiding(fork.chance(4))
-                .deltaMovement(new Vec3(fork.nextInt(20) - 10, fork.nextInt(20) - 10, fork.nextInt(20) - 10).scale(0.01D))
+                .deltaMovement(new Vec3(fork.nextInt(20) - 10, fork.nextInt(20) - 10, fork.nextInt(20) - 10).scale(0.01d))
                 .trackDelta(fork.chance(50))
                 .arrow(fork.chance(5))
                 .hurtingProjectile(fork.chance(5))
@@ -238,7 +239,7 @@ class TrackingPlannerTest {
                 assertEquals(input.position(), update.next().positionBase(),
                     "case " + index + ": the base follows the position that was sent");
                 final Vec3 decoded = decode(handOver.getPositionDelta(), input.previous().positionBase());
-                assertTrue(decoded.distanceToSqr(input.position()) <= 1.0E-6D,
+                assertTrue(decoded.distanceToSqr(input.position()) <= 1.0e-6d,
                     "case " + index + ": the delta decodes to " + decoded + ", the entity is at " + input.position());
             } else {
                 assertEquals(input.previous().positionBase(), update.next().positionBase(),
@@ -316,7 +317,7 @@ class TrackingPlannerTest {
         private boolean trackDelta;
         private boolean arrow;
         private boolean hurtingProjectile;
-        private double accelerationPower = 0.1D;
+        private double accelerationPower = 0.1d;
         private boolean fallFlying;
         private boolean itemEntity;
         private boolean verticalCollision;

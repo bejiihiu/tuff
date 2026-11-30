@@ -2,6 +2,7 @@ package kz.bejiihiu.tuff.async.tracking;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -92,7 +93,7 @@ final class TrackingField {
         final TrackingField field = new TrackingField(seed, pool == null ? TrackingField::inline : pool, radius);
         final Seeded layout = Seeded.of(seed).fork(999L);
         for (int index = 0; index < players; index++) {
-            field.watchers.add(new Watcher(index, new Vec3(layout.nextInt(64), 64.0D, layout.nextInt(64)),
+            field.watchers.add(new Watcher(index, new Vec3(layout.nextInt(64), 64.0d, layout.nextInt(64)),
                 !layout.chance(5)));
         }
         for (int index = 0; index < entityCount; index++) {
@@ -113,7 +114,7 @@ final class TrackingField {
 
     private void addEntity(final Seeded layout) {
         final Fake entity = new Fake(this.nextEntityId++);
-        entity.position = new Vec3(layout.nextInt(64), 64.0D, layout.nextInt(64));
+        entity.position = new Vec3(layout.nextInt(64), 64.0d, layout.nextInt(64));
         entity.yRot = layout.nextInt(360) - 180;
         entity.xRot = layout.nextInt(180) - 90;
         entity.yHeadRot = entity.yRot;
@@ -135,7 +136,7 @@ final class TrackingField {
         }
         for (final Watcher watcher : this.watchers) {
             if (watcher.joined && !watcher.left && this.mutations.chance(2)) {
-                watcher.position = new Vec3(this.mutations.nextInt(64), 64.0D, this.mutations.nextInt(64));
+                watcher.position = new Vec3(this.mutations.nextInt(64), 64.0d, this.mutations.nextInt(64));
             }
         }
         for (final Fake entity : this.entities) {
@@ -357,7 +358,8 @@ final class TrackingField {
      * @param stream rendered packets of one viewer
      * @return entity id to that entity's packets
      */
-    private static Map<Integer, List<String>> byEntity(final List<String> stream) {        final Map<Integer, List<String>> groups = new LinkedHashMap<>();
+    private static Map<Integer, List<String>> byEntity(final List<String> stream) {
+        final Map<Integer, List<String>> groups = new LinkedHashMap<>();
         for (final String line : stream) {
             groups.computeIfAbsent(entityOf(line), ignored -> new ArrayList<>()).add(line);
         }
@@ -452,7 +454,7 @@ final class TrackingField {
             }
             if (seeded.chance(30)) {
                 this.position = this.position.add(
-                    seeded.nextInt(3) * 0.25D - 0.25D, 0.0D, seeded.nextInt(3) * 0.25D - 0.25D);
+                    seeded.nextInt(3) * 0.25d - 0.25d, 0.0d, seeded.nextInt(3) * 0.25d - 0.25d);
                 this.yRot = this.yRot + (seeded.nextInt(41) - 20);
                 this.xRot = this.xRot + (seeded.nextInt(11) - 5);
                 this.yHeadRot = this.yRot + (seeded.nextInt(41) - 20);
@@ -462,7 +464,7 @@ final class TrackingField {
                 // a teleport sized jump that stays inside the field, so it exercises the absolute sync
                 this.position = new Vec3(
                     clamp(this.position.x + seeded.nextInt(17) - 8),
-                    64.0D,
+                    64.0d,
                     clamp(this.position.z + seeded.nextInt(17) - 8)
                 );
             }
@@ -477,7 +479,7 @@ final class TrackingField {
             }
             if (seeded.chance(5)) {
                 this.deltaMovement = new Vec3(seeded.nextInt(20) - 10, seeded.nextInt(20) - 10, seeded.nextInt(20) - 10)
-                    .scale(0.01D);
+                    .scale(0.01d);
             }
             if (seeded.chance(1)) {
                 this.needsSync = true;
@@ -505,7 +507,7 @@ final class TrackingField {
         }
 
         private static double clamp(final double value) {
-            return Math.max(0.0D, Math.min(63.0D, value));
+            return Math.max(0.0d, Math.min(63.0d, value));
         }
 
         /**
@@ -625,7 +627,7 @@ final class TrackingField {
             this.data.set(id, value);
         }
 
-        /**        /**
+        /**
          * Renders what the client ends up believing about this entity.
          *
          * <p>Not the tracker's bookkeeping. A coalesced tick legitimately folds two intervals into one,
@@ -685,7 +687,7 @@ final class TrackingField {
                 this.trackDelta,
                 false,
                 false,
-                0.1D,
+                0.1d,
                 false,
                 this.itemEntity,
                 this.verticalCollision,
@@ -874,7 +876,7 @@ final class TrackingField {
         }
 
         String values() {
-            return java.util.Arrays.toString(this.values);
+            return Arrays.toString(this.values);
         }
     }
 }

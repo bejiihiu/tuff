@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputePriority;
@@ -21,7 +22,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,7 +41,7 @@ class TrackingWiringTest {
     @BeforeEach
     void startEngine() {
         final ComputeSettings defaults = ComputeSettings.defaults();
-        scheduler = ComputeSchedulers.create(new ComputeSettings(
+        this.scheduler = ComputeSchedulers.create(new ComputeSettings(
             new ComputeSettings.Workers(2, 1, 2, Duration.ofSeconds(5L), "Tuff Tracking Wiring"),
             new ComputeSettings.QueueSettings(256, defaults.queue().overflowPolicy()),
             defaults.scheduling(),
@@ -51,20 +51,20 @@ class TrackingWiringTest {
             ComputeSettings.Lanes.defaults(),
             Duration.ofSeconds(1L)
         ), ComputeClock.system(), 2);
-        scheduler.start();
+        this.scheduler.start();
     }
 
     @AfterEach
     void stopEngine() throws InterruptedException {
-        scheduler.shutdown(Duration.ZERO);
-        assertTrue(scheduler.awaitTermination(Duration.ofSeconds(10L)), "the test engine must stop");
+        this.scheduler.shutdown(Duration.ZERO);
+        assertTrue(this.scheduler.awaitTermination(Duration.ofSeconds(10L)), "the test engine must stop");
     }
 
     @Test
     @DisplayName("the consumer is registered on first use under the id the report prints")
     void theConsumerIsRegisteredOnFirstUse() {
-        assertTrue(TrackingSync.registered(scheduler), "the first capture registers the consumer");
-        final Optional<ComputeConsumer> consumer = scheduler.consumer(TrackingSync.CONSUMER_ID);
+        assertTrue(TrackingSync.registered(this.scheduler), "the first capture registers the consumer");
+        final Optional<ComputeConsumer> consumer = this.scheduler.consumer(TrackingSync.CONSUMER_ID);
         assertTrue(consumer.isPresent(), "the consumer must be registered");
         assertEquals("entity-tracking", TrackingSync.CONSUMER_ID, "the id is part of the operator search");
         assertEquals(ComputePriority.NORMAL, consumer.get().maxPriority(), "tracking is ordinary work");
@@ -87,26 +87,26 @@ class TrackingWiringTest {
             true,
             false,
             false,
-            new Vec3(1.0D, 64.0D, 2.0D),
-            0.0F,
-            0.0F,
-            0.0F,
+            new Vec3(1.0d, 64.0d, 2.0d),
+            0.0f,
+            0.0f,
+            0.0f,
             true,
-            PositionPath.of(new Vec3(1.0D, 64.0D, 2.0D)),
+            PositionPath.of(new Vec3(1.0d, 64.0d, 2.0d)),
             Vec3.ZERO,
             null,
             false,
             false,
             false,
-            0.1D,
+            0.1d,
             false,
             false,
             false,
             false,
             false,
-            new TrackingInput.Previous((byte) 0, (byte) 0, (byte) 0, Vec3.ZERO, new Vec3(1.0D, 64.0D, 2.0D), 0, false, true)
+            new TrackingInput.Previous((byte) 0, (byte) 0, (byte) 0, Vec3.ZERO, new Vec3(1.0d, 64.0d, 2.0d), 0, false, true)
         );
-        final TrackingUpdate update = TrackingSync.submit(scheduler, input).get(10, java.util.concurrent.TimeUnit.SECONDS);
+        final TrackingUpdate update = TrackingSync.submit(this.scheduler, input).get(10, TimeUnit.SECONDS);
         assertEquals(4, update.entityId(), "the plan belongs to the captured entity");
         assertEquals(1, update.next().tickCount(), "and it advanced the counter");
         assertEquals(1, update.packets().size(), "the zero delta of a fresh entity is still a packet");
@@ -115,8 +115,8 @@ class TrackingWiringTest {
     @Test
     @DisplayName("a stopped engine takes nothing, so the tick is the region's")
     void aStoppedEngineTakesNothing() {
-        scheduler.shutdown(Duration.ZERO);
-        assertNull(TrackingSync.submit(scheduler, input()), "a scheduler that is not running is not a pool");
+        this.scheduler.shutdown(Duration.ZERO);
+        assertNull(TrackingSync.submit(this.scheduler, input()), "a scheduler that is not running is not a pool");
         // and the production lookup answers the same when there is no engine at all
         assertNull(TrackingSync.submit(input()), "no engine means no pool");
     }
@@ -148,9 +148,9 @@ class TrackingWiringTest {
             false,
             false,
             Vec3.ZERO,
-            0.0F,
-            0.0F,
-            0.0F,
+            0.0f,
+            0.0f,
+            0.0f,
             true,
             PositionPath.of(Vec3.ZERO),
             Vec3.ZERO,
@@ -158,7 +158,7 @@ class TrackingWiringTest {
             false,
             false,
             false,
-            0.1D,
+            0.1d,
             false,
             false,
             false,

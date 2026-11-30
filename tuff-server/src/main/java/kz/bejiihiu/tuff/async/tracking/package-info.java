@@ -24,4 +24,7 @@
  * synched data packet. Nothing here is configured and nothing can be switched off; every refusal is an
  * inline tick, which is the vanilla code path.
  */
+@NullMarked
 package kz.bejiihiu.tuff.async.tracking;
+
+import org.jspecify.annotations.NullMarked;

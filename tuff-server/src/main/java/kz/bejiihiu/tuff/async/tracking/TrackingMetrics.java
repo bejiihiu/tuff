@@ -199,8 +199,8 @@ public final class TrackingMetrics {
             final long average = this.produced == 0L ? 0L : this.planNanos / this.produced;
             return List.of(
                 "  entity tracking: " + this.submitted + " capture(s), " + this.applied + " applied, "
-                    + inlineTotal + " inline (" + describeInline() + "), " + this.awaiting + " awaiting, "
-                    + staleTotal + " stale (" + describeStale() + "), " + this.rejected + " rejected, "
+                    + inlineTotal + " inline (" + this.describeInline() + "), " + this.awaiting + " awaiting, "
+                    + staleTotal + " stale (" + this.describeStale() + "), " + this.rejected + " rejected, "
                     + this.failed + " failed",
                 "    " + this.produced + " descriptor(s) built off the region, " + this.packets
                     + " packet(s), " + average + " ns per plan on average, " + this.planNanos

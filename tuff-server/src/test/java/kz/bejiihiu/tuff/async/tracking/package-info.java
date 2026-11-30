@@ -17,4 +17,7 @@
  * <p>{@code TrackingField} is the world the sequence gate runs on: no server, no chunks, just the field
  * set of one tracked entity, the viewers around it, and a packet stream per connection.
  */
+@NullMarked
 package kz.bejiihiu.tuff.async.tracking;
+
+import org.jspecify.annotations.NullMarked;

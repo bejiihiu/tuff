@@ -25,31 +25,31 @@ import org.jspecify.annotations.Nullable;
  * attribute sync. Those cases are refused before a capture is ever taken, and they run vanilla's own
  * block on the region.
  *
- * @param capturedTick           game time of the region when the capture was taken
- * @param entityId               network id of the entity
- * @param resyncSeq              how many times a new viewer asked for a full resync
- * @param tickCount              the entity's update counter after the {@code syncPosition} advance
- * @param intervalDue            whether the entity's update interval wants a send on this tick
- * @param forceStateResync       whether a new viewer needs the full state again
+ * @param capturedTick            game time of the region when the capture was taken
+ * @param entityId                network id of the entity
+ * @param resyncSeq               how many times a new viewer asked for a full resync
+ * @param tickCount               the entity's update counter after the {@code syncPosition} advance
+ * @param intervalDue             whether the entity's update interval wants a send on this tick
+ * @param forceStateResync        whether a new viewer needs the full state again
  * @param needsSync               whether the entity asked for a sync
- * @param position               {@code Entity.trackingPosition()} of this tick
- * @param yRot                   body yaw in degrees, unpacked
- * @param xRot                   pitch in degrees, unpacked
- * @param yHeadRot               head yaw in degrees, unpacked
- * @param onGround               whether the entity is on the ground
- * @param positionPath           interpolation path of this tick, already copied
- * @param deltaMovement          the entity's movement vector
- * @param dirty                  synched values to send, or {@code null} when nothing changed
- * @param trackDelta             whether movement is tracked as a delta every interval
- * @param arrow                  whether the entity is an arrow, which always sends its position
- * @param hurtingProjectile      whether the motion packet travels with a projectile power packet
- * @param accelerationPower      acceleration power of that projectile, ignored otherwise
- * @param fallFlying             whether a living entity is gliding, which also syncs movement
- * @param itemEntity             whether the entity is an item, which has a precision fallback
- * @param verticalCollision      whether the entity collided vertically this tick
- * @param horizontalCollision    whether the entity collided horizontally this tick
+ * @param position                the {@code Entity.trackingPosition()} of this tick
+ * @param yRot                    body yaw in degrees, unpacked
+ * @param xRot                    pitch in degrees, unpacked
+ * @param yHeadRot                head yaw in degrees, unpacked
+ * @param onGround                whether the entity is on the ground
+ * @param positionPath            interpolation path of this tick, already copied
+ * @param deltaMovement           the entity's movement vector
+ * @param dirty                   synched values to send, or {@code null} when nothing changed
+ * @param trackDelta              whether movement is tracked as a delta every interval
+ * @param arrow                   whether the entity is an arrow, which always sends its position
+ * @param hurtingProjectile       whether the motion packet travels with a projectile power packet
+ * @param accelerationPower       acceleration power of that projectile, ignored otherwise
+ * @param fallFlying              whether a living entity is gliding, which also syncs movement
+ * @param itemEntity              whether the entity is an item, which has a precision fallback
+ * @param verticalCollision       whether the entity collided vertically this tick
+ * @param horizontalCollision     whether the entity collided horizontally this tick
  * @param requiresPrecisePosition whether the entity demands an absolute position sync
- * @param previous               state vanilla would have read at the top of the send block
+ * @param previous                state vanilla would have read at the top of the send block
  */
 public record TrackingInput(
     long capturedTick,

@@ -40,12 +40,12 @@ public final class TrackingPlanner {
     /**
      * Squared distance below which a position is considered unchanged, as vanilla measures it.
      */
-    private static final double POSITION_EPSILON = 7.62939453125E-6D;
+    private static final double POSITION_EPSILON = 7.62939453125e-6d;
 
     /**
      * Squared movement below which a motion packet is not worth sending.
      */
-    private static final double MOVEMENT_EPSILON = 1.0E-7D;
+    private static final double MOVEMENT_EPSILON = 1.0e-7d;
 
     /**
      * How often an idle entity still has to send its position, in ticks.
@@ -104,13 +104,11 @@ public final class TrackingPlanner {
             // arrows always send the position, the client cannot extrapolate them
             move = movePacket(input, previous, previous.teleportDelay() + 1, previous.wasOnGround(), yRot, xRot, true, true);
         } else {
-            // Paper start - reduce allocation of Vec3 here, exactly as the region does
             final Vec3 base = previous.positionBase();
             final double dx = input.position().x - base.x;
             final double dy = input.position().y - base.y;
             final double dz = input.position().z - base.z;
             final boolean positionChanged = dx * dx + dy * dy + dz * dz >= POSITION_EPSILON;
-            // Paper end
             final boolean shouldSendPosition = positionChanged || input.tickCount() % FORCED_POS_UPDATE_PERIOD == 0;
             move = movePacket(
                 input, previous, previous.teleportDelay() + 1, previous.wasOnGround(), yRot, xRot, shouldSendPosition, shouldSendRotation);
@@ -120,7 +118,7 @@ public final class TrackingPlanner {
         if (input.needsSync() || input.trackDelta() || input.fallFlying()) {
             final Vec3 movement = input.deltaMovement();
             final double diff = movement.distanceToSqr(previous.lastSentMovement());
-            if (diff > MOVEMENT_EPSILON || diff > 0.0D && movement.lengthSqr() == 0.0D) {
+            if (diff > MOVEMENT_EPSILON || diff > 0.0d && movement.lengthSqr() == 0.0d) {
                 lastSentMovement = movement;
                 if (input.hurtingProjectile()) {
                     packets.add(new TrackingUpdate.Delivery(
@@ -296,13 +294,13 @@ public final class TrackingPlanner {
             return false;
         }
         if (input.verticalCollision()
-            && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0D
-            || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0D)) {
+            && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0d
+            || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0d)) {
             return true;
         }
         return input.horizontalCollision()
-            && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0D
-            || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0D);
+            && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0d
+            || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0d);
     }
 
     /**

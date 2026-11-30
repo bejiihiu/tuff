@@ -59,7 +59,7 @@ class TrackingSequenceTest {
      * A radius that sees the whole field, so a run has no visibility churn and the packet streams are
      * held to being identical.
      */
-    private static final double WHOLE_FIELD = 512.0D;
+    private static final double WHOLE_FIELD = 512.0d;
 
     private static AsyncComputeScheduler scheduler;
 
@@ -119,8 +119,8 @@ class TrackingSequenceTest {
     @Test
     @DisplayName("viewers joining and leaving never change what the stable ones receive")
     void churnKeepsTheStableViewersExact() throws InterruptedException {
-        final TrackingField reference = TrackingField.of(SEED + 7L, 16, 120, null, 40.0D);
-        final TrackingField candidate = TrackingField.of(SEED + 7L, 16, 120, TrackingSync.poolFor(scheduler), 40.0D);
+        final TrackingField reference = TrackingField.of(SEED + 7L, 16, 120, null, 40.0d);
+        final TrackingField candidate = TrackingField.of(SEED + 7L, 16, 120, TrackingSync.poolFor(scheduler), 40.0d);
         reference.join(12, 5L);
         reference.join(13, 11L);
         reference.join(14, 20L);
