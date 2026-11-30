@@ -48,14 +48,16 @@ sender holding only the read-only one is refused the other forms with a line tha
 
 | Permission | What it grants |
 | --- | --- |
-| `tuff.command.compute` | every form of `/tuff`: the summary, the consumer and task views, `threads`, every scheduler view, `reload`, `jfr start\|stop\|dump` and `scheduler reset` |
+| `tuff.command.compute` | every form of `/tuff`: the summary, the consumer, task and generation views, `threads`, every scheduler view, `reload`, `jfr start\|stop\|dump` and `scheduler reset` |
 | `tuff.command.scheduler` | the read-only diagnostics only: `threads`, `scheduler` and `scheduler leases\|budget\|help` |
 
 | Invocation | Action | Permission |
 | --- | --- | --- |
 | `/tuff`, `/tuff compute`, `/tuff status` | Summary | `tuff.command.compute` |
-| `/tuff compute consumers` | Per-consumer breakdown, the region relief block and its trigger, then one block each for container slot diffs, loot unpacks, pathfinding searches, entity tracking and hopper parks | `tuff.command.compute` |
+| `/tuff compute consumers` | Per-consumer breakdown, the region relief block and its trigger, then one block each for container slot diffs, loot unpacks, pathfinding searches, entity tracking, hopper parks and hopper clusters | `tuff.command.compute` |
 | `/tuff compute tasks [n]` | Running tasks and the slowest recent completions | `tuff.command.compute` |
+| `/tuff gen` | Rented chunk generation: rented/limit, queue depth, fallbacks and refusals, priority moves, cancellation counters | `tuff.command.compute` |
+| `/tuff gen digest [radius]` | Hashes a square of chunks and writes `debug/gen-digest/seed-<seed>-r<radius>.txt` for an A/B run | `tuff.command.compute` |
 | `/tuff compute reload`, `/tuff reload` | Re-read `config/tuff.yml` | `tuff.command.compute` |
 | `/tuff compute jfr start\|stop\|dump` | Flight Recorder control | `tuff.command.compute` |
 | `/tuff threads` | Thread layer summary, pools and their reasons | either permission |
@@ -80,14 +82,17 @@ rejected, failed, packets and bytes assembled off the region), the loot unpack (
 inline by reason, stale, cancelled, replayed, failed, criteria), the pathfinding pipeline (submitted,
 applied, stale, deduped, superseded, inline by reason, search percentiles, capture and apply time,
 sections copied and reused), entity tracking (captures, applied, inline by reason, awaiting, stale,
-rejected, failed, plans, packets and worker nanos) and the hopper park (parks, skipped ticks split by
-park, wake-ups by channel, refused foreign positions, hook failures). `warm-ups` are the first broadcast
+rejected, failed, plans, packets and worker nanos), the hopper park (parks, skipped ticks split by
+park, wake-ups by channel, refused foreign positions, hook failures) and the hopper clusters (clusters
+seen, simulated, refusals split by reason, applied plan ticks and mutations, member ticks saved,
+fingerprint time and checks, relief windows used, hook failures). `warm-ups` are the first broadcast
 of every open menu, where there is nothing to apply yet; they are not refusals.
 
 After those blocks it prints the overrun trigger: the registered work units, the
 regions it tracks, the open windows, the entered/exited/abandoned windows, overrun and calm bodies,
-suppressed openings, unit failures, the age of the last window and the busiest regions. With no unit
-registered the trigger still counts bodies and windows; nothing is offloaded.
+suppressed openings, unit failures, the age of the last window and the busiest regions. The server
+registers one unit, `block-entities`, so a stock server prints `1 work unit (block-entities)`; with
+every unit unregistered the trigger still counts bodies and windows and offloads nothing.
 
 `reload` sends `Reloading the compute configuration...` and then runs on the global tick thread. It reports
 the number of changes, the consumer policies applied now, the keys that take effect after a restart and
@@ -340,22 +345,31 @@ These are deliberate, with the technical reason:
 - **`queue.overflow-policy` is a default, not an override.** It applies to the `default` consumer and to
   consumers registered on the fly; `consumers.<id>.overflow-policy` and an explicit `registerConsumer`
   policy take precedence for their ids.
-- **Four built-in consumers, each registered on first use.** `container-sync` is registered by the
-  server on the first tick of the first open menu (vanilla compares every slot of every open menu every
-  tick); it runs at most half the execution capacity with a 1024-capture queue, `REJECT` and no wait
-  (see [Container slot sync](container-sync.md)). `loot-unpack` registers on the first open of a loot
-  container and runs on `LOW` at most half the capacity with a 512-roll queue and no wait (see
-  [Loot unpack](loot-unpack.md)). `pathfinding` registers on the first path a mob asks for, at thirty
-  percent of the capacity; the shipped section sets `max-queued-tasks: -1`, so only the global queue
-  bounds it, while the built-in policy it falls back to without a section bounds it at 256 (see
-  [Pathfinding](pathfinding.md)). `entity-tracking` registers on the first tracked entity tick: four
-  plans at a time, weight 0.5, a 512-plan queue, `REJECT` and a one-second wait (see
-  [Entity tracking](entity-tracking.md)). These four are the only server subsystems that submit; every
-  other id is a plugin's own. `region-relief` is registered by the engine at startup but only receives
-  relief submissions. The consumer sections in the template are limits for ids a plugin may use, and
-  `chunk-generation` and `ai-computation` are reserved ids with nothing behind them - the chunk system
-  stays on its own ordered-stream executors, see [Chunk system](chunk-system.md) for why its scheduling
-  contract does not translate to this queue.
+- **Five built-in feature consumers, each registered the first time it has work.** `container-sync` is
+  registered by the server on the first tick of the first open menu (vanilla compares every slot of
+  every open menu every tick); it runs at most half the execution capacity with a 1024-capture queue,
+  `REJECT` and no wait (see [Container slot sync](container-sync.md)). `loot-unpack` registers on the
+  first open of a loot container and runs on `LOW` at most half the capacity with a 512-roll queue and
+  no wait (see [Loot unpack](loot-unpack.md)). `pathfinding` registers on the first path a mob asks
+  for, at thirty percent of the capacity; the shipped section sets `max-queued-tasks: -1`, so only the
+  global queue bounds it, while the built-in policy it falls back to without a section bounds it at 256
+  (see [Pathfinding](pathfinding.md)). `entity-tracking` registers on the first tracked entity tick:
+  four plans at a time, weight 0.5, a 512-plan queue, `REJECT` and a one-second wait (see
+  [Entity tracking](entity-tracking.md)). `block-entities` registers on the first relief window that
+  plans a hopper cluster: at most a fifth of the capacity, weight 0.5, a 64-plan queue, `REJECT` and no
+  expiry (see [Hoppers](block-entities.md)). These five are the only feature subsystems that submit;
+  every other id is a plugin's own. `region-relief` is registered by the engine at startup but only
+  receives relief submissions.
+- **One built-in rental.** The chunk adapter registers `chunk-generation` when the first world's chunk
+  system is created and submits the body of every parallel-capable generation stage under it. The limit
+  is a consumer limit inside the compute pool, not a second processor grant: `chunk-worker` stays the
+  deduction of Moonrise's own worker pool, so the same core is never budgeted twice. Area-dependent
+  stages, the load path and every refusal stay on Moonrise; see
+  [Chunk generation rental](chunk-generation.md).
+- **`ai-computation` is a reserved id with nothing behind it.** The template's `chunk-generation` and
+  `pathfinding` sections are live policies of built-in consumers; only `ai-computation` is a limit for
+  an id a plugin may use. See [Chunk system](chunk-system.md) for why the ordered stream itself does
+  not translate to this queue.
 - **No metrics exporter.** `/tuff` prints text and `SchedulerMetrics` returns an immutable snapshot;
   there is no Prometheus/OpenMetrics endpoint. Pushing the numbers anywhere is the job of the consumer of
   that API.

@@ -20,8 +20,11 @@ flowchart LR
     end
 ```
 
-There is deliberately no edge between the two boxes. A plugin submits independent work to the compute queue;
-the chunk system keeps its own executor.
+The only edge is the generation rental: the body of a parallel-capable generation stage is submitted to the
+compute pool as the `chunk-generation` consumer, and its completion returns to the chunk scheduler's own
+state machine. Everything that makes generation correct - the stage order, the ticket priorities, the
+sub-order, the area locks, the IO and the halt sequence - stays on the Moonrise side. See
+[Chunk generation rental](chunk-generation.md).
 
 ## What the chunk executor guarantees
 
@@ -70,13 +73,19 @@ It has no stream key and no sub-order, and that difference is structural, not a 
 5. **Overflow semantics would destroy world work.** The compute queue refuses, evicts or expires work when
    it is full; those are reasonable outcomes for a cache warm-up or a speculative computation. A dropped
    chunk generation or an expired status task is not. The chunk system throttles by in-flight chunks and
-   has its own backpressure; the compute queue's policies cannot replace it.
+   has its own backpressure; the compute queue's policies cannot replace it. This is why the rental submits
+   with queue expiry off and hands a refused or cancelled stage back to Moonrise instead of dropping it.
 
 ## What is done instead
 
-- **The chunk system keeps its executors.** Generation, loading, IO, compression and saving stay on the
-  Moonrise worker and IO pools. No chunk progression task is submitted to the compute scheduler in this
-  build, and the engine does not wrap or proxy the chunk system's queues.
+- **The chunk system keeps its executors and its ordering.** Loading, IO, compression, saving and every
+  area-dependent stage stay on the Moonrise worker and IO pools. What the rental moves is one body per
+  parallel-capable generation stage: `ChunkTaskScheduler.parallelGenExecutor` submits it under the
+  `chunk-generation` consumer, Moonrise still owns the stage order, the ticket priorities, the sub-order
+  and the completion. The engine does not wrap or proxy Moonrise's queues and cannot reorder them - the
+  rental has no stream key, and the arity of `createTask` decides what may be rented. See
+  [Chunk generation rental](chunk-generation.md) for the discriminator, the cancellation gate, the
+  queue move, the Moonrise fallback and the drain.
 
 - **The compute engine is used for independent work around the chunk system.** The safe pattern is the same
   as for any other consumer: capture a snapshot on the owning thread, compute from the snapshot on a
@@ -84,12 +93,11 @@ It has no stream key and no sub-order, and that difference is structural, not a 
   happens on the region or entity that owns it. The task must not call `join()` on a chunk future, take a
   chunk ticket, or assume any chunk stream order.
 
-- **Registration and observation are the only possible boundary.** The engine's public surface is consumer
-  registration plus its own metrics and JFR; it does not observe another executor's queues. A chunk-system
-  integration could therefore register an id for work it actually submits through the scheduler and be
-  visible in those snapshots. It could not make Moonrise's internal queue visible, and it could not reorder
-  it. No chunk-system consumer is part of this build: nothing from the chunk system is registered, and
-  nothing is submitted.
+- **Registration and observation are the only general boundary.** The engine's public surface is consumer
+  registration plus its own metrics and JFR; it does not observe another executor's queues. The one
+  integration that exists is the rental, and it is deliberately narrow: its consumer appears in the
+  snapshots like any other, while Moonrise's internal queue stays invisible to the engine. There is no
+  general chunk-system consumer and no way to submit a chunk stream through the public API.
 
 If chunk work ever needs to share the compute engine's accounting, the ordered executor must remain the
 authority for ordering and shutdown. The compute pool can run leaf computations that have no stream order

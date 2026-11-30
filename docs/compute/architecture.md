@@ -22,11 +22,14 @@ flowchart LR
 
 One engine owns exactly one queue, one worker pool and one metrics collector. Consumers are just ids with
 policies; they do not own threads. The engine registers the `default` consumer, the `region-relief`
-consumer and every configured override at start. Four server subsystems register their own consumer on
-first use: the container slot diff (`container-sync`, on the first tick of the first open menu), the
-loot unpack (`loot-unpack`, on the first open of a loot container), the path search (`pathfinding`, on
-the first path a mob asks for) and entity tracking (`entity-tracking`, on the first tracked entity
-tick). Every other id is a plugin's own.
+consumer and every configured override at start. Five server subsystems register their own consumer the
+first time they have work: the container slot diff (`container-sync`, on the first tick of the first open
+menu), the loot unpack (`loot-unpack`, on the first open of a loot container), the path search
+(`pathfinding`, on the first path a mob asks for), entity tracking (`entity-tracking`, on the first
+tracked entity tick) and the hopper cluster planner (`block-entities`, on the first relief window that
+plans a cluster). The chunk adapter adds one more, `chunk-generation`, when the first chunk system is
+created: it submits the body of a parallel-capable generation stage and leaves ordering, area locks and
+shutdown to Moonrise. Every other id is a plugin's own.
 
 | Component | Responsibility | Source |
 | --- | --- | --- |
@@ -377,6 +380,10 @@ usable   = ceiling - region - chunk - io - reserve - critical
 The critical reserve is the part of the critical lanes' guaranteed minimum that the deductions did not
 already cover — today the network minimum, because region threads are already deducted. It is subtracted on
 top of `reserve` and never handed to a shared pool.
+
+The generation rental does not add a lane: a rented generation body is a task inside the compute pool's
+existing grant, so `chunk-worker` stays a deduction of what Moonrise's own pool holds and the same core is
+never budgeted twice. See [Chunk generation rental](chunk-generation.md).
 
 The engine never subtracts region, chunk or IO threads itself; doing both would charge a lane twice and
 leave the pool with far fewer workers than the administrator asked for. The server applies the resolved

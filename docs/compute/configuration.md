@@ -207,8 +207,8 @@ the engine's startup snapshot, so it needs a restart.
 ### Shipped consumer sections
 
 The template carries three sections: `chunk-generation` (`0.60`), `pathfinding` (`0.30`) and
-`ai-computation` (`0.20`). Only `pathfinding` belongs to a built-in consumer. The server ships four
-built-in consumers and registers each on first use:
+`ai-computation` (`0.20`). The first two belong to built-in consumers. The server ships five feature
+consumers and registers each the first time it has work:
 
 | Consumer | Limit | Queue | Overflow | Max wait | Registered on |
 | --- | --- | --- | --- | --- | --- |
@@ -216,22 +216,31 @@ built-in consumers and registers each on first use:
 | `loot-unpack` | `0.5` of the capacity | `512` | `reject` | none | the first open of a loot container |
 | `pathfinding` | `0.30` of the capacity | `-1` (template) / `256` (built-in) | `reject` | none | the first path a mob asks for |
 | `entity-tracking` | `4` tasks | `512` | `reject` | `1` s | the first tracked entity tick |
+| `block-entities` | `0.20` of the capacity | `64` | `reject` | none | the first relief window that plans a hopper cluster |
+
+The chunk adapter adds one more id when the first world's chunk system is created. It is not a
+feature consumer; it is the generation rental:
+
+- **`chunk-generation`** - `0.60` of the capacity in the template, `max(1, Moonrise workers)` when the
+  section is absent, only the global queue bound, `reject`, no expiry. It bounds how many
+  parallel-capable generation stages may rent a compute worker at the same time; a refused
+  submission falls back to Moonrise's own queue instead of being lost. See
+  [Chunk generation rental](chunk-generation.md).
 
 The `pathfinding` row has two queue bounds on purpose: the shipped section sets
 `max-queued-tasks: -1`, which leaves the queue bounded only by the global `queue.capacity`, while the
 built-in policy used when the section is absent bounds it at 256. Either way a refused search runs
 inline. See [Pathfinding](pathfinding.md).
 
-Only `pathfinding` has a section in the template. The other three run on the built-in policy above; a
-`consumers.<id>` section for one of them tunes it instead of creating it, and every key it does not set
-is inherited from `default`.
+Only `pathfinding` and `chunk-generation` have sections in the template. The other four feature
+consumers run on the built-in policy above; a `consumers.<id>` section for one of them tunes it
+instead of creating it, and every key it does not set is inherited from `default`.
 
-`chunk-generation` and `ai-computation` are **reserved limits**, not integrations: nothing on a stock
-server submits under those ids (the chunk system keeps its own ordered-stream executors, see
-[Chunk system](chunk-system.md)). The engine registers every configured override at start, so both ids
-appear in `/tuff compute consumers` with zero counters from the moment the server is up, and a plugin
-that chooses one of those ids inherits the section. A section nobody uses costs nothing and can be
-deleted; treat the two ids as limits to copy, rename or remove.
+`ai-computation` is a **reserved limit**, not an integration: nothing on a stock server submits under
+that id. The engine registers every configured override at start, so the id appears in
+`/tuff compute consumers` with zero counters from the moment the server is up, and a plugin that
+chooses it inherits the section. A section nobody uses costs nothing and can be deleted; treat the id
+as a limit to copy, rename or remove.
 
 One consumer is registered by the engine itself: **`region-relief`**, the path an overloaded region uses to
 shed pure computation. It is always at `NORMAL` priority, only for `GENERAL` and `CUSTOM` tasks, and its
@@ -403,8 +412,8 @@ async-compute:
 ```
 
 `max-threads` caps growth independently of the budget, and adaptive growth is bounded by it. The weights
-only matter while both consumers have queued work. `chunk-generation` and `pathfinding` here are the example
-ids from the template, not built-in integrations.
+only matter while both consumers have queued work. `chunk-generation` and `pathfinding` are both built-in
+here: the first bounds rented generation stages, the second bounds path searches.
 
 ### Background-only pool (fixed size, work is disposable)
 

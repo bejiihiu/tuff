@@ -51,6 +51,8 @@ untouched. Our own patches are appended after Folia's:
 | `tuff-server/minecraft-patches/features/0023-Tuff-compute-the-entity-tracking-update-off-the-regi.patch` | NMS | the tracker applies the previous plan, captures the tick's state and sends the planned packets from the region (see [entity-tracking.md](compute/entity-tracking.md)) |
 | `tuff-server/minecraft-patches/features/0024-Tuff-skip-physics-events-and-memo-wire-reads.patch` | NMS | `BlockPhysicsEvent` is not built without a listener, a neighbour cascade memoises its reads, and cross-region drops are counted (see [redstone.md](compute/redstone.md)) |
 | `tuff-server/minecraft-patches/features/0025-Tuff-count-map-band-colours-without-a-multiset.patch` | NMS | `MapItem.update` tallies a band's colours in fixed arrays instead of a multiset per pixel (see [map-colour.md](compute/map-colour.md)) |
+| `tuff-server/minecraft-patches/features/0026-Tuff-rent-chunk-generation-threads-from-compute.patch` | NMS | the generation executor becomes the rental adapter: a parallel-capable stage body is submitted to compute and falls back to Moonrise's queue, and the rental is drained before the engine stops (see [chunk-generation.md](compute/chunk-generation.md)) |
+| `tuff-server/minecraft-patches/features/0027-Tuff-simulate-hopper-clusters-from-a-region-relief-w.patch` | NMS | the region data keeps a per-position block entity epoch and watched set, and a hopper tick consults the cluster timeline the relief unit planned (see [block-entities.md](compute/block-entities.md)) |
 
 ## Before you start
 

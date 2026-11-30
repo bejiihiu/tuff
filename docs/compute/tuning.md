@@ -103,10 +103,11 @@ thread.
 - `async-compute.relief.reserved-cores` (default `1`) is what tick pressure may not take, so the relief
   consumer has somewhere to run even while regions lag. With automatic sizing, raising it raises the
   pool's budget floor by the same amount.
-- The automatic trigger opens a window after consecutive overruns, but **no work unit ships with the
-  server**: with nothing registered a window only moves counters. On a stock server the relief counters
-  stay at zero until a subsystem or a plugin submits; once they move, a high `inlineFallbacks` share means
-  the consumer policy or the queue wait is too tight, not that relief is off.
+- The automatic trigger opens a window after consecutive overruns. One work unit ships: `block-entities`
+  plans hopper clusters while the window is open, so on a stock server the relief counters move only on a
+  region that actually overruns and only while a window is open. Other subsystems still need a unit of
+  their own; a high `inlineFallbacks` share means the consumer policy or the queue wait is too tight, not
+  that relief is off.
 
 Sizing consequence: on a two- or four-core box the budget often sits at the floor, so tick pressure has
 nothing to yield and relief has only the floor to run on. Protect the tick thread with `min-threads` and
@@ -116,16 +117,18 @@ the lane, not with a reserve the machine does not have.
 
 Only the keys a preset changes are shown; where a shipped default is repeated it is there for
 readability and can be omitted. Consumer ids such as `my-plugin` are placeholders: replace them with the
-ids your plugins use. The server registers four built-in consumers on its own - `container-sync` (half
-the capacity, a 1024-capture queue, no wait), `loot-unpack` (half the capacity, a 512-roll queue, no
-wait), `pathfinding` (thirty percent, queue shape from its template section) and `entity-tracking`
-(four plans at a time, a 512-plan queue, a one-second wait) - so a `consumers.<id>` section for one of
-those tunes it rather than creating it. Only `pathfinding` has a section in the shipped template; the
-other three run on their built-in policy until a section is added. A `max-threads` ceiling above the
-budget never binds while `threads: -1`; keep it at the budget as a
-guard. Only a fixed `threads` can go above the live budget, and it does so by skipping the live budget
-entirely. Any `lanes.*` change needs a restart; consumer policies are the only keys a reload applies to
-an already registered consumer, together with `queue.overflow-policy` where it feeds them.
+ids your plugins use. The server registers five built-in feature consumers on its own - `container-sync`
+(half the capacity, a 1024-capture queue, no wait), `loot-unpack` (half the capacity, a 512-roll queue, no
+wait), `pathfinding` (thirty percent, queue shape from its template section), `entity-tracking` (four plans
+at a time, a 512-plan queue, a one-second wait) and `block-entities` (a fifth of the capacity, a 64-plan
+queue, no expiry, only inside a relief window) - so a `consumers.<id>` section for one of those tunes it
+rather than creating it. Only `pathfinding` has a section in the shipped template; the other four run on
+their built-in policy until a section is added. The chunk adapter also registers `chunk-generation` when the
+first world's chunk system is created; its template section is the live policy for rented generation stages.
+A `max-threads` ceiling above the budget never binds while `threads: -1`; keep it at the budget as a guard.
+Only a fixed `threads` can go above the live budget, and it does so by skipping the live budget entirely. Any
+`lanes.*` change needs a restart; consumer policies are the only keys a reload applies to an already
+registered consumer, together with `queue.overflow-policy` where it feeds them.
 
 ### Small VPS or home server (2–4 cores)
 
@@ -257,10 +260,12 @@ can spend on the pool.
 
 - **Pre-generated:** the large-server preset above is a safe starting point. `max-threads` can sit at the
   budget ceiling and the adaptive controller can find the live limit.
-- **Generating on the fly:** keep `max-threads` at or below the budget and leave chunk generation its
-  headroom. Put speculative prefetch on `LOW` (virtual lane) and keep the spill triggers loose enough that
-  only old work escapes. Use a
-  shorter `max-queue-wait-seconds` (30–60) so stale generation requests do not run after the player moved.
+- **Generating on the fly:** the compute budget is shared with chunk generation - parallel-capable generation
+  stages rent workers from this pool under `consumers.chunk-generation`. Keep `max-threads` at or below the
+  budget, keep that section bounded (an absolute number is easier to reason about than a share), and put
+  speculative prefetch on `LOW` (virtual lane) with spill triggers loose enough that only old work escapes.
+  Use a shorter `max-queue-wait-seconds` (30–60) for plugin requests so stale ones do not run after the
+  player moved; a rented generation stage never expires - a refused one falls back to Moonrise's queue.
 
 ### Heavy plugins, webhooks and database access
 

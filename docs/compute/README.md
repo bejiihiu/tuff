@@ -50,8 +50,8 @@ only read it.
 
 | Topic | What it means for you |
 | --- | --- |
-| Built-in consumers | Four, each registered on first use. `container-sync` on the first tick of the first open menu, at most half the execution capacity with a 1024-capture queue (see [Container slot sync](container-sync.md)); `loot-unpack` on the first open of a loot container, at most half the capacity with a 512-roll queue (see [Loot unpack](loot-unpack.md)); `pathfinding` on the first path a mob asks for, at most thirty percent (see [Pathfinding](pathfinding.md)); `entity-tracking` on the first tracked entity tick, one plan per entity, four at a time, a 512-plan queue and a one-second wait (see [Entity tracking](entity-tracking.md)). All four refuse overflow. The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server, and chunk generation stays on its own ordered-stream executors (see [Chunk system](chunk-system.md)) |
-| Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
+| Built-in consumers | Five, each registered the first time it has work. `container-sync` on the first tick of the first open menu, at most half the execution capacity with a 1024-capture queue (see [Container slot sync](container-sync.md)); `loot-unpack` on the first open of a loot container, at most half the capacity with a 512-roll queue (see [Loot unpack](loot-unpack.md)); `pathfinding` on the first path a mob asks for, at most thirty percent (see [Pathfinding](pathfinding.md)); `entity-tracking` on the first tracked entity tick, one plan per entity, four at a time, a 512-plan queue and a one-second wait (see [Entity tracking](entity-tracking.md)); `block-entities` on the first relief window that plans a hopper cluster, at most a fifth of the capacity, weight 0.5, a 64-plan queue and no expiry (see [Hoppers](block-entities.md)). All five refuse overflow, and none is a reservation. Separately, the chunk adapter registers `chunk-generation` when the first world's chunk system is created and uses it to bound how many parallel generation stages rent a compute worker: the template sets `0.60` of the capacity, the built-in fallback is `max(1, Moonrise workers)` (see [Chunk generation rental](chunk-generation.md)). `consumers.ai-computation` stays a **reserved limit**: nothing on a stock server submits under that id |
+| Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs. One work unit ships: the hopper cluster planner (`block-entities`) captures clusters of the overrunning region and applies their timelines back on the region. With every unit unregistered a window only moves counters, see [Region relief](region-relief.md) |
 
 `/tuff` reports the engine state and controls its JFR recording.
 
@@ -87,6 +87,7 @@ by default. It works from the console and from players.
 | `/tuff`, `/tuff compute`, `/tuff status` | Engine summary: state, platform and virtual lane lines, queue, task counters, throughput, wait/execution averages, CPU, startup settings, recipe cache counters and redstone counters |
 | `/tuff compute consumers` | Per-consumer policy, active/queued tasks, counters and latency, plus the relief, container, loot, pathfinding, tracking, hopper and trigger blocks |
 | `/tuff compute tasks [n]` | Running tasks and the slowest recent completions |
+| `/tuff gen` | Rented generation against the `chunk-generation` limit, queue depth, fallback and refusal counters, priority moves, and the two cancellation counters. `/tuff gen digest [radius]` hashes a square of chunks for an A/B comparison |
 | `/tuff compute reload`, `/tuff reload` | Re-reads `config/tuff.yml`, applies consumer policies, lists deferred keys and validation problems |
 | `/tuff compute jfr start\|stop\|dump` | Controls a JFR recording with the `tuff.compute` events |
 
@@ -120,7 +121,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
 - [Pathfinding](pathfinding.md) - how a mob's path search moves to a worker: the section snapshot, the mob
   profile, which requests stay on the region, what changes for a goal, and the parity gates.
 - [Hoppers](block-entities.md) - the park of a hopper whose tick is a provable no-op, what wakes it, the
-  rule that keeps a hopper out of another region's containers, and the counters.
+  rule that keeps a hopper out of another region's containers, the cluster timeline a relief window can
+  plan, and the counters.
 - [Redstone at region borders](redstone.md) - the physics event that is no longer built for nobody, the reads
   a cascade remembers, the neighbour updates a region refuses, and the counters that make them visible.
 - [Entity tracking](entity-tracking.md) - how the per-tick update of a tracked entity is planned on a
@@ -134,8 +136,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
 - [Operations](operations.md) — command, logs, metrics, JFR recordings, benchmarks, tuning, known limitations.
 - [Benchmarks](benchmarks.md) — JMH numbers for the submission path, dispatch, strategies, cancellation,
   lifecycle and idle latency, with the harness caveats.
-- [Chunk system](chunk-system.md) — why the chunk system's ordered streams stay on their own executors and
-  what would break if its tasks were moved onto this queue.
+- [Chunk system](chunk-system.md) — what the chunk system's ordered streams guarantee, which stage bodies may
+  rent a compute worker instead, and what would break if the whole stream moved onto this queue.
 - [Chunk generation rental](chunk-generation.md) — which generation stages may run on a rented compute
   worker, the arity discriminator that keeps area-dependent stages on Moonrise, the cancellation gate,
   the queue move and the digest harness.

@@ -96,9 +96,10 @@ Tuff has a shared compute scheduler for CPU-bound work: priorities with aging, p
 fair-share weights, a bounded queue, a virtual-thread lane for blocking work, metrics and JFR.
 Plugins reach it through `TuffCompute` and hand results back to the owning region with `ComputeHandoff`; the
 configuration lives in `config/tuff.yml`. The engine is not a switch: it starts with the server and every
-key in its section is a limit. The chunk system keeps its own ordered-stream executors —
-see [why](docs/compute/chunk-system.md). Start with [`docs/compute/`](docs/compute/README.md) and the
-server presets in [`tuning.md`](docs/compute/tuning.md).
+key in its section is a limit. Chunk generation uses it too: the body of a parallel-capable generation
+stage rents a compute worker, while area-dependent stages and all ordering stay on Moonrise — see
+[the rental](docs/compute/chunk-generation.md) and [the boundary](docs/compute/chunk-system.md). Start with
+[`docs/compute/`](docs/compute/README.md) and the server presets in [`tuning.md`](docs/compute/tuning.md).
 
 ## Thread management (UTMI)
 

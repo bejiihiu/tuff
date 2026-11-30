@@ -126,11 +126,16 @@ Consequences worth knowing:
 
 ## Configuration
 
-None. The feature is on, and the numbers it reads are the ones a server already has:
+The park has no key: it is on, and the numbers it reads are the ones a server already has:
 `ticks-per.hopper-transfer` and `ticks-per.hopper-check` from `spigot.yml`, through the same
 `SpigotWorldConfig` the vanilla tick reads. The park does not touch `hopper-amount`,
 `hopper-can-load-chunks` or the Paper hopper settings: `hopper-can-load-chunks: true` is handled by the
 region rule, which refuses the foreign position either way.
+
+The cluster planner has one knob and no switch: a `consumers.block-entities` section in `config/tuff.yml`
+overrides its built-in policy (a fifth of the execution capacity, weight 0.5, 64 queued plans, `REJECT`
+overflow and no expiry). It cannot be turned off from the configuration; the trigger opens windows and the
+unit plans inside them.
 
 ## Observability
 
@@ -144,12 +149,12 @@ region rule, which refuses the foreign position either way.
 `tick(s) skipped` split by park is the size of the win: a farm of full hoppers over full chests should
 show almost every tick skipped, a working chain almost none. The tick a hopper enters a park on is
 counted in both numbers, so `tick(s) skipped` is the real total and not the total minus `park(s)`.
-`wake-up(s)` breaks down by what moved - the hopper's own slots, the source, the destination, redstone,
-an item that landed in it, a tick gap, a contents re-read or a rule that changed - and a wake that keeps
-firing means the park is churning instead of sleeping. `foreign position(s) refused` counts positions a
-hopper was not allowed to look at: the count is of refusals, so a position in another region counts
-whether or not a container is actually there, and anything above zero on a single-region server is a
-bug.
+`wake-up(s)` breaks down by what moved - the hopper's own slots, the source, the destination, a
+cooldown, a redstone-disabled hopper, an item that landed in it, a tick gap, a contents re-read or a rule
+that changed - and a wake that keeps firing means the park is churning instead of sleeping.
+`foreign position(s) refused` counts positions a hopper was not allowed to look at: the count is of
+refusals, so a position in another region counts whether or not a container is actually there, and
+anything above zero on a single-region server is a bug.
 
 For the cluster line, `cluster(s) seen` is what discovery built, `simulated` is how many produced a
 plan, and `refused` is split by the reasons above. `plan tick(s)` counts applied offsets and
@@ -214,14 +219,23 @@ replayed; a plan is dropped as a whole on a fingerprint mismatch.
 
 The planner is a real `ReliefUnit` on the region relief trigger, the first registered work unit. The
 trigger opens a window when a region keeps overrunning; the unit captures the clusters of that region
-and submits their horizons under the `block-entities` consumer at `NORMAL` priority. While a plan is
+and submits their horizons under the `block-entities` consumer at `NORMAL` priority, with at most a fifth
+of the execution capacity, weight 0.5, 64 queued plans, `REJECT` overflow and no expiry. While a plan is
 computed the cluster is frozen, and one offset is applied per region tick afterwards; a new plan is
 captured when the horizon runs out and the window is still open.
+
+The production guarantee is parity at the end of the horizon, not tick by tick: a submitted plan cannot
+come back before the next tick, and a frozen cluster skips its member bodies until it does. The parity
+suite is synchronous, so it can compare every tick - that is a property of the test submitter, not a
+promise of the server.
 
 A calm region does not capture a cluster at all. Computing a horizon on the region would cost more
 than the vanilla tick it replaces, and there is no relief to spend it on: the path is a way to shed
 work when a region is behind, not a second implementation that runs all the time. Closing the window
 stops new captures; work already submitted is still applied after its own fingerprint check.
+
+Only the timeline is gated by the window. The park above is independent of it and runs on every tick of
+every hopper it admits, whether or not any region ever overruns.
 
 ## Durability and the inline reasons
 
@@ -235,7 +249,7 @@ a foreign region or border (foreign), a plugin listener (plugin), a loot table (
 above one (hopper check), a member that stopped ticking or a removed block entity (chunk unload), a
 rebuilt region (region), a comparator or observer (observed), a shape that is not a block-container
 transfer (ineligible), the size budget (budget), an item precondition (apply mismatch) and a missing
-engine (no engine).
+engine or a refused submission (no engine).
 
 Furnaces and brewing stands stay on the vanilla body. Their tick has three unconditional Bukkit
 events, a block update for `LIT` or `HAS_BOTTLE`, item drops on remainders and a loot context for the
