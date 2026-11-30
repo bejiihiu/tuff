@@ -93,11 +93,17 @@ final class RentedPrioritisedTask implements PrioritisedExecutor.PrioritisedTask
             return false;
         }
         if (this.rent && this.owner.canRent()) {
-            final @Nullable ComputeTaskHandle<Boolean> rented =
-                this.owner.enqueueRented(this.gated, this.priority, this::requeueAfterEngineCancellation);
-            if (rented != null) {
-                this.handle = rented;
-                return true;
+            // the monitor pairs this submission with handBack(): the drain must never see a task in
+            // the accepted set before its handle exists, or it would settle a task it cannot reach
+            synchronized (this) {
+                this.owner.acceptedQueued(this);
+                final @Nullable ComputeTaskHandle<Boolean> rented =
+                    this.owner.enqueueRented(this.gated, this.priority, this::requeueAfterEngineCancellation);
+                if (rented != null) {
+                    this.handle = rented;
+                    return true;
+                }
+                this.owner.acceptedSettled(this);
             }
         }
         this.delegate();
@@ -114,6 +120,7 @@ final class RentedPrioritisedTask implements PrioritisedExecutor.PrioritisedTask
         if (!this.claimed.compareAndSet(false, true)) {
             return false;
         }
+        this.owner.acceptedSettled(this);
         // the gate already guarantees the body never runs; cancelling the engine side is best effort
         // and only frees the queue slot earlier
         final @Nullable ComputeTaskHandle<Boolean> rented = this.handle;
@@ -133,6 +140,7 @@ final class RentedPrioritisedTask implements PrioritisedExecutor.PrioritisedTask
         if (!this.claimed.compareAndSet(false, true)) {
             return false;
         }
+        this.owner.acceptedSettled(this);
         this.owner.bodyStarted();
         try {
             this.body.run();
@@ -278,14 +286,48 @@ final class RentedPrioritisedTask implements PrioritisedExecutor.PrioritisedTask
      */
     private void runGated() {
         if (!this.claimed.compareAndSet(false, true)) {
+            this.owner.acceptedSettled(this);
             this.owner.startedAfterCancel();
             return;
         }
+        this.owner.acceptedSettled(this);
         this.owner.bodyStarted();
         try {
             this.body.run();
         } finally {
             this.owner.bodyFinished();
+        }
+    }
+
+    /**
+     * Puts this task back on Moonrise's queue while it is still waiting in the engine queue.
+     *
+     * <p>The shutdown drain calls this for every accepted submission it did not manage to wait for.
+     * A cancellation of a queued engine task completes the handle's future, and the adapter's
+     * completion handler is what re-queues the body - the same path a dropped engine takes. A task
+     * that started in the meantime loses the hand-back and keeps running, which is exactly the gate's
+     * rule.
+     *
+     * @return {@code true} if the engine still owned the queued task and was asked to drop it
+     */
+    boolean handBack() {
+        if (this.claimed.get()) {
+            this.owner.acceptedSettled(this);
+            return false;
+        }
+        synchronized (this) {
+            final @Nullable ComputeTaskHandle<Boolean> rented = this.handle;
+            if (rented == null) {
+                // queue() still holds the monitor, so the submission has not happened yet; it stays
+                // in the set and the drain reports the gap instead of pretending the task is gone
+                return false;
+            }
+            if (!rented.cancel()) {
+                // it started or the engine already dropped it; the wrapper or the completion settles
+                this.owner.acceptedSettled(this);
+                return false;
+            }
+            return true;
         }
     }
 
@@ -297,6 +339,7 @@ final class RentedPrioritisedTask implements PrioritisedExecutor.PrioritisedTask
      * generation task, neighbours would still wait for it and the save would never see the chunk.
      */
     private void requeueAfterEngineCancellation() {
+        this.owner.acceptedSettled(this);
         if (this.claimed.get()) {
             return;
         }

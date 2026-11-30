@@ -33,9 +33,34 @@ public final class ChunkGenReport {
             + "  priority moves: " + stats.priorityMoves());
         lines.add("cancelled before start: " + stats.cancelledBeforeStart()
             + "  started after cancel: " + stats.startedAfterCancel()
-            + (stats.rentsAnything()
-                ? ""
-                : "  (nothing rented yet: no generation stage has been submitted)"));
+            + refusalNote(stats));
         return List.copyOf(lines);
+    }
+
+    /**
+     * Explains why the rental line shows no rented body, without guessing the cause.
+     *
+     * <p>"Nothing was submitted" and "every submission was refused" look identical in the rented
+     * counter, and they mean different things to an operator: the first is a server that has not
+     * generated anything yet, the second is a rental that is not taking the work it was offered.
+     *
+     * @param stats snapshot to explain
+     * @return the suffix of the third line, empty when work is renting
+     */
+    private static String refusalNote(final ChunkGenStats stats) {
+        if (stats.rentsAnything()) {
+            return "";
+        }
+        if (stats.rejected() > 0L) {
+            return "  (" + stats.rejected() + " submission(s) refused, those stages went to Moonrise)";
+        }
+        if (stats.degraded() > 0L) {
+            return "  (no stage is renting: " + stats.degraded()
+                + " task(s) came back from the engine to Moonrise)";
+        }
+        if (stats.fallback() > 0L) {
+            return "  (no stage is renting: every stage so far stays on Moonrise)";
+        }
+        return "  (nothing rented yet: no generation stage has been submitted)";
     }
 }
