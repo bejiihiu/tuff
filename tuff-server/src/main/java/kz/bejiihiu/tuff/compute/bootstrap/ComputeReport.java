@@ -11,6 +11,8 @@ import kz.bejiihiu.tuff.async.blockentity.HopperParkMetrics;
 import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
 import kz.bejiihiu.tuff.async.loot.LootUnpack;
 import kz.bejiihiu.tuff.async.paths.PathfindingSync;
+import kz.bejiihiu.tuff.async.redstone.RedstoneMetrics;
+import kz.bejiihiu.tuff.async.tracking.TrackingSync;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeConsumer;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -69,7 +71,10 @@ public final class ComputeReport {
     public static List<String> overview(final ComputeStatus status) {
         final @Nullable AsyncComputeScheduler scheduler = status.engine().orElse(null);
         if (scheduler == null) {
-            return unavailable(status);
+            // the redstone counters do not depend on the compute engine, so they still print when it failed
+            final List<String> lines = new ArrayList<>(unavailable(status));
+            lines.addAll(RedstoneMetrics.reportLines());
+            return List.copyOf(lines);
         }
         final SchedulerMetrics metrics = scheduler.metrics();
         final ComputeSettings settings = scheduler.settings();
@@ -102,6 +107,9 @@ public final class ComputeReport {
         // recipe counters belong to the same "what is this server doing" answer, and they are the only
         // proof that the lookup cache is on the hot path instead of being a configuration promise
         lines.addAll(RecipeCaches.snapshot().lines());
+        // redstone answers the same "what is this server doing" question, and the counters are the only way
+        // to see the updates Folia refuses at a region border
+        lines.addAll(RedstoneMetrics.reportLines());
         return List.copyOf(lines);
     }
 
@@ -167,6 +175,7 @@ public final class ComputeReport {
         lines.addAll(ContainerSlotSync.reportLines());
         lines.addAll(LootUnpack.reportLines());
         lines.addAll(PathfindingSync.reportLines());
+        lines.addAll(TrackingSync.reportLines());
         lines.addAll(HopperParkMetrics.reportLines());
         trigger.ifPresent(snapshot -> lines.addAll(describeTrigger(snapshot)));
         return List.copyOf(lines);

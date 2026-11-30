@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Mon, 30 Nov 2026 06:02:55 +0500
+Subject: [PATCH] Tuff: skip physics events and memo wire reads
+
+
+diff --git a/alternate/current/wire/LevelHelper.java b/alternate/current/wire/LevelHelper.java
+index dd533953f33aacfc91a8acad6c9a9d601df0bd86..f29fe757fa2bb09107c5a02c2d10dd4f6851df7d 100644
+--- a/alternate/current/wire/LevelHelper.java
++++ b/alternate/current/wire/LevelHelper.java
+@@ -45,6 +45,8 @@ class LevelHelper {
+             return false;
+         }
+ 
++        kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.publishWrite(level.getCurrentWorldData(), pos, state); // Tuff - read memo: this write is invisible to Level.setBlock
++
+         // notify clients of the BlockState change
+         level.getChunkSource().blockChanged(pos);
+         // mark the chunk for saving
+diff --git a/io/papermc/paper/redstone/RedstoneWireTurbo.java b/io/papermc/paper/redstone/RedstoneWireTurbo.java
+index 4520eabef8eb5e5ae7daf53476cea7f18908db53..0e66bb8779a827fa359474d7522c35cb96308be0 100644
+--- a/io/papermc/paper/redstone/RedstoneWireTurbo.java
++++ b/io/papermc/paper/redstone/RedstoneWireTurbo.java
+@@ -624,6 +624,7 @@ public final class RedstoneWireTurbo {
+             for (UpdateNode upd : thisLayer) {
+                 // Folia start - thread check redstone updates
+                 if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(worldIn, upd.self, 24)) {
++                    kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.crossRegionDrop(worldIn, upd.self, "wire walk"); // Tuff - the skipped node used to be silent
+                     continue;
+                 }
+                 // Folia end - thread check redstone updates
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index 342c8838b1fadebe5a6927a280002bc2764022a3..79354cc18d3e11102cfb84ea09c9b76e24483d53 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -458,6 +458,7 @@ public final class RegionizedWorldData {
+     // Redstone
+     public final alternate.current.wire.WireHandler wireHandler;
+     public final io.papermc.paper.redstone.RedstoneWireTurbo turbo;
++    public final kz.bejiihiu.tuff.async.redstone.RedstoneRegionState tuffRedstone = new kz.bejiihiu.tuff.async.redstone.RedstoneRegionState(); // Tuff - cascade read memo and drop log, region-local
+     // Environment attribute system
+     public Reference2ObjectOpenHashMap<EnvironmentAttribute<?>, EnvironmentAttributeSystem.ValueSampler<?>> attributeSamplers;
+ 
+diff --git a/net/minecraft/world/level/Level.java b/net/minecraft/world/level/Level.java
+index 4d57a9b149f731b6c005385da54b975490a93b49..a4b0273a52893496ce2f3d5369b35be193014157 100644
+--- a/net/minecraft/world/level/Level.java
++++ b/net/minecraft/world/level/Level.java
+@@ -1122,7 +1122,8 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+             return false;
+         }
+ 
+-        BlockState newState = this.getBlockState(pos);
++        BlockState newState = chunk.getBlockState(pos); // Tuff - read memo: the same value this.getBlockState(pos) would answer, published below
++        kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.publishWrite(worldData, pos, newState); // Tuff - read memo: a later read in this cascade has to see this write
+         /* // CraftBukkit
+         if (newState == blockState) {
+             if (oldState != newState) {
+@@ -1346,19 +1347,34 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+     @Override
+     public BlockState getBlockState(final BlockPos pos) {
+         // CraftBukkit start - tree generation
+-        if (this.getCurrentWorldData().captureTreeGeneration) { // Folia - region threading
++        final io.papermc.paper.threadedregions.RegionizedWorldData tuffWorldData = this.getCurrentWorldData(); // Tuff - read memo needs the region data once
++        if (tuffWorldData.captureTreeGeneration) { // Folia - region threading
+             CraftBlockState previous = this.getCurrentWorldData().capturedBlockStates.get(pos); // Paper // Folia - region threading
+             if (previous != null) {
+                 return previous.getHandle();
+             }
+         }
+         // CraftBukkit end
++        // Tuff start - one cascade remembers its reads; outside a cascade this is one null check
++        final kz.bejiihiu.tuff.async.redstone.RedstoneRegionState tuffRedstone =
++            kz.bejiihiu.tuff.async.redstone.RedstoneRegionState.of(tuffWorldData);
++        if (tuffRedstone != null) {
++            final BlockState tuffCached = tuffRedstone.readMemo(pos);
++            if (tuffCached != null) {
++                return tuffCached;
++            }
++        }
++        // Tuff end - one cascade remembers its reads; outside a cascade this is one null check
+         if (!this.isInValidBounds(pos)) {
+             return Blocks.VOID_AIR.defaultBlockState();
+         }
+ 
+         ChunkAccess chunk = this.getChunk(pos.getX() >> 4, pos.getZ() >> 4, ChunkStatus.FULL, true); // Paper - manually inline to reduce hops and avoid unnecessary null check to reduce total byte code size, this should never return null and if it does we will see it the next line but the real stack trace will matter in the chunk engine
+-        return chunk.getBlockState(pos);
++        final BlockState tuffState = chunk.getBlockState(pos); // Tuff - read memo
++        if (tuffRedstone != null) {
++            tuffRedstone.rememberRead(this, pos, tuffState); // Tuff - read memo: only a chunk this region owns
++        }
++        return tuffState;
+     }
+ 
+     @Override
+@@ -2143,16 +2159,24 @@ public abstract class Level implements LevelAccessor, AutoCloseable, ca.spottedl
+     public void updateNeighbourForOutputSignal(final BlockPos pos, final Block changedBlock) {
+         for (Direction direction : Direction.Plane.HORIZONTAL) {
+             BlockPos relativePos = pos.relative(direction);
+-            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this, relativePos, 25) && this.hasChunkAt(relativePos)) { // Folia - block updates in unloaded chunks
+-                BlockState state = this.getBlockState(relativePos);
++            // Tuff start - the comparator that learns nothing used to be silent; now it is two counters
++            if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(this, relativePos, 25)) { // Folia - block updates in unloaded chunks
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.crossRegionDrop(this, relativePos, "comparator update");
++                continue;
++            }
++            if (!this.hasChunkAt(relativePos)) { // Folia - block updates in unloaded chunks
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.unloadedDrop();
++                continue;
++            }
++            // Tuff end - the comparator that learns nothing used to be silent; now it is two counters
++            BlockState state = this.getBlockState(relativePos);
++            if (state.is(Blocks.COMPARATOR)) {
++                this.neighborChanged(state, relativePos, changedBlock, null, false);
++            } else if (state.isRedstoneConductor(this, relativePos)) {
++                relativePos = relativePos.relative(direction);
++                state = this.getBlockState(relativePos);
+                 if (state.is(Blocks.COMPARATOR)) {
+                     this.neighborChanged(state, relativePos, changedBlock, null, false);
+-                } else if (state.isRedstoneConductor(this, relativePos)) {
+-                    relativePos = relativePos.relative(direction);
+-                    state = this.getBlockState(relativePos);
+-                    if (state.is(Blocks.COMPARATOR)) {
+-                        this.neighborChanged(state, relativePos, changedBlock, null, false);
+-                    }
+                 }
+             }
+         }
+diff --git a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+index 16a0a789b930ec4fb92a03bc8f25e98053f0773a..abba35834dba5d99c19a4f0046e9d830f8d12962 100644
+--- a/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/CollectingNeighborUpdater.java
+@@ -86,6 +86,14 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     }
+ 
+     private void runUpdates() {
++        // Tuff start - the read memo lives for exactly this cascade, and nothing else
++        final io.papermc.paper.threadedregions.RegionizedWorldData tuffWorldData = this.level.getCurrentWorldData();
++        final kz.bejiihiu.tuff.async.redstone.RedstoneRegionState tuffRedstone =
++            tuffWorldData == null ? null : tuffWorldData.tuffRedstone;
++        if (tuffRedstone != null) {
++            tuffRedstone.beginCascade();
++        }
++        // Tuff end - the read memo lives for exactly this cascade, and nothing else
+         try {
+             while (!this.stack.isEmpty() || !this.addedThisLayer.isEmpty()) {
+                 for (int i = this.addedThisLayer.size() - 1; i >= 0; i--) {
+@@ -105,10 +113,15 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+                     }
+                 }
+             }
++
++            kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.cascade(this.count); // Tuff - counted before the finally resets it
+         } finally {
+             this.stack.clear();
+             this.addedThisLayer.clear();
+             this.count = 0;
++            if (tuffRedstone != null) {
++                tuffRedstone.endCascade(); // Tuff - the memo never outlives the cascade, even on a throw
++            }
+         }
+     }
+ 
+@@ -149,7 +162,18 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+         public boolean runNext(final Level level) {
+             Direction direction = NeighborUpdater.UPDATE_ORDER[this.idx++];
+             BlockPos neighborPos = this.sourcePos.relative(direction);
+-            BlockState state = !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, neighborPos, 25) ? null : level.getBlockStateIfLoaded(neighborPos); // Folia - block updates in unloaded chunks
++            // Tuff start - the silent drop is countable, and its two halves are different stories
++            BlockState state;
++            if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, neighborPos, 25)) { // Folia - block updates in unloaded chunks
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.crossRegionDrop(level, neighborPos, "neighbour update");
++                state = null;
++            } else {
++                state = level.getBlockStateIfLoaded(neighborPos); // Folia - block updates in unloaded chunks
++                if (state == null) {
++                    kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.unloadedDrop();
++                }
++            }
++            // Tuff end - the silent drop is countable, and its two halves are different stories
+             if (state != null) { // Folia - block updates in unloaded chunks
+             Orientation orientation = null;
+             if (level.enabledFeatures().contains(FeatureFlags.REDSTONE_EXPERIMENTS)) {
+@@ -193,9 +217,15 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     ) implements CollectingNeighborUpdater.NeighborUpdates {
+         @Override
+         public boolean runNext(final Level level) {
+-            if (ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, this.pos, 25) && level.getChunkIfLoaded(this.pos) != null) { // Folia - block updates in unloaded chunks
+-            NeighborUpdater.executeShapeUpdate(level, this.direction, this.pos, this.neighborPos, this.neighborState, this.updateFlags, this.updateLimit);
+-            } // Folia - block updates in unloaded chunks
++            // Tuff start - the silent drop is countable, and its two halves are different stories
++            if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, this.pos, 25)) { // Folia - block updates in unloaded chunks
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.crossRegionDrop(level, this.pos, "shape update");
++            } else if (level.getChunkIfLoaded(this.pos) != null) { // Folia - block updates in unloaded chunks
++                NeighborUpdater.executeShapeUpdate(level, this.direction, this.pos, this.neighborPos, this.neighborState, this.updateFlags, this.updateLimit);
++            } else {
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.unloadedDrop();
++            }
++            // Tuff end - the silent drop is countable, and its two halves are different stories
+             return false;
+         }
+ 
+@@ -208,7 +238,18 @@ public class CollectingNeighborUpdater implements NeighborUpdater {
+     private record SimpleNeighborUpdate(BlockPos pos, Block block, @Nullable Orientation orientation) implements CollectingNeighborUpdater.NeighborUpdates {
+         @Override
+         public boolean runNext(final Level level) {
+-            BlockState state = !ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, this.pos, 25) ? null : level.getBlockStateIfLoaded(this.pos); // Folia - block updates in unloaded chunks
++            // Tuff start - the silent drop is countable, and its two halves are different stories
++            BlockState state;
++            if (!ca.spottedleaf.moonrise.common.util.TickThread.isTickThreadFor(level, this.pos, 25)) { // Folia - block updates in unloaded chunks
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.crossRegionDrop(level, this.pos, "neighbour update");
++                state = null;
++            } else {
++                state = level.getBlockStateIfLoaded(this.pos); // Folia - block updates in unloaded chunks
++                if (state == null) {
++                    kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.unloadedDrop();
++                }
++            }
++            // Tuff end - the silent drop is countable, and its two halves are different stories
+             if (state != null) NeighborUpdater.executeUpdate(level, state, this.pos, this.block, this.orientation, false); // Folia - block updates in unloaded chunks
+             return false;
+         }
+diff --git a/net/minecraft/world/level/redstone/NeighborUpdater.java b/net/minecraft/world/level/redstone/NeighborUpdater.java
+index 041ed95948ff6bb4cf3610ce4522a6ba105b6812..5c9d3007f5ea09b30be99f6b7bd7e8edfae89da0 100644
+--- a/net/minecraft/world/level/redstone/NeighborUpdater.java
++++ b/net/minecraft/world/level/redstone/NeighborUpdater.java
+@@ -74,12 +74,16 @@ public interface NeighborUpdater {
+         // Paper end - Add source block to BlockPhysicsEvent
+         try {
+             // CraftBukkit start
++            if (shouldCallPhysicsEvent(level)) { // Tuff - no listener, no event, no CraftBlock wrappers, no cloned data
+             org.bukkit.event.block.BlockPhysicsEvent event = new org.bukkit.event.block.BlockPhysicsEvent(org.bukkit.craftbukkit.block.CraftBlock.at(level, pos), state.asBlockData(), org.bukkit.craftbukkit.block.CraftBlock.at(level, sourcePos)); // Paper - Add source block to BlockPhysicsEvent
+             level.getCraftServer().getPluginManager().callEvent(event);
+ 
+             if (event.isCancelled()) {
+                 return;
+             }
++            } else {
++                kz.bejiihiu.tuff.async.redstone.RedstoneMetrics.physicsEventSkipped(); // Tuff - counted, so the guard is visible in the report
++            }
+             // CraftBukkit end
+             state.handleNeighborChanged(level, pos, changedBlock, orientation, movedByPiston);
+             // Spigot start
+@@ -109,4 +113,23 @@ public interface NeighborUpdater {
+             throw new ReportedException(report);
+         }
+     }
++
++    /**
++     * Whether this neighbour update should build a {@code BlockPhysicsEvent}.
++     *
++     * <p>The event, its two {@code CraftBlock} wrappers and the cloned {@code BlockData} used to be built on
++     * every one of the forty-odd updates a wire change produces, whether or not a plugin had ever registered a
++     * listener. With no listener there is nothing to call and nothing to cancel, so the objects are not built;
++     * with one, the same event is built with the same values and can still be cancelled.
++     *
++     * <p>Outside a ticking region there is no region data to ask. The answer is then {@code true}, which keeps
++     * every path that is not region-owned exactly as it was.
++     *
++     * @param level the level the update is for
++     * @return {@code true} when a listener exists, or when the caller has no region to ask
++     */
++    static boolean shouldCallPhysicsEvent(final Level level) {
++        final io.papermc.paper.threadedregions.RegionizedWorldData worldData = level.getCurrentWorldData(); // Folia - region threading
++        return worldData == null || worldData.hasPhysicsEvent; // Tuff - BlockPhysicsEvent
++    }
+ }

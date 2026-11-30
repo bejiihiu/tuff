@@ -41,17 +41,19 @@ class ComputeReportTest {
     void anEngineThatNeverStartedGetsAnExplanationInsteadOfNumbers() {
         final List<String> lines = ComputeReport.overview(ComputeStatus.failed());
 
-        assertEquals(2, lines.size());
+        assertEquals(3, lines.size(), "the explanation, the log hint and the redstone counters");
         assertTrue(lines.get(0).contains("failed to start"), lines.get(0));
         assertTrue(lines.get(1).contains("Tuff/Compute"), lines.get(1));
+        assertTrue(lines.get(2).contains("redstone: "), lines.get(2));
     }
 
     @Test
     void aNotInitialisedEngineIsReportedAsSuch() {
         final List<String> lines = ComputeReport.overview(ComputeStatus.notInitialised());
 
-        assertEquals(1, lines.size());
+        assertEquals(2, lines.size(), "the explanation and the redstone counters");
         assertTrue(lines.get(0).contains("has not been initialized"), lines.get(0));
+        assertTrue(lines.get(1).contains("redstone: "), lines.get(1));
     }
 
     @Test

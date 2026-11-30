@@ -50,7 +50,7 @@ only read it.
 
 | Topic | What it means for you |
 | --- | --- |
-| Built-in consumers | `container-sync` is registered by the server itself on the first tick of the first open menu and takes at most half the execution capacity (see [Container slot sync](container-sync.md)); `pathfinding` is registered on the first path a mob asks for and takes at most thirty percent (see [Pathfinding](pathfinding.md)); `loot-unpack` rolls on the first open of a loot container. The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
+| Built-in consumers | `container-sync` is registered by the server itself on the first tick of the first open menu and takes at most half the execution capacity (see [Container slot sync](container-sync.md)); `pathfinding` is registered on the first path a mob asks for and takes at most thirty percent (see [Pathfinding](pathfinding.md)); `loot-unpack` rolls on the first open of a loot container; `entity-tracking` plans the tracker update of one entity per task at most four at a time (see [Entity tracking](entity-tracking.md)). The `consumers.chunk-generation` and `consumers.ai-computation` sections are **limits** for ids that a plugin may use; nothing runs under those ids on a stock server |
 | Automatic relief trigger | The trigger that opens a relief window for an overrunning region exists and runs, but **no work unit ships with the server**: with nothing registered a window only moves counters. Offloading starts when a subsystem registers a unit, see [Region relief](region-relief.md) |
 
 `/tuff` reports the engine state and controls its JFR recording.
@@ -120,6 +120,11 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   profile, which requests stay on the region, what changes for a goal, and the parity gates.
 - [Hoppers](block-entities.md) - the park of a hopper whose tick is a provable no-op, what wakes it, the
   rule that keeps a hopper out of another region's containers, and the counters.
+- [Redstone at region borders](redstone.md) - the physics event that is no longer built for nobody, the reads
+  a cascade remembers, the neighbour updates a region refuses, and the counters that make them visible.
+- [Entity tracking](entity-tracking.md) - how the per-tick update of a tracked entity is planned on a
+  worker and sent from the region: the descriptor, the pipeline slot, what stays inline, and the parity
+  gates.
 - [Recipe lookup cache](recipe-cache.md) - the bounded per-manager cache behind furnace, brewing and
   campfire lookups, its invalidation and its counters.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.

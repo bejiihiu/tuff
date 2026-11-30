@@ -8,10 +8,16 @@ This page covers in-process JMH measurements only. Process-level evidence agains
 the scheduler comparison, its artifacts and its statistics - is documented in
 [`docs/bench/`](../bench/README.md).
 
-> **One run, current code.** Every table below was measured on the code that ships the wake-one
+> **One run, then a retarget.** Every table below was measured on the code that ships the wake-one
 > submission signal, the consumer quota resolved against platform workers plus virtual-lane permits,
 > and the deterministic lane accounting. The earlier "pre-fix" tables are gone; where a change is the
 > point, the old value is quoted in the surrounding text.
+>
+> The benchmark classes were retargeted after this run. The platform-lane class is gone, and so are
+> the spill, aging and metrics on/off arms; `SpillBenchmark` and `LaneSubmitCostBenchmark` compare
+> different things now. A row that came from a removed arm says so, and the retargeted classes have
+> not been re-measured. Metrics collection was off for this run and is unconditional in the current
+> code, so none of these absolute values is a baseline for the current sources.
 >
 > **The machine was power-throttled during this run.** CPU-bound throughput collapses inside a single
 > fork: the first two warmup seconds read 218 k ops/s at one worker and 1.04 M at eight, the third
@@ -31,7 +37,7 @@ the scheduler comparison, its artifacts and its statistics - is documented in
 | OS | Windows 11 Pro 10.0.26100 |
 | JVM | Eclipse Temurin 25.0.2+10 (HotSpot), G1, `-Xms1g -Xmx1g -XX:+AlwaysPreTouch` (`-Xmx2G` for the spill scenario) |
 | JMH | 1.37 through `me.champeau.jmh` 0.7.4 |
-| Load | pool sizes fixed per run, metrics off unless stated, no other benchmark in flight |
+| Load | pool sizes fixed per run, metrics off in this run and always on now, no other benchmark in flight |
 | Run | 2026-11-26, `ddead1a` |
 
 JMH 1.37 runs on JDK 25 without an ASM override: the plugin resolves `asm:9.0` and produced and ran
@@ -49,16 +55,18 @@ the same box. Treat every `ops/s` figure for `mix(4096)` work as a lower bound f
 ./gradlew :tuff-benchmarks:jmh
 ```
 
-The task runs the whole suite with 3 warmup and 5 measurement iterations of one second, one fork, and
-writes `tuff-benchmarks/build/results/jmh/results.txt` plus `.json`. Run it in waves instead of one
-go: JMH keeps one fork per benchmark and a single stuck fork holds the Gradle task open.
+The task runs the whole suite with one fork: 3 warmup and 5 measurement iterations, one second each in
+the timed modes. `LifecycleBenchmark` runs ten measurement iterations, and `SpillBenchmark` forks with
+`-Xmx2G` and a 120 s iteration timeout. It writes
+`tuff-benchmarks/build/results/jmh/results.txt` plus `.json`. Run it in waves instead of one go: JMH
+keeps one fork per benchmark and a single stuck fork holds the Gradle task open.
 
 ```bash
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 SubmitPathBenchmark"
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 (SubmitOverheadBenchmark|ScalingBenchmark)"
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 (QueueDepthDispatchBenchmark|SelectionStrategyBenchmark)"
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 (FailurePathBenchmark|QueuedCancellationBenchmark|RunningCancellationBenchmark|LifecycleBenchmark)"
-./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 (VirtualLaneBenchmark|PlatformLaneBenchmark|BlockingIoBaselineBenchmark)"
+./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 (VirtualLaneBenchmark|BlockingIoBaselineBenchmark)"
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 IdleLatencyBenchmark"
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 VirtualLaneLatencyBenchmark"
 ./gradlew :tuff-benchmarks:jmh --rerun --jmhArgs="-wi 3 -i 5 -f 1 -to 120 (VirtualLaneCeilingBenchmark|LaneSubmitCostBenchmark)"
@@ -82,11 +90,13 @@ Two fixtures deliberately bound what a producer can put into memory:
   Without that window the producers can fill the queue faster than a `Thread.sleep` body retires it
   across iterations; the batch latches do not bound the earlier batches. The first version of this
   scenario did exactly that and died with `OutOfMemoryError` after ten minutes, which also left the
-  JMH fork alive. The window is eight times the lane's concurrency, so it never throttles the
-  measured lane, and the score is a steady state, not the maximum a submitter can push into heap.
-- Every lane fixture uses a bounded queue (`8192` for the saturation scenarios, `20 000 + 4096` for
-  the submit-cost scenario that has to hold a full batch). A rejection is then a visible fact rather
-  than an unbounded backlog.
+  JMH fork alive. The window is 4 096 permits against a lane that runs 64 bodies, so it never
+  throttles the measured lane, and the score is a steady state, not the maximum a submitter can push
+  into heap.
+- Every lane fixture uses a bounded queue: `8192` in `SpillBenchmark`, `20 000 + 4096` in the two
+  batch benchmarks that have to hold a full batch (`SubmitPathBenchmark`, `LaneSubmitCostBenchmark`),
+  and `65 536` in the rest of the lane fixtures. A rejection is then a visible fact rather than an
+  unbounded backlog.
 
 This also means the throughput figures in the saturation scenarios are "what the lane sustains with
 a bounded producer", not "the maximum this machine can absorb". A benchmark that ignores backpressure
@@ -100,18 +110,17 @@ measures heap, not the scheduler.
 | `SubmitOverheadBenchmark` | submit + execute on one worker, empty task and a ~0.6 us task |
 | `ScalingBenchmark` | throughput of 1/2/4/8 workers with four producers and a ~4-6 us task |
 | `QueueDepthDispatchBenchmark` | serial dispatch out of a 10 000 task backlog, 4 priorities, 1/4/16 consumers |
-| `SelectionStrategyBenchmark` | FIFO vs PRIORITY vs WEIGHTED_FAIR, aging on/off, 10 000 task backlog, 4 consumers |
+| `SelectionStrategyBenchmark` | FIFO vs PRIORITY vs WEIGHTED_FAIR, 10 000 task backlog, 4 consumers, aging unconditional |
 | `FailurePathBenchmark` | submissions against a full queue with `REJECT` and with `DROP_OLDEST` |
 | `QueuedCancellationBenchmark` | cancelling 2 048 queued tasks in one go |
 | `RunningCancellationBenchmark` | `cancel()` on an already running task, with a finished handle as the floor |
-| `LifecycleBenchmark` | create + start + shutdown + await, with and without metrics, plus a thread leak check |
+| `LifecycleBenchmark` | create + start + shutdown + await with the always-on metrics sampler, plus a thread leak check |
 | `IdleLatencyBenchmark` | round trip of one task on an idle pool at three idle-wait settings |
-| `ExecutorBaselineBenchmark` | the same load on a plain `ThreadPoolExecutor` with eight threads |
+| `ExecutorBaselineBenchmark` | the compute scheduler against a plain `ThreadPoolExecutor` with eight threads, empty and ~4-6 us bodies |
 | `VirtualLaneBenchmark` | LOW work on the virtual lane, IO and CPU bodies, lane limit 8/32/128 |
-| `PlatformLaneBenchmark` | the same LOW work on the platform pool, 4/8/16/32 workers |
-| `SpillBenchmark` | NORMAL work on a saturated pool, with and without spill to the lane |
+| `SpillBenchmark` | NORMAL work on a saturated pool, wait-only spill (depth trigger off) against wait plus a depth of 32 |
 | `VirtualLaneCeilingBenchmark` | one wave of `maxConcurrent` tasks, observed peak concurrency |
-| `LaneSubmitCostBenchmark` | submission cost against a completely full lane or pool |
+| `LaneSubmitCostBenchmark` | submission cost against a completely full virtual lane, lane limit 8/32 |
 | `BlockingIoBaselineBenchmark` | the blocking load on the lane, a fixed pool and a raw VT executor |
 | `VirtualLaneLatencyBenchmark` | one submit and join per op on an idle lane, empty and 1 ms bodies |
 | `VirtualLaneQueuedCancelBenchmark` | cancelling 2 048 LOW tasks queued behind a full lane |
@@ -131,9 +140,12 @@ One worker held by a spinning task, 20 000 submissions per invocation, queue dep
 
 | Scenario | ns per accepted submit |
 | --- | --- |
-| validation + handle + entry + queue insert, metrics off | 278 |
+| validation + handle + entry + queue insert | 278 |
 
-The earlier run read 219 ns; the difference is run-to-run memory latency, not a change in the path.
+That row was measured with metrics collection off; the current source runs the metrics hook inside
+the same path, so the value is a floor, not a baseline. The earlier run read 219 ns; the difference is
+run-to-run memory latency, not a change in the path.
+
 The submission path is memory-latency bound: the queue insert walks a `ConcurrentSkipListMap` per
 consumer and priority, so a hot laptop with a busy desktop costs more than the insert itself. On a
 run where another build was active the same figure read 0.8 us.
@@ -145,18 +157,20 @@ lane held by as many blocking bodies as it has permits):
 | --- | --- |
 | virtual lane, limit 8 (8 held bodies) | 1 012 |
 | virtual lane, limit 32 (32 held bodies) | 964 |
-| platform pool, 8 held workers | 195 |
-| platform pool, 8 held workers (repeat of the same fixture) | 207 |
+
+The two platform rows from the earlier run (195 and 207 ns with eight held workers) came from the
+platform-lane arm that the retarget removed; `LOW` always runs on the lane, so there is no platform
+full-queue arm to re-run.
 
 Before the wake-one change the same benchmark read 14.4 us on the virtual lane and 11.0-12.2 us on
 the platform pool: the old signal unparked every parked worker on every submission, roughly 1.4 us
 per worker. A submission now hands one credit to one waiter under the idle monitor, so the platform
-row is the submission path itself and the virtual row is one monitor notification to the pump. This
-is the expected shape: nanoseconds on the platform lane, about a microsecond where a pump has to be
-woken, and no growth with the pool size.
+figure is the submission path itself and the virtual row is one monitor notification to the pump.
+This is the expected shape: nanoseconds on the platform pool, about a microsecond where a pump has
+to be woken, and no growth with the lane limit across the two virtual rows.
 
-The platform rows hold 8 workers busy, so they measure a saturated pool, not a parked one. The
-parked case is the idle round trip below, where the wake-up is on the critical path.
+The platform figures held eight workers busy, so they measured a saturated pool, not a parked one.
+The parked case is the idle round trip below, where the wake-up is on the critical path.
 
 ## Submit and execute, one worker
 
@@ -174,7 +188,7 @@ allocation footprint, not extra scheduler work.
 
 ## Scaling
 
-Four producers, batch of 2 048 tasks each, ~4-6 us body, FIFO (`ScalingBenchmark`).
+Four producers, batch of 8 192 tasks each, ~4-6 us body, FIFO (`ScalingBenchmark`).
 
 | Workers | ops/s | vs 1 worker |
 | --- | --- | --- |
@@ -212,17 +226,18 @@ consumers are more expensive per poll, not catastrophically so.
 
 Same 10 000 task backlog, four consumers, one worker (`SelectionStrategyBenchmark`).
 
-| Strategy | Aging off, us/task | Aging on, us/task |
-| --- | --- | --- |
-| FIFO | 0.61 | 0.52 |
-| PRIORITY | 0.74 | 0.70 |
-| WEIGHTED_FAIR | 0.80 | 0.63 |
+| Strategy | us per task |
+| --- | --- |
+| FIFO | 0.52 |
+| PRIORITY | 0.70 |
+| WEIGHTED_FAIR | 0.63 |
 
-Weighted fair scheduling costs about 0.1-0.2 us per task over FIFO at four consumers. Aging costs
-nothing measurable: it is recomputed from the head timestamp on every poll, there is no timer and no
-re-sorting of the queue; the aging-on rows land below the aging-off rows simply because these are
-sub-microsecond serial measurements with error bars of the same order. Treat all six as
-"a fraction of a microsecond", not as precise constants.
+Weighted fair scheduling costs about 0.1-0.2 us per task over FIFO at four consumers. Aging is
+unconditional in the engine, with a one millisecond step, so it is not an arm any more: the run had
+an aging-off pair as well (FIFO 0.61, PRIORITY 0.74, WEIGHTED_FAIR 0.80 us per task) and the rows
+above land below it. These are sub-microsecond serial measurements with error bars of the same order,
+so treat all six as "a fraction of a microsecond", not as precise constants, and the difference
+between the pairs as noise.
 
 ## Failure paths
 
@@ -265,16 +280,16 @@ terminal.
 ## Lifecycle
 
 Two workers, no queued work, create + start + `shutdown(Duration.ZERO)` + `awaitTermination`
-(`LifecycleBenchmark`).
+(`LifecycleBenchmark`). Metrics collection is unconditional, so every cycle also creates and stops the
+sampler.
 
-| Metrics | us per cycle | leaked scheduler threads |
+| Configuration | us per cycle | leaked scheduler threads |
 | --- | --- | --- |
-| off | 551 | 0 |
-| on | 699 | 0 |
+| metrics always on | 699 | 0 |
 
-Thirteen cycles per configuration left no worker, janitor, adaptive, shutdown or metrics sampler
-thread behind. Enabling metrics adds about 150 us to the cycle, which is the collector and its
-sampler thread being created and stopped, not per-task work.
+Thirteen cycles left no worker, janitor, adaptive, shutdown or metrics sampler thread behind. The run
+also measured a metrics-off cycle at 551 us; that configuration no longer exists, and the ~150 us
+difference is the collector and its sampler thread being created and stopped, not per-task work.
 
 ## Idle latency
 
@@ -296,9 +311,13 @@ that fix the default setting read p50 112 us and p90 50.6 ms, because the worker
 monitor — and the p99 in the hundreds of microseconds and the multi-millisecond maximum are OS
 wake-up latency on a laptop, not a scheduler decision; the shorter settings show the same tail.
 
+The class comment still says the score is dominated by the idle wait unless that interval is small,
+and the three measured rows say otherwise. Treat the rows as the measurement; if a re-run separates
+the settings, the park interval is back on the critical path.
+
 That round trip is the whole path, not the submission: the accepted-submit cost against a saturated
-pool is 195-207 ns (see *Submission path*), and the 20-30 us here is the worker wake-up, the empty
-body, future completion and the joining thread.
+platform pool was 195-207 ns (quoted in *Submission path* from the removed platform arm), and the
+20-30 us here is the worker wake-up, the empty body, future completion and the joining thread.
 
 ## Baseline against `ThreadPoolExecutor`
 
@@ -320,18 +339,20 @@ value of priorities, quotas, fair share and metrics, not against a bare `execute
 
 ## Execution lanes
 
-The virtual lane is measured against the platform lane on the same pool, and the platform pool is
-measured against itself at different sizes. The lane throughput comparisons use four producers, a
-batch of 256 tasks per producer, FIFO, metrics off, and `-wi 3 -i 5 -f 1`; `SpillBenchmark` uses 128,
-`BlockingIoBaselineBenchmark` 512, and `LaneSubmitCostBenchmark` 20 000.
+The virtual lane is measured against a fixed platform pool and a bare virtual-thread executor
+(`BlockingIoBaselineBenchmark`), and its own ceiling is checked separately. Pool-size scaling is
+measured for CPU work only (`ScalingBenchmark`, 1/2/4/8 workers). The lane throughput comparisons use
+four producers, a batch of 256 tasks per producer, FIFO and `-wi 3 -i 5 -f 1`; `SpillBenchmark` uses
+128, `BlockingIoBaselineBenchmark` 512, and `LaneSubmitCostBenchmark` 20 000.
 
 Two fixture details matter for reproducing these numbers:
 
-- The worker limit is pinned with `maxThreads == threads`. With `maxThreads: -1` the pool ceiling is
-  the processor budget, so a fixed `threads: 32` is silently clamped to 16 on this machine and the
-  benchmark would measure the clamp instead of the setting.
+- The lane fixtures pin `maxThreads` to the worker count, so the lane comparison measures the setting
+  and not the processor budget. The plain pool fixtures leave `maxThreads` at `-1`, which means the
+  processor budget is the ceiling; every one of them stays at eight workers or fewer, so nothing is
+  clamped on this machine.
 - The IO body is `Thread.sleep(1 ms)`. Windows rounds it to 1.87 ms on a platform thread and 2.13 ms
-  on a virtual thread, so "ops/s" is really "blocks of ~2 ms per second". Both lanes pay the same
+  on a virtual thread, so "ops/s" is really "blocks of ~2 ms per second". Every executor pays the same
   block, which is what makes the comparison fair. A timed `LockSupport.parkNanos` is not a substitute:
   it has a floor of about 1.5 ms on this OS and used to be corrupted by leftover unpark permits; the
   pool now uses a monitor wait, so a park in a task body does block again, but `Thread.sleep` remains
@@ -343,31 +364,23 @@ Two fixture details matter for reproducing these numbers:
 
 8 worker pool, LOW routed to the lane, 1 ms blocking body.
 
-| Lane limit | ops/s | peak task bodies |
-| --- | --- | --- |
-| 8 | 3 404 | 8 |
-| 32 | 13 030 | 32 |
-| 128 | 44 976 | 128 |
+| Lane limit | ops/s |
+| --- | --- |
+| 8 | 3 404 |
+| 32 | 13 030 |
+| 128 | 44 976 |
 
 This is the change the quota fix was for. The earlier run was flat at 3 6xx ops/s for all three
-limits and peaked at 8 bodies, because a consumer's limit was capped by the platform pool. A relative
-limit now resolves against workers plus lane permits, so the lane fills to `maxConcurrent` and the
-blocking rate scales with it (1 : 3.8 : 13.2 across 8/32/128). The last row is about three quarters of
-the theoretical `128 / 2.13 ms` (~60 k), which is the four producers and the pump hand-off, not the
-lane.
+limits, because a consumer's limit was capped by the platform pool. A relative limit now resolves
+against workers plus lane permits, so the lane fills to `maxConcurrent` and the blocking rate scales
+with it (1 : 3.8 : 13.2 across 8/32/128). The last row is about three quarters of the theoretical
+`128 / 2.13 ms` (~60 k), which is the four producers and the pump hand-off, not the lane.
 
-The same load on the platform pool, LOW not routed to a lane:
-
-| Workers | ops/s |
-| --- | --- |
-| 4 | 1 808 |
-| 8 | 3 730 |
-| 16 | 7 553 |
-| 32 | 15 740 |
-
-The platform pool scales linearly with workers for blocking work because each worker is a real thread
-that can block independently. The lane at 8 bodies matches 8 workers (3 404 against 3 730, 9%);
-above that it keeps scaling within its permit budget instead of stopping at the worker count.
+The lane was also measured against a fixed eight-thread pool on the same 1 ms body
+(`BlockingIoBaselineBenchmark`, batch 512): 4 020 ops/s. That is the equal-concurrency pair — the
+lane at limit 8 reads 3 404 ops/s with a batch of 256 — so the two land within about 15% of each
+other: the lane is not a free multiplier below its permit budget. In the same class the lane at limit
+64 reads 25 088 ops/s (see *Blocking baseline*), and that is where it becomes one.
 
 ### LOW blocking work: latency
 
@@ -397,13 +410,13 @@ each, so read the difference as the same order rather than as an improvement.
 | virtual | 8 | 57 091 |
 | virtual | 32 | 76 159 |
 | virtual | 128 | 74 997 |
-| platform | 8 | 112 877 |
 
 Virtual threads add no CPU parallelism, and here they cost about 2.0x at equal concurrency: every task
-pays a virtual thread start plus the pump hand-off, and the platform workers sit idle. That is the
-same degradation class as the earlier run's 2.3x, as expected: the quota fix changes how many slots a
-consumer gets, not what a virtual thread costs. The absolute rates are the throttled ones from this
-session (see the banner); only the 2.0x ratio is meaningful.
+pays a virtual thread start plus the pump hand-off, and the platform workers sit idle. The platform
+side of that ratio now comes from `ScalingBenchmark` at eight workers, which reads 113 711 ops/s with
+the same body and four producers, batch 8 192 against the lane's 256. Different batch, same shape:
+read the 2.0x as the class of degradation, not a precise ratio. The absolute rates are the throttled
+ones from this session (see the banner); only the ratio is meaningful.
 
 The lane is for blocking work; LOW CPU work should not be routed there. Raising the limit above the
 core count does not add throughput (32 and 128 land at the same ~75 k), it only adds virtual threads
@@ -411,20 +424,27 @@ competing for the same cores.
 
 ### Spill
 
-8 workers, NORMAL 1 ms blocking work, lane limit 64, `spill-wait` 5 ms, `spill-queue-depth` 32,
-four producers, bounded queue of 8 192 (`SpillBenchmark`).
+8 workers, NORMAL 1 ms blocking work, lane limit 64, `spill-wait` 5 ms, four producers, bounded queue
+of 8 192 (`SpillBenchmark`). The class now compares the two spill triggers: the depth trigger off
+(wait only) against wait plus a queue depth of 32. The run below measured the older pair, spill on
+against spill off, and those are the only rates that exist:
 
-| Spill | ops/s | tasks spilled per iteration | queue wait p50 | p90 | p99 |
+| Arm | ops/s | tasks spilled per iteration | queue wait p50 | p90 | p99 |
 | --- | --- | --- | --- | --- | --- |
-| on | 26 672 | 21 000-27 000 (~85%) | 12.2 ms | 16-18 ms | 25-35 ms |
-| off | 3 590 | 0 | 105-113 ms | 121-137 ms | 132-288 ms |
+| spill on (removed arm) | 26 672 | 21 000-27 000 (~85%) | 12.2 ms | 16-18 ms | 25-35 ms |
+| spill off (removed arm) | 3 590 | 0 | 105-113 ms | 121-137 ms | 132-288 ms |
 
 This is the second place where the quota fix changed the answer. Spill used to fire for 1-3 tasks per
 second because the pump's quota claim lost against a pool-wide cap; now a saturated single-consumer
 pool spills nearly everything, the lane runs NORMAL work at its own 64-way concurrency, and a
-blocking backlog goes 7.4x faster with a queue wait an order of magnitude shorter. The shape is
+blocking backlog went 7.4x faster with a queue wait an order of magnitude shorter. The shape is
 unchanged in one respect: spill only helps because the tasks block. A CPU-bound `NORMAL` backlog still
 gains nothing from virtual threads, so its spill triggers should stay high.
+
+Since the retarget there is no "spill off" arm at all: `spill-wait` is always configured, and the
+parameter only decides whether the queue depth of 32 opens spill earlier. The wait-only arm has not
+been measured, so the current class answers "does the depth trigger add anything", not "is spill
+worth it". The answer to the second question is the removed pair above.
 
 The number is a steady state under a bounded producer (see *Harness bounds*). Without the in-flight
 window the harness outran the lane, grew the queue across iterations and died with `OutOfMemoryError`.
@@ -483,21 +503,11 @@ consumer quota; it is not an unbounded thread-per-task escape hatch.
 
 ### Platform pool size
 
-Fixed platform pool, no lane, four producers, batch 256 (`PlatformLaneBenchmark`).
-
-| Workers | CPU ops/s | Blocking ops/s |
-| --- | --- | --- |
-| 4 | 113 573 | 1 808 |
-| 8 | 112 877 | 3 730 |
-| 16 | 110 522 | 7 553 |
-| 32 | 105 451 | 15 740 |
-
-Blocking work scales with workers as expected. CPU work is flat here, and the flatness is the
-throttled machine rather than a scheduler property: the same fork reads 113 k at four workers and
-105 k at thirty-two, where a linear pool should read eight times more at the top. The earlier run's
-collapse at 16 and 32 workers (23 k and 5.6 k) did **not** reproduce, which is consistent with the
-wake-all theory — but with the CPU pinned at its power limit this run cannot prove it. Re-measure the
-CPU column on a quiet machine before treating the 32-worker number as healthy.
+The platform pool at different sizes is now measured only for CPU work, by `ScalingBenchmark`
+(1/2/4/8 workers, see *Scaling*). The blocking column and the 16/32-worker rows came from the
+platform-lane class, which is gone: `LOW` always runs on the lane, so "LOW on the platform pool" is
+not a configuration the engine has. The flat CPU series in this run is the throttled machine, not a
+scheduler property, and a blocking platform pool above eight threads is not measured at all.
 
 ### When the lane helps, and when it hurts
 
@@ -505,10 +515,11 @@ CPU column on a quiet machine before treating the 32-worker number as healthy.
   a pool slot, so NORMAL work keeps its workers. That is the isolation the lane was built for. With
   the quota counting lane permits it is also a throughput multiplier for blocking LOW work
   (`maxConcurrent` bodies instead of `workers`), and spilling a saturated `NORMAL` blocking backlog
-  now gives 7.4x.
-- **Neutral.** Throughput at *equal concurrency*: the lane at 8 bodies matches the 8-worker pool
-  (3 404 against 3 730 ops/s). The lane is not a free multiplier; it is a multiplier up to
-  `maxConcurrent` and only for work that blocks.
+  gave 7.4x against a no-spill run, an arm the current class no longer has.
+- **Neutral.** Throughput at equal concurrency: the lane at limit 8 (3 404 ops/s,
+  `VirtualLaneBenchmark`, batch 256) is within about 15% of a fixed eight-thread pool (4 020 ops/s,
+  `BlockingIoBaselineBenchmark`, batch 512). The lane is not a free multiplier; it is a multiplier up
+  to `maxConcurrent` and only for work that blocks.
 - **Hurts.** CPU-bound `LOW` work (2.0x slower at equal concurrency), very short blocks (a timed park
   on a virtual thread has a floor of roughly 1 ms on this JDK/OS, so a "50 us" IO task is not 50 us),
   and an idle lane (0.06-0.1 ms round trip against ~20 us on the platform).
@@ -519,20 +530,24 @@ CPU column on a quiet machine before treating the 32-worker number as healthy.
 
 ## Observations and suspected defects
 
-1. **Submission no longer pays per parked worker.** A submission against a full pool costs 195-207 ns
-   on the platform lane against 11-12 us when `wakeUp()` unparked every worker; on the virtual lane
-   it is about 1 us (one notify to the pump) against 14.4 us. Wake-one removed the last scaling
-   penalty on the submit path.
+1. **Submission no longer pays per parked worker.** A submission against a full virtual lane is about
+   1 us (one notify to the pump) against 14.4 us before the change. The platform full-pool figure
+   (195-207 ns against 11-12 us) came from the platform arm that the retarget removed, so it is quoted
+   from the earlier run rather than re-measured. Wake-one removed the last scaling penalty on the
+   submit path.
 2. **Submission on an empty pool costs what a wake-up costs.** An empty task on an idle single-worker
    pool is p50 18-19 us / p90 32-35 us / p99 211-228 us end to end, and the three idle waits (1 us,
    50 us, 50 ms) are indistinguishable. Before the signal existed the default setting read p90 50.6 ms.
 3. **A consumer's lane limit now takes effect.** Lane throughput scales 1 : 3.8 : 13.2 across limits
    8/32/128, the observed body count equals the limit, and the full-lane submit cost is flat across
-   limits. The old flat rows were the pool-wide quota, not the lane.
+   the two limits the class still has (8 and 32). The old flat rows were the pool-wide quota, not the
+   lane.
 4. **Spill is a throughput lever for blocking work, not a tail valve.** 26 672 against 3 590 ops/s at
-   limit 64, with ~85% of NORMAL tasks spilled. Queue wait drops from ~110 ms to ~12 ms. This is new
-   behaviour from the quota fix and it changes the operational advice: spill is capped by
-   `maxConcurrent` and the downstream system, and it must stay off for CPU-bound `NORMAL` work.
+   limit 64, with ~85% of NORMAL tasks spilled, was spill on against no spill; the class now compares
+   wait-only against wait plus depth and that arm has not been measured. Queue wait drops from ~110 ms
+   to ~12 ms. This is new behaviour from the quota fix and it changes the operational advice: spill is
+   capped by `maxConcurrent` and the downstream system, and it must stay off for CPU-bound `NORMAL`
+   work.
 5. **Selection is `O(consumers)` per poll.** 16 consumers cost ~0.1 us more per dispatched task than
    one consumer at a 10 000 task backlog. Fine with the three example consumers, worth watching if
    many plugins register their own.
@@ -553,10 +568,14 @@ CPU column on a quiet machine before treating the 32-worker number as healthy.
 
 ## Limitations
 
-- One machine, one run per scenario, one fork. The serial measurements (submission, dispatch,
-  cancellation, failure paths, lifecycle) and the lane rows built on `Thread.sleep` are stable across
-  runs; the CPU-bound throughput rows are not, and this session's are 3-10x below the first run on
-  the same box.
+- One machine, one run per scenario, one fork, and the retargeted classes were not run again. The
+  serial measurements (submission, dispatch, cancellation, failure paths, lifecycle) and the lane rows
+  built on `Thread.sleep` are stable across runs; the CPU-bound throughput rows are not, and this
+  session's are 3-10x below the first run on the same box.
+- The suite no longer covers `LOW` work on the platform pool, a platform pool above eight workers,
+  spill off, aging off or metrics off. Rows from those arms are quoted from the earlier code and
+  cannot be reproduced with the current classes. Metrics were off for every measured row, and the
+  current code always collects, so the absolute values here are shape, not a baseline.
 - The machine was power-throttled for the whole run. The evidence is inside a single fork: warmup
   seconds 1-2 read 218 k / 1.04 M ops/s at 1 / 8 workers and warmup 3 plus all five measurement
   seconds read 58-72 k / 108-119 k. A single worker cannot be limited by scheduler contention, so the
@@ -576,6 +595,7 @@ CPU column on a quiet machine before treating the 32-worker number as healthy.
 - The dispatch and cancellation benchmarks spin the producer on purpose and time a fixed workload;
   they are service-time measurements, not latency distributions under a fixed arrival rate.
 - Not measured: Folia region threads competing with the pool, GC behaviour under a sustained server
-  load, JFR overhead, and metrics-on cost on the task path (only the lifecycle case covers metrics).
+  load, JFR overhead, and the cost the always-on metrics hook adds to the task path (the lifecycle
+  case measures the sampler's start and stop, not per-task work).
 - The benchmark module is a tool, not a supported artifact: it has no publication, no CI job and no
   stability promise.
