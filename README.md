@@ -114,6 +114,15 @@ with their coverage level and the reason a pool is not managed; the limits are t
 [configuration](docs/utmi/configuration.md), [coverage](docs/utmi/coverage.md),
 [observability](docs/utmi/observability.md), [tuning](docs/utmi/tuning.md).
 
+## Info bars
+
+Players can put a live indicator of the server on their own screen: heap, the tick rate and tick time of
+the region they stand in, the online count and their world. `/tuff bar <ram|tps|mspt|players|world>` or
+`/rambar`, `/tpsbar`, `/msptbar`, `/playersbar`, `/worldbar`; one bar per player, and the choice survives a
+relogin. The bars are display preferences rather than features - every bar is always available and the
+default is nothing shown - and the cadences and colour bands are the `bars` section of `config/tuff.yml`.
+See [`docs/bars.md`](docs/bars.md).
+
 ## Region threading (the Folia part)
 
 Folia groups nearby loaded chunks into an "independent region". See

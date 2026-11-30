@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import kz.bejiihiu.tuff.commands.TuffStyle;
 import kz.bejiihiu.tuff.threads.DegradedReason;
 import kz.bejiihiu.tuff.threads.PoolId;
 import kz.bejiihiu.tuff.threads.PoolKind;
@@ -19,9 +20,13 @@ import kz.bejiihiu.tuff.threads.kairos.KairosScheduler;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureController;
 import kz.bejiihiu.tuff.threads.pressure.TickPressureSnapshot;
 import kz.bejiihiu.tuff.threads.pressure.TickSignal;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -156,6 +161,39 @@ class ThreadsReportTest {
         assertTrue(text.contains("regions 12 / avg MSPT 4.2 ms / min TPS 19.4 / lag 8% (1 of 12)"), text);
         assertTrue(text.contains("ticks: 5s max 9.5 ms, 15s avg 4.4 ms max 12.0 ms"), text);
         assertTrue(text.contains("entities 8123 / players 4 / chunks 3951"), text);
+    }
+
+    @Test
+    void theRegionLineKeepsItsTextAndPaintsTheTicksByTheFoliaCutoffs() {
+        final PoolSpec spec = PoolSpec.observeOnly(
+            PoolId.REGION_EXECUTION, PoolKind.REGION_EXECUTION, "folia", "region tick execution"
+        );
+        final PoolSnapshot pool = new PoolSnapshot(
+            spec, 4, 0, 0, 4, -1L, -1L, -1L, -1L, -1L, -1.0d,
+            SaturationReport.unknown(PoolId.REGION_EXECUTION),
+            List.of(DegradedReason.OBSERVE_ONLY),
+            Optional.of(new RegionPoolMetrics(12, 4.24d, 9.5d, 4.4d, 12.0d, 19.4d, 1, 8123, 4, 3951))
+        );
+        final ResourceSnapshot snapshot = new ResourceSnapshot(
+            Instant.EPOCH, 8, 1, 4, 0, 4, 4, 0.0d, 0.0d, -1.0d, List.of(pool), List.of(),
+            Set.of(DegradedReason.OBSERVE_ONLY)
+        );
+        final ThreadsStatus status = new ThreadsStatus(
+            ThreadsStatus.State.RUNNING, ThreadManagementSettings.defaults(), snapshot, 0, 10L, null
+        );
+
+        final List<String> lines = ThreadsReport.overview(status);
+        final Component block = TuffStyle.report(lines);
+
+        assertEquals(String.join("\n", lines), plain(block), "the console text is the report text, byte for byte");
+        assertTrue(plain(block).contains("regions 12 / avg MSPT 4.2 ms / min TPS 19.4 / lag 8% (1 of 12)"),
+            "the words stay the ones the report wrote");
+        assertEquals(TuffStyle.tps(19.4d), find(block, "TPS 19.4").color(),
+            "min TPS uses the Folia tps gradient");
+        assertEquals(TuffStyle.mspt(4.2d), find(block, "MSPT 4.2").color(),
+            "avg MSPT uses the Folia mspt gradient");
+        assertEquals(TuffStyle.utilisation(0.08d), find(block, "lag 8").color(),
+            "lag is a utilisation reading");
     }
 
     @Test
@@ -466,5 +504,33 @@ class ThreadsReportTest {
     private static void assertContains(final List<String> lines, final String needle) {
         final String text = String.join("\n", lines);
         assertTrue(text.contains(needle), () -> "expected '" + needle + "' in:\n" + text);
+    }
+
+    private static String plain(final Component component) {
+        return PlainTextComponentSerializer.plainText().serialize(component);
+    }
+
+    private static Component find(final Component root, final String needle) {
+        if (root instanceof TextComponent text && text.content().contains(needle)) {
+            return root;
+        }
+        for (final Component child : root.children()) {
+            if (contains(child, needle)) {
+                return find(child, needle);
+            }
+        }
+        throw new AssertionError("no component contains '" + needle + "'");
+    }
+
+    private static boolean contains(final Component root, final String needle) {
+        if (root instanceof TextComponent text && text.content().contains(needle)) {
+            return true;
+        }
+        for (final Component child : root.children()) {
+            if (contains(child, needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

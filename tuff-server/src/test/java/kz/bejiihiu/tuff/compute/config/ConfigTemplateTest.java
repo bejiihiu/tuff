@@ -144,6 +144,7 @@ class ConfigTemplateTest {
             "tick pressure is a live section");
         assertNotNull(configuration.getConfigurationSection("async-compute"), "the compute tree");
         assertNotNull(configuration.getConfigurationSection("async-compute.relief.trigger"), "the relief trigger");
+        assertNotNull(configuration.getConfigurationSection("bars"), "the info bars");
         assertNotNull(configuration.getConfigurationSection("bstats"), "the network consent");
         assertEquals(0, configuration.getInt("bstats.plugin-id"), "a generated file must not consent to anything");
         assertEquals(ThreadManagementSettings.defaults().resources().maxConcurrentTasks(),

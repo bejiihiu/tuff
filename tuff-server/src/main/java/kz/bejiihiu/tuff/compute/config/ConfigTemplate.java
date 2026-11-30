@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import kz.bejiihiu.tuff.bars.BarsConfig;
 import kz.bejiihiu.tuff.compute.RegionReliefSettings;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
 import kz.bejiihiu.tuff.threads.kairos.KairosIdleWork;
@@ -23,10 +24,10 @@ import org.bukkit.configuration.file.YamlConfiguration;
  * formed configuration.
  *
  * <p>That fallback has to describe the <b>whole</b> schema, not just the compute half: the thread
- * layer, the relief section and the bStats consent are read from the same file. A generated file that
- * omitted them would still parse, because every section has defaults, but it would no longer be the
- * documented configuration - and the next reload would report a diff nobody made. The config test
- * pins the generated key set against the shipped template's key set for exactly that reason.
+ * layer, the relief section, the info bars and the bStats consent are read from the same file. A
+ * generated file that omitted them would still parse, because every section has defaults, but it would
+ * no longer be the documented configuration - and the next reload would report a diff nobody made. The
+ * config test pins the generated key set against the shipped template's key set for exactly that reason.
  */
 final class ConfigTemplate {
 
@@ -52,7 +53,8 @@ final class ConfigTemplate {
         "",
         "The bundled template was not found on the classpath, so this file was generated from the",
         "built-in defaults. Every live section is here - thread-management, async-compute with its",
-        "relief block, and the bstats consent - with the values the shipped template documents.",
+        "relief block, the info bars and the bstats consent - with the values the shipped template",
+        "documents.",
         ""
     );
 
@@ -139,6 +141,7 @@ final class ConfigTemplate {
         flat.putAll(ComputeConfigParser.flattenTrigger(RegionReliefSettings.Trigger.defaults()));
         threadManagement(flat);
         planConsumers(flat);
+        flat.putAll(BarsConfig.flatten(BarsConfig.defaults()));
         // the only network consent in the file; 0 keeps the server offline
         flat.put("bstats.plugin-id", Integer.toString(BSTATS_OFF));
         return flat;

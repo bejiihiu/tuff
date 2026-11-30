@@ -2,10 +2,16 @@ package kz.bejiihiu.tuff.compute.bootstrap;
 
 import io.papermc.paper.threadedregions.RegionizedServer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import kz.bejiihiu.tuff.async.gen.ChunkGenDigest;
 import kz.bejiihiu.tuff.async.gen.ChunkGenReport;
 import kz.bejiihiu.tuff.async.gen.TuffChunkGen;
+import kz.bejiihiu.tuff.bars.BarCommand;
+import kz.bejiihiu.tuff.bars.BarId;
+import kz.bejiihiu.tuff.bars.BarsBootstrap;
+import kz.bejiihiu.tuff.commands.TuffStyle;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
@@ -15,9 +21,6 @@ import kz.bejiihiu.tuff.threads.bootstrap.ThreadsStatus;
 import kz.bejiihiu.tuff.threads.config.SchedulerMirror;
 import kz.bejiihiu.tuff.threads.kairos.KairosReport;
 import kz.bejiihiu.tuff.threads.kairos.KairosScheduler;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import org.bukkit.Bukkit;
@@ -66,6 +69,11 @@ public final class TuffCommand extends Command implements TabCompleter {
     public static final String SCHEDULER_PERMISSION = "tuff.command.scheduler";
 
     /**
+     * The root verb of the info bars; the five Purpur compatible aliases reach the same code.
+     */
+    private static final String BAR_ROOT = "bar";
+
+    /**
      * Root subcommands the read-only permission may run.
      */
     private static final List<String> READ_ONLY_ROOT = List.of("threads", "scheduler");
@@ -87,6 +95,13 @@ public final class TuffCommand extends Command implements TabCompleter {
      */
     public static TuffCommand create() {
         registerPermission();
+        final PluginManager pluginManager = Bukkit.getPluginManager();
+        if (pluginManager != null) {
+            BarCommand.registerPermissions(pluginManager);
+        }
+        // the bars need the region schedulers, and this is the one hook into the server's own startup
+        // where Tuff code runs after they exist; the call is idempotent and never throws
+        BarsBootstrap.start();
         return new TuffCommand();
     }
 
@@ -98,29 +113,54 @@ public final class TuffCommand extends Command implements TabCompleter {
      * permissions.
      */
     TuffCommand() {
-        super("tuff", "Inspects and controls the Tuff compute engine.", ComputeCommand.USAGE, List.of());
+        super("tuff", "Inspects and controls the Tuff compute engine.", ComputeCommand.USAGE, barAliases());
         this.setPermission(PERMISSION);
-        this.permissionMessage(Component.text(NO_PERMISSION, NamedTextColor.RED));
+        this.permissionMessage(TuffStyle.error(NO_PERMISSION));
+    }
+
+    /**
+     * Returns the five standalone bar commands, registered as aliases of {@code /tuff}.
+     *
+     * <p>They are aliases rather than separate commands on purpose: the command map registers them with
+     * this command, so a player who types {@code /rambar} lands in the same permission decision and the
+     * same implementation as {@code /tuff bar ram}.
+     *
+     * @return the alias labels
+     */
+    private static List<String> barAliases() {
+        final BarId[] bars = BarId.values();
+        final List<String> aliases = new ArrayList<>(bars.length);
+        for (final BarId bar : bars) {
+            aliases.add(bar.commandName());
+        }
+        return List.copyOf(aliases);
     }
 
     @Override
     public boolean execute(final CommandSender sender, final String commandLabel, final String[] args) {
+        final @Nullable BarId aliasBar = BarCommand.aliasBar(commandLabel);
+        if (aliasBar != null) {
+            return BarCommand.run(sender, aliasBar, args);
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase(BAR_ROOT)) {
+            return BarCommand.run(sender, null, Arrays.copyOfRange(args, 1, args.length));
+        }
         if (!this.allowed(sender)) {
-            sender.sendMessage(Component.text(NO_PERMISSION, NamedTextColor.RED));
+            sender.sendMessage(TuffStyle.error(NO_PERMISSION));
             return true;
         }
         final ComputeCommand.Request request = ComputeCommand.parse(args);
         if (request.failed()) {
-            sender.sendMessage(Component.text(request.error(), NamedTextColor.RED));
+            sender.sendMessage(TuffStyle.error(request.error()));
             return true;
         }
         final ComputeCommand.Action action = request.action();
         if (action == null) {
-            sender.sendMessage(Component.text("Usage: " + ComputeCommand.USAGE, NamedTextColor.RED));
+            sender.sendMessage(TuffStyle.error("Usage: " + ComputeCommand.USAGE));
             return true;
         }
         if (!readOnly(action) && !this.mayControl(sender)) {
-            sender.sendMessage(Component.text(denyPermission(action), NamedTextColor.RED));
+            sender.sendMessage(TuffStyle.error(denyPermission(action)));
             return true;
         }
         switch (action) {
@@ -153,7 +193,7 @@ public final class TuffCommand extends Command implements TabCompleter {
      */
     @Override
     public boolean testPermissionSilent(final CommandSender target) {
-        return this.allowed(target);
+        return this.allowed(target) || BarCommand.mayUse(target);
     }
 
     @Override
@@ -162,14 +202,27 @@ public final class TuffCommand extends Command implements TabCompleter {
         final String alias,
         final String[] args
     ) throws IllegalArgumentException {
+        final @Nullable BarId aliasBar = BarCommand.aliasBar(alias);
+        if (aliasBar != null) {
+            return BarCommand.complete(sender, aliasBar, args);
+        }
+        if (args.length > 0 && args[0].equalsIgnoreCase(BAR_ROOT)) {
+            return BarCommand.complete(sender, null, Arrays.copyOfRange(args, 1, args.length));
+        }
         if (!this.allowed(sender)) {
             return List.of();
         }
         final List<String> candidates = ComputeCommand.completions(args);
-        if (this.mayControl(sender) || candidates.isEmpty()) {
-            return candidates;
+        final List<String> visible = this.mayControl(sender) || candidates.isEmpty()
+            ? candidates
+            : readOnly(candidates, args);
+        if (args.length == 1 && BarCommand.mayUse(sender)
+            && BAR_ROOT.startsWith(args[0].toLowerCase(Locale.ROOT)) && !visible.contains(BAR_ROOT)) {
+            final List<String> withBar = new ArrayList<>(visible);
+            withBar.add(BAR_ROOT);
+            return List.copyOf(withBar);
         }
-        return readOnly(candidates, args);
+        return visible;
     }
 
     /**
@@ -337,16 +390,16 @@ public final class TuffCommand extends Command implements TabCompleter {
         }
         final @Nullable MinecraftServer server = MinecraftServer.getServer();
         if (server == null || !server.isRunning()) {
-            sender.sendMessage(Component.text(
-                "The server is stopping, so the compute configuration was not reloaded.", NamedTextColor.RED));
+            sender.sendMessage(TuffStyle.error(
+                "The server is stopping, so the compute configuration was not reloaded."));
             return;
         }
-        sender.sendMessage(Component.text("Reloading the compute configuration...", NamedTextColor.GRAY));
+        sender.sendMessage(TuffStyle.notice("Reloading the compute configuration..."));
         RegionizedServer.getInstance().addTask(() -> {
             final @Nullable ReloadReport report = ComputeBootstrap.reload();
             if (report == null) {
-                sender.sendMessage(Component.text(
-                    "The compute engine is no longer running; nothing was reloaded.", NamedTextColor.RED));
+                sender.sendMessage(TuffStyle.error(
+                    "The compute engine is no longer running; nothing was reloaded."));
                 return;
             }
             this.send(sender, ComputeReport.reload(report));
@@ -361,12 +414,12 @@ public final class TuffCommand extends Command implements TabCompleter {
         }
         final @Nullable AsyncComputeScheduler scheduler = status.engine().orElse(null);
         if (scheduler != null && !scheduler.settings().metrics().jfrEnabled()) {
-            sender.sendMessage(Component.text(
+            sender.sendMessage(TuffStyle.error(
                 "JFR events are disabled for the compute engine (async-compute.metrics.jfr: false), so the "
-                    + "recording would stay empty. Enable them and restart the server first.", NamedTextColor.RED));
+                    + "recording would stay empty. Enable them and restart the server first."));
             return;
         }
-        sender.sendMessage(Component.text("Starting the JFR recording...", NamedTextColor.GRAY));
+        sender.sendMessage(TuffStyle.notice("Starting the JFR recording..."));
         ComputeJfr.start(result -> this.sendResult(sender, result));
     }
 
@@ -376,8 +429,8 @@ public final class TuffCommand extends Command implements TabCompleter {
             this.send(sender, ComputeReport.unavailable(status));
             return;
         }
-        sender.sendMessage(Component.text(
-            stop ? "Stopping the JFR recording..." : "Dumping the JFR recording...", NamedTextColor.GRAY));
+        sender.sendMessage(TuffStyle.notice(
+            stop ? "Stopping the JFR recording..." : "Dumping the JFR recording..."));
         if (stop) {
             ComputeJfr.stop(result -> this.sendResult(sender, result));
         } else {
@@ -399,41 +452,35 @@ public final class TuffCommand extends Command implements TabCompleter {
     private void genDigest(final CommandSender sender, final int radius) {
         final @Nullable MinecraftServer server = MinecraftServer.getServer();
         if (server == null || !server.isRunning()) {
-            sender.sendMessage(Component.text(
-                "The server is not running, so there is no chunk data to hash.", NamedTextColor.RED));
+            sender.sendMessage(TuffStyle.error(
+                "The server is not running, so there is no chunk data to hash."));
             return;
         }
-        sender.sendMessage(Component.text(
-            "Hashing " + (2 * radius + 1) * (2 * radius + 1) + " chunks around 0,0...", NamedTextColor.GRAY));
+        sender.sendMessage(TuffStyle.notice(
+            "Hashing " + (2 * radius + 1) * (2 * radius + 1) + " chunks around 0,0..."));
         RegionizedServer.getInstance().addTask(() -> {
             if (!server.isRunning()) {
-                sender.sendMessage(Component.text(
-                    "The server stopped before the digest started.", NamedTextColor.RED));
+                sender.sendMessage(TuffStyle.error("The server stopped before the digest started."));
                 return;
             }
             final ServerLevel level = server.overworld();
             ChunkGenDigest.capture(level, radius, result -> {
-                final NamedTextColor colour = result.success() ? NamedTextColor.GREEN : NamedTextColor.RED;
                 for (final String line : result.lines()) {
-                    sender.sendMessage(Component.text(line, colour));
+                    sender.sendMessage(result.success() ? TuffStyle.ok(line) : TuffStyle.bad(line));
                 }
             });
         });
     }
 
     private void sendResult(final CommandSender sender, final ComputeJfr.Result result) {
-        sender.sendMessage(Component.text(result.message(), result.success() ? NamedTextColor.GREEN : NamedTextColor.RED));
+        sender.sendMessage(result.success() ? TuffStyle.ok(result.message()) : TuffStyle.bad(result.message()));
     }
 
     private void send(final CommandSender sender, final List<String> lines) {
         if (lines.isEmpty()) {
             return;
         }
-        Component message = Component.text(lines.get(0), NamedTextColor.AQUA, TextDecoration.BOLD);
-        for (int index = 1; index < lines.size(); index++) {
-            message = message.append(Component.newline()).append(Component.text(lines.get(index), NamedTextColor.GRAY));
-        }
-        sender.sendMessage(message);
+        sender.sendMessage(TuffStyle.report(lines));
     }
 
     private static void registerPermission() {

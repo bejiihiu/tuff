@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import kz.bejiihiu.tuff.bars.BarsConfig;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
@@ -64,7 +65,7 @@ final class ComputeConfigParser {
      * <p>{@code bstats} is not a compute setting: it is the network consent section the bStats
      * bootstrap reads, and a file that carries it is not a file with a typo.
      */
-    private static final Set<String> ROOT_KEYS = Set.of(SECTION, THREAD_MANAGEMENT, "bstats");
+    private static final Set<String> ROOT_KEYS = Set.of(SECTION, THREAD_MANAGEMENT, "bars", "bstats");
     private static final Set<String> SETTINGS_KEYS = Set.of(
         "workers", "queue", "scheduling", "consumers", "metrics", "adaptive", "lanes", "relief",
         "shutdown-grace-seconds"
@@ -259,7 +260,34 @@ final class ComputeConfigParser {
 
         flat.put(SECTION + ".shutdown-grace-seconds", formatSeconds(settings.shutdownGracePeriod()));
         flattenThreadSection(flat, configuration);
+        flattenBarsSection(flat, configuration);
         return flat;
+    }
+
+    /**
+     * Adds every leaf of {@code bars} from the loaded tree.
+     *
+     * <p>The section is owned by the bars package and read once at start, so this only feeds the diff:
+     * without its keys a reload would report "nothing changed" after an administrator edited a cadence.
+     * Walking the tree keeps a key the bars section grows tomorrow inside the diff as well.
+     *
+     * @param flat          map to append to
+     * @param configuration loaded file, or {@code null}
+     */
+    private static void flattenBarsSection(final Map<String, String> flat, final @Nullable Configuration configuration) {
+        if (configuration == null) {
+            return;
+        }
+        final ConfigurationSection section = configuration.getConfigurationSection("bars");
+        if (section == null) {
+            return;
+        }
+        for (final String key : section.getKeys(true)) {
+            if (section.isConfigurationSection(key)) {
+                continue;
+            }
+            flat.put("bars." + key, String.valueOf(section.get(key)));
+        }
     }
 
     /**
@@ -1060,6 +1088,7 @@ final class ComputeConfigParser {
                 problems.add(new ConfigProblem(key, "unknown key, ignored"));
             }
         }
+        BarsConfig.reportUnknownKeys(configuration.getConfigurationSection("bars"), problems);
         final ConfigurationSection root = configuration.getConfigurationSection(SECTION);
         if (root == null) {
             return;
