@@ -37,9 +37,8 @@ class TickObservationTest {
         final TickRegionScheduler current = this.scheduler;
         this.scheduler = null;
         if (current != null) {
-            // a shared CI runner can starve the scheduler thread for seconds while it runs ten
-            // thousand other tests; the wait is a bound, not a performance claim
-            assertTrue(current.halt(true, 30_000L), "the scheduler must stop");
+            // halt takes NANOSECONDS, not millis: 30_000L is 30 microseconds and times out on a loaded runner
+            assertTrue(current.halt(true, TimeUnit.SECONDS.toNanos(30L)), "the scheduler must stop");
         }
     }
 

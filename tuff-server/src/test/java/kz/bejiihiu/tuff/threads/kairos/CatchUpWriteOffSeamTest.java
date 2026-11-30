@@ -37,7 +37,8 @@ class CatchUpWriteOffSeamTest {
         final TickRegionScheduler current = this.scheduler;
         this.scheduler = null;
         if (current != null) {
-            assertTrue(current.halt(true, 10_000L), "the scheduler must stop");
+            // halt takes NANOSECONDS: 10_000L is ten microseconds, not ten seconds
+            assertTrue(current.halt(true, TimeUnit.SECONDS.toNanos(30L)), "the scheduler must stop");
         }
     }
 
