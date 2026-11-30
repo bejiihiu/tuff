@@ -16,7 +16,8 @@ import org.junit.platform.suite.api.SuiteDisplayName;
 @Suite(failIfNoTests = false)
 @SuiteDisplayName("Tuff entity tracking tests")
 @IncludeTags("AllFeatures")
-@SelectClasses({SynchedEntityDataDirtyTest.class, TrackingPlannerTest.class, TrackingSequenceTest.class, TrackingWiringTest.class})
+@SelectClasses({SynchedEntityDataDirtyTest.class, TrackingPlannerTest.class, TrackingPlannerParityTest.class,
+    TrackingSequenceTest.class, TrackingWiringTest.class})
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffTrackingTestSuite {
 }

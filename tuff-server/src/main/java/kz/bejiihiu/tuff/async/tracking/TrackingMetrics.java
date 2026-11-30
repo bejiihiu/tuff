@@ -32,7 +32,7 @@ public final class TrackingMetrics {
 
     private final LongAdder failed = new LongAdder();
 
-    private final LongAdder produced = new LongAdder();
+    private final LongAdder plans = new LongAdder();
 
     private final LongAdder planNanos = new LongAdder();
 
@@ -51,12 +51,9 @@ public final class TrackingMetrics {
 
     /**
      * Records that a capture was handed to the pool.
-     *
-     * @param input the capture, for its descriptor
      */
-    static void submitted(final TrackingInput input) {
+    static void submitted() {
         INSTANCE.submitted.increment();
-        INSTANCE.produced.increment();
     }
 
     /**
@@ -110,11 +107,15 @@ public final class TrackingMetrics {
     }
 
     /**
-     * Records how long a worker spent planning.
+     * Records how long a worker spent planning, and that it produced a plan.
+     *
+     * <p>This is the only counter of plans: a capture that never came back is a capture, not a plan, and
+     * dividing the plan time by captures would understate the average exactly when the pool is failing.
      *
      * @param nanos wall time of one plan
      */
     static void planned(final long nanos) {
+        INSTANCE.plans.increment();
         INSTANCE.planNanos.add(nanos);
     }
 
@@ -134,12 +135,12 @@ public final class TrackingMetrics {
         }
         return new Snapshot(
             INSTANCE.submitted.sum(),
+            INSTANCE.plans.sum(),
             INSTANCE.applied.sum(),
             INSTANCE.packets.sum(),
             INSTANCE.awaiting.sum(),
             INSTANCE.rejected.sum(),
             INSTANCE.failed.sum(),
-            INSTANCE.produced.sum(),
             INSTANCE.planNanos.sum(),
             inlineReasons,
             staleOutcomes
@@ -159,24 +160,24 @@ public final class TrackingMetrics {
      * One reading of the counters.
      *
      * @param submitted   captures handed to the pool
+     * @param plans       plans the pool produced - what the average divides by
      * @param applied     plans that became packets
      * @param packets     packets of those plans
      * @param awaiting    ticks that ran on the region because the previous plan was still computing
      * @param rejected    captures the pool refused, or ticks with no pool at all
      * @param failed      plans the pool failed to produce
-     * @param produced    descriptors built off the region, inputs and plans together
      * @param planNanos   wall time the workers spent planning
      * @param inline      ticks that ran on the region, by reason
      * @param stale       plans that arrived but could not be applied, by reason
      */
     public record Snapshot(
         long submitted,
+        long plans,
         long applied,
         long packets,
         long awaiting,
         long rejected,
         long failed,
-        long produced,
         long planNanos,
         Map<TrackingSubject.Eligibility, Long> inline,
         Map<TrackingSubject.Outcome, Long> stale
@@ -196,13 +197,13 @@ public final class TrackingMetrics {
             for (final Long count : this.stale.values()) {
                 staleTotal += count;
             }
-            final long average = this.produced == 0L ? 0L : this.planNanos / this.produced;
+            final long average = this.plans == 0L ? 0L : this.planNanos / this.plans;
             return List.of(
                 "  entity tracking: " + this.submitted + " capture(s), " + this.applied + " applied, "
                     + inlineTotal + " inline (" + this.describeInline() + "), " + this.awaiting + " awaiting, "
                     + staleTotal + " stale (" + this.describeStale() + "), " + this.rejected + " rejected, "
                     + this.failed + " failed",
-                "    " + this.produced + " descriptor(s) built off the region, " + this.packets
+                "    " + this.plans + " plan(s) built off the region, " + this.packets
                     + " packet(s), " + average + " ns per plan on average, " + this.planNanos
                     + " ns moved off the region"
             );

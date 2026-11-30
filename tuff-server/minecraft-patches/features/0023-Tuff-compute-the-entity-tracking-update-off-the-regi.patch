@@ -138,7 +138,7 @@ index bdb4f9f5052fa5c919783b9cbe744c4c55cf9cae..a029bfcd19737b098eed8058b1f50f2d
          public static <T> SynchedEntityData.DataValue<T> create(final EntityDataAccessor<T> accessor, final T value) {
              EntityDataSerializer<T> serializer = accessor.serializer();
 diff --git a/net/minecraft/server/level/ServerEntity.java b/net/minecraft/server/level/ServerEntity.java
-index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b961e176395 100644
+index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..4421576178053b39752ac9cd65e9039713f15573 100644
 --- a/net/minecraft/server/level/ServerEntity.java
 +++ b/net/minecraft/server/level/ServerEntity.java
 @@ -53,7 +53,7 @@ import net.minecraft.world.phys.Vec3;
@@ -150,7 +150,7 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b96
      private static final Logger LOGGER = LogUtils.getLogger();
      private static final int TOLERANCE_LEVEL_ROTATION = 1;
      private static final double TOLERANCE_LEVEL_POSITION = 7.6293945E-6F;
-@@ -110,9 +110,16 @@ public class ServerEntity {
+@@ -110,10 +110,22 @@ public class ServerEntity {
      private boolean forceStateResync;
      public void onPlayerAdd() {
          this.forceStateResync = true;
@@ -165,23 +165,28 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b96
 +    // Tuff end
 +
      public void sendChanges() {
++        // Tuff start - the plan of the previous tick goes out before this tick touches any state, and its
++        // result decides whether the rest of this tick belongs to the region
++        final kz.bejiihiu.tuff.async.tracking.TrackingState.Slot tuffSlot =
++            this.tuffTracking.applyPending(this, this.level.getGameTime());
++        // Tuff end
          // Paper start - optimise collisions
          if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
-@@ -150,6 +157,8 @@ public class ServerEntity {
+             this.teleportDelay = 9999;
+@@ -150,6 +162,7 @@ public class ServerEntity {
              this.sendDirtyEntityData();
          }
  
-+        // Tuff start - the plan of the previous tick is sent here, before this tick moves the counter
-+        this.tuffTracking.applyPending(this, this.level.getGameTime());
++        // Tuff start - the counter below may move, so the slot above already ran; this is the capture half
          Vec3 currentPosition = this.entity.trackingPosition();
          this.interpolationTracker.updateTracking(currentPosition);
          if (this.entity.syncPosition) {
-@@ -157,6 +166,24 @@ public class ServerEntity {
+@@ -157,6 +170,24 @@ public class ServerEntity {
              this.entity.syncPosition = false;
          }
  
-+        // Tuff start - this tick's plan is taken here, and it describes the state above
-+        if (this.tuffTracking.tick(this, this.level.getGameTime(), kz.bejiihiu.tuff.async.tracking.TrackingSync.pool())) {
++        if (this.tuffTracking.tick(this, this.level.getGameTime(),
++            kz.bejiihiu.tuff.async.tracking.TrackingSync.pool(), tuffSlot)) {
 +            return;
 +        }
 +        // Tuff end
@@ -201,17 +206,12 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b96
          if (this.forceStateResync || this.entity.needsSync || this.updateInterval.test(this.tickCount) || this.entity.getEntityData().isDirty()) { // Paper - fix desync when a player is added to the tracker
              byte yRotn = Mth.packDegrees(this.entity.getYRot());
              byte xRotn = Mth.packDegrees(this.entity.getXRot());
-@@ -516,4 +543,158 @@ public class ServerEntity {
+@@ -516,4 +547,157 @@ public class ServerEntity {
  
          void sendToTrackingPlayersFiltered(Packet<? super ClientGamePacketListener> packet, Predicate<ServerPlayer> predicate);
      }
 +
 +    // Tuff start - entity tracking: the region half of the offload
-+    @Override
-+    public int trackingId() {
-+        return this.entity.getId();
-+    }
-+
 +    /**
 +     * Answers whether this tick may be planned off the region.
 +     *
@@ -312,6 +312,11 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b96
 +        if (this.entity.level() != this.level) {
 +            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.OTHER_LEVEL;
 +        }
++        if (((ca.spottedleaf.moonrise.patches.chunk_system.entity.ChunkSystemEntity)this.entity).moonrise$isHardColliding()) {
++            // the entity became hard colliding after the capture: this tick set the teleport delay to
++            // 9999 and needs the absolute sync the plan does not carry, so the tick is the region's
++            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.HARD_COLLIDING;
++        }
 +        if (this.tickCount != captured.tickCount()) {
 +            return kz.bejiihiu.tuff.async.tracking.TrackingSubject.Outcome.TICK_MISMATCH;
 +        }
@@ -350,8 +355,7 @@ index 48eaad3bf8093d921812a126a9414b23d1fd5bf8..29fcdad181fe8a99bb1a2563afc52b96
 +        if (this.forceStateResync == captured.forceStateResync()) {
 +            this.forceStateResync = false;
 +        }
-+        final List<SynchedEntityData.DirtyValue> sent = update.sentDirty();
-+        if (sent != null) {
++        final List<SynchedEntityData.DirtyValue> sent = update.sentDirty();        if (sent != null) {
 +            final SynchedEntityData entityData = this.entity.getEntityData();
 +            entityData.clearDirty(sent);
 +            this.trackedDataValues = entityData.getNonDefaultValues();

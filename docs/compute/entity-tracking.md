@@ -11,9 +11,8 @@ entity:
 
 1. decides whether its viewers have to be told anything this tick: a forced resync, a pending sync, the
    entity's update interval, or dirty synched values;
-2. builds the packets of the tick - a movement packet or an absolute position sync, a motion packet, the
+2. builds the packets of the tick - a motion packet, a movement packet or an absolute position sync, the
    synched data packet, a head rotation;
-3. sends each of them through the connection of every viewer.
 
 Step 3 is a queue insert per pair of entity and viewer, and it cannot leave the region: the order of a
 connection's packets is the order the region calls `send`. But steps 1 and 2 are arithmetic over values
@@ -101,23 +100,26 @@ a wrong one.
 
 ```
   entity tracking: N capture(s), N applied, N inline (N ...), N awaiting, N stale (N ...), N rejected, N failed
-    N descriptor(s) built off the region, N packet(s), N ns per plan on average, N ns moved off the region
+    N plan(s) built off the region, N packet(s), N ns per plan on average, N ns moved off the region
 ```
 
-`capture(s)` is how many entity ticks left the region, `applied` how many of them came back as packets,
-and the inline breakdown says why the rest stayed. `descriptor(s)` counts the captures and plans built off
-the region, `packet(s)` the packets those plans carried, and the last two numbers are the wall time the
-workers spent planning - which is the work the region no longer does.
+`capture(s)` is how many entity ticks left the region, `applied` how many plans came back and were sent, and
+the inline breakdown says why the rest stayed. `plan(s)` is how many plans the pool actually produced - a
+capture that never came back is a capture, not a plan - and the average divides by that, so a failing pool
+does not understate the cost. `packet(s)` counts what those plans carried, and the last two numbers are the
+wall time the workers spent planning, which is the work the region no longer does.
 
 The block appears when the compute engine is running, next to the container, loot, pathfinding and hopper
 blocks.
 
 ## What to expect
 
-- A healthy pool answers within one tick, so nearly every capture is applied and `inline` is mostly
-  `nothing to send` and `no viewers`.
-- Under load the queue refuses instead of growing, and refused captures simply run inline. A refusal is
-  cheaper than a plan that arrives after the entity moved again.
+- A healthy pool answers within one tick, so a capture that was accepted is almost always applied;
+  `inline` is mostly `nothing to send` and `no viewers`.
+- On a packed world the consumer's own queue is the governor, not an error: `maxQueuedTasks` is 512 and
+  four plans run at a time, so a region with hundreds of moving entities will see `rejected` grow and
+  those ticks simple run inline. That is the designed ceiling, not a symptom; if `rejected` stays at zero
+  the world is too small to matter.
 - A slow pool coalesces movement: the plan of the tick that was lost and the state of the tick after it
   end up in one packet. The client reaches the same place, one packet later and with one fewer packet.
 - Nothing in this path is configurable or switchable. There is one mode, and the failure path is the
@@ -125,38 +127,57 @@ blocks.
 
 ## Gates
 
-`TuffTrackingTestSuite` runs four gates:
+`TuffTrackingTestSuite` runs five gates, and they answer different questions:
 
-- the planner against hand-computed cases and ten thousand random states, including the property that a
-  relative delta decodes to the position it describes against the base the client holds;
-- fifty viewers and five hundred entities, twenty ticks, with movement, teleports, data changes and
-  removals, comparing the whole per connection, per entity packet stream against the inline reference;
-- a run with viewers joining and leaving and a radius that makes visibility change, checking that the
-  tracker ends in the same state and that no connection is ever told about an entity it does not track;
-- the degraded pools: one that loses every plan and one that never answers, both of which must leave
-  every connection consistent and send the data inline.
+- **the planner against a copy of vanilla's block.** `VanillaSendBlock` is a second transcription of
+  `ServerEntity.sendChangesInline`, written in one flat method with `createMovePacket` inlined, and ten
+  thousand seeded states must produce the same packets, in the same order, with the same state to adopt.
+  Editing the planner alone now fails here. What it cannot prove is that the copy is vanilla - only that
+  two independent readings of the same method agree - and the report says so;
+- **the pipeline against the region's own path.** Fifty viewers and five hundred entities, twenty ticks,
+  with movement, teleports, data changes and removals, comparing the per connection, per entity packet
+  stream of the offloaded run with the inline one;
+- **the update-interval phase over a thousand ticks.** Viewers join and leave all run long, plans are
+  captured and dropped, and the entity's update counter has to advance exactly once per tick whatever the
+  plan did. This is the gate of the drop path: a dropped plan that does not turn its tick into the
+  region's own work shifts `updateInterval` and the forced position every sixty ticks forever;
+- **the new viewer rule.** After a viewer starts tracking an entity, the first movement packet about it
+  must be an absolute sync, never a relative delta, and the run must have dropped a plan for it;
+- **the degraded pools.** One loses every plan and one never answers, both of which must leave every
+  connection consistent and send the data inline.
 
 The dirty capture has its own gate on the real `SynchedEntityData`: a dropped capture is captured again,
 a value written between the capture and the clear survives, and an item stack is copied at capture time.
 
-The numbers of the parity gate, on a two worker pool:
+The numbers of the pipeline gate, on a two worker pool:
 
 ```
-planner: 10000 states, 24618 packet(s), 6130 with a position, 1886 absolute, 0 violations
-parity:  50 viewer(s), 500 entity(s), 20 tick(s), 355212 packet(s) per viewer side,
-         3759 plan(s) applied off the region, 0 stale, 6506100 ns moved off the region
+parity:  50 viewer(s), 500 entity(s), 20 tick(s), 358754 packet(s) per viewer side,
+         3434 plan(s) applied off the region, 0 stale, 5881700 ns moved off the region
+phase:   1000 tick(s), 835 plan(s), 809 applied, 24 stale (new viewer)
 ```
 
-That is 355 212 packets on each side of the comparison and no difference in any of them, and about
-1.7 µs of packet assembly per plan that the region no longer does - roughly 0.33 ms per tracker tick for
+That is 358 754 packets on each side of the comparison and no difference in any of them, and about
+1.7 µs of packet assembly per plan that the region no longer does - roughly 0.29 ms per tracker tick for
 that world. The figure is the worker time of the plan, which is exactly the work that left the region;
-the capture the region still pays is not subtracted from it.
+the capture the region still pays is not subtracted from it. `stale` is zero because the gate waits for
+each tick's plans before the next tick; the thousand-tick gate is where drops happen on purpose.
 
 ## What a viewer cannot tell
 
-- The packets about one entity are the packets vanilla would have sent, in the same order, with the same
-  values. The tick they were sent in is the next one.
+- The packets about one entity are the packets the region would have sent, in the same order, from the
+  same planner; and the planner is held to a copy of vanilla's block. The tick they were sent in is the
+  next one.
 - A viewer that starts tracking an entity is never handed a relative delta: the plan of that tick is
   dropped and the region sends the absolute sync a new viewer needs.
 - An entity that is removed, or whose plan misses its slot, loses the updates that were coalesced into
   the next one and then gets the removal, which is the last word about it.
+
+## One ordering difference
+
+Vanilla sends, for one tick: the passenger packet, then the entity's own packets. Here the plan of the
+previous tick is sent at the very top of the tick, before the passenger packet of the current one, so a
+connection sees `pos(N-1)`, `SetPassengers(N)`, `pos(N)`. The two are independent - a passenger attach
+does not depend on the vehicle's position and the next plan corrects it anyway - but it is not vanilla's
+interleaving, and it is the price of applying the plan before anything of the current tick can move the
+state it was built against. The per entity packet stream is unaffected, which is what the gate compares.

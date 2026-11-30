@@ -5,6 +5,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -16,20 +17,28 @@ import org.jspecify.annotations.Nullable;
  * corrected out of. So while a plan is on its way the entity simply runs vanilla's block on the region,
  * which is the same work the plan describes and is correct by construction.
  *
- * <p>The tick is two calls on the region thread, in this order: {@link #applyPending} first - before
- * anything of this tick moved the entity's update counter, because that counter is the staleness key -
- * and {@link #tick} after the interpolation step and the interval advance, which is the state the
- * capture has to describe.
+ * <p>The tick is two calls on the region thread, in this order:
+ * <ol>
+ *     <li>{@link #applyPending} at the very top of the tracker tick, before anything of this tick
+ *     touches the entity - the update counter is the staleness key, and the interpolation step below
+ *     may advance it;</li>
+ *     <li>{@link #tick} after the interpolation step, which is the state the capture has to describe.</li>
+ * </ol>
  *
- * <p>That is also why there is no sequence number and no reorder buffer. Wire order is decided by the
- * order the region calls {@code connection.send}, which is the order it iterates its tracked entities,
- * and the region applies plans in that same iteration. A plan that arrives while its entity's slot is
- * already past is dropped, and the region does the work inline in that slot - the vanilla packet still
- * lands in the vanilla position of the stream.
+ * <p>The second call takes the result of the first as an argument instead of looking at the slot again.
+ * That is deliberate: a dropped plan has to turn this tick into the region's own work, or the update
+ * counter loses the increment of the tick it described, and the whole update interval drifts with it.
+ * Reading the slot twice is exactly how that branch goes dead.
  *
- * <p>Only {@link #pending} crosses a thread boundary: written once by the callback of the compute
- * future, read once by {@link #applyPending}. The object itself is immutable and fully published by the
- * volatile write.
+ * <p>There is no sequence number and no reorder buffer. Wire order is decided by the order the region
+ * calls {@code connection.send}, which is the order it iterates its tracked entities, and the region
+ * applies plans in that same iteration. A plan that arrives while its entity's slot is already past is
+ * dropped, and the region does the work inline in that slot - the vanilla packet still lands in the
+ * vanilla position of the stream.
+ *
+ * <p>Only the slot crosses a thread boundary: written once by the callback of the compute future, taken
+ * once by {@link #applyPending}. The reference is atomic so a plan published between the read and the
+ * clear of the old one stays in the slot for the next tick instead of being lost uncounted.
  */
 public final class TrackingState {
 
@@ -41,13 +50,39 @@ public final class TrackingState {
      */
     public static final int MAX_PLAN_AGE_TICKS = 3;
 
-    private volatile @Nullable Pending pending;
+    private final AtomicReference<Pending> pending = new AtomicReference<>();
 
     private volatile @Nullable CompletableFuture<TrackingUpdate> inFlight;
 
     private volatile boolean failed;
 
-    private boolean attempted;
+    /**
+     * Applies the plan that is waiting for its slot.
+     *
+     * <p>Called at the very top of the tracker tick, before the interpolation step and before the update
+     * interval may advance the entity's counter: the counter is the staleness key, and a tick that
+     * advanced it between the capture and the slot means the plan describes a tick that is gone.
+     *
+     * <p>A gate calls it too, after the last tick of a run, so its stream can be compared against the
+     * reference without the one plan that is still in flight.
+     *
+     * @param subject entity the plan belongs to
+     * @param tick    game time of the region
+     * @return whether there was a plan and whether it was used
+     */
+    public Slot applyPending(final TrackingSubject subject, final long tick) {
+        final @Nullable Pending plan = this.pending.getAndSet(null);
+        if (plan == null) {
+            return Slot.NOTHING;
+        }
+        final TrackingSubject.Outcome outcome = subject.apply(plan.captured(), plan.update(), tick);
+        if (outcome != TrackingSubject.Outcome.APPLIED) {
+            TrackingMetrics.stale(outcome);
+            return Slot.DROPPED;
+        }
+        TrackingMetrics.applied(plan.update());
+        return Slot.APPLIED;
+    }
 
     /**
      * Runs the capture half of one tracker tick for one entity.
@@ -58,15 +93,20 @@ public final class TrackingState {
      * @param subject entity the tick belongs to
      * @param tick    game time of the region
      * @param pool    pool captures are handed to
-     * @return {@code true} when the region must not run its own block for this entity, either because a
-     *     plan was applied or because a capture was submitted
+     * @param applied what {@link #applyPending} did in this tick
+     * @return {@code true} when the region must not run its own block for this entity
      */
-    public boolean tick(final TrackingSubject subject, final long tick, final TrackingPool pool) {
-        final boolean hadPlan = this.pending != null;
-        final boolean applied = this.applyPending(subject, tick);
-        if (hadPlan && !applied) {
-            // the plan could not be used, so this tick is the region's: vanilla's block sends the
-            // packets of this tick and advances the update counter, which a dropped plan must not skip
+    public boolean tick(
+        final TrackingSubject subject,
+        final long tick,
+        final TrackingPool pool,
+        final Slot applied
+    ) {
+        if (applied == Slot.DROPPED) {
+            // the plan of the previous tick could not be used, so this tick is the region's: vanilla's
+            // block sends the packets of this tick and advances the update counter, which the dropped
+            // plan must not skip. The failure of an older submission is bread too
+            this.failed = false;
             return false;
         }
         if (this.failed) {
@@ -89,7 +129,7 @@ public final class TrackingState {
         final @Nullable CompletableFuture<TrackingUpdate> future;
         try {
             future = pool.submit(input);
-        } catch (RuntimeException _) {
+        } catch (final RuntimeException _) {
             // refused by the queue, the consumer limit or a shutdown: nothing reached the pool
             TrackingMetrics.rejected();
             return false;
@@ -100,45 +140,15 @@ public final class TrackingState {
             return false;
         }
         subject.commitCapture();
-        this.attempted = true;
-        TrackingMetrics.submitted(input);
+        TrackingMetrics.submitted();
         this.inFlight = future.whenComplete((update, failure) -> {
             if (failure != null || update == null) {
                 TrackingMetrics.failed();
                 this.failed = true;
                 return;
             }
-            this.pending = new Pending(input, update);
+            this.pending.set(new Pending(input, update));
         });
-        return true;
-    }
-
-    /**
-     * Applies the plan that is waiting for its slot, without waiting for the next tracker tick.
-     *
-     * <p>The region calls this at the top of the tick, before the interpolation step and before the
-     * update interval may advance the entity's counter: the counter is the staleness key, and a tick
-     * that advanced it between the capture and the slot means the plan describes a tick that is gone.
-     *
-     * <p>A gate calls it too, after the last tick of a run, so its stream can be compared against the
-     * reference without the one plan that is still in flight.
-     *
-     * @param subject entity the plan belongs to
-     * @param tick    game time of the region
-     * @return {@code true} when the plan was applied
-     */
-    public boolean applyPending(final TrackingSubject subject, final long tick) {
-        final @Nullable Pending plan = this.pending;
-        this.pending = null;
-        if (plan == null) {
-            return false;
-        }
-        final TrackingSubject.Outcome outcome = subject.apply(plan.captured(), plan.update(), tick);
-        if (outcome != TrackingSubject.Outcome.APPLIED) {
-            TrackingMetrics.stale(outcome);
-            return false;
-        }
-        TrackingMetrics.applied(plan.update());
         return true;
     }
 
@@ -160,24 +170,27 @@ public final class TrackingState {
         try {
             future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             return true;
-        } catch (TimeoutException _) {
+        } catch (final TimeoutException _) {
             return false;
-        } catch (ExecutionException _) {
+        } catch (final ExecutionException _) {
             // the task failed; the counter has it and the region falls back on the next tick
             return true;
         }
     }
 
     /**
-     * Answers whether a capture was ever handed over for this entity.
-     *
-     * <p>Separates "the entity never had anything to send" from "the pool did not answer", which is what
-     * an operator reading the counters needs to tell apart.
-     *
-     * @return {@code true} when at least one capture was submitted
+     * What happened to the plan a tick inherited from the one before.
      */
-    public boolean attempted() {
-        return this.attempted;
+    public enum Slot {
+
+        /** There was no plan waiting. */
+        NOTHING,
+
+        /** The plan was sent and its state adopted. */
+        APPLIED,
+
+        /** The plan arrived but could not be used, so this tick belongs to the region. */
+        DROPPED
     }
 
     /**

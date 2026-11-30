@@ -112,7 +112,6 @@ class TrackingPlannerTest {
         final TrackingUpdate update = TrackingPlanner.plan(in.build());
 
         assertTrue(update.packets().isEmpty(), "nothing was due");
-        assertFalse(update.sentData(), "no data packet either");
         assertNull(update.sentDirty(), "nothing to clear");
         assertEquals(1, update.next().tickCount(), "vanilla still counts the tick");
     }
@@ -129,7 +128,6 @@ class TrackingPlannerTest {
             assertInstanceOf(ClientboundSetEntityDataPacket.class, update.packets().getFirst().packet());
         assertEquals(List.of(value), packet.packedItems(), "the values are the captured copies");
         assertTrue(update.packets().getFirst().self(), "synched data goes to the entity itself as well");
-        assertTrue(update.sentData(), "the plan says the data left");
         assertEquals(List.of(new SynchedEntityData.DirtyValue(value, 7L)), update.sentDirty(), "what to clear");
         assertEquals(new Vec3(0.0d, 0.0d, 0.0d), update.next().positionBase(), "the base did not move");
     }
@@ -221,7 +219,8 @@ class TrackingPlannerTest {
 
             final int dataPackets = count(update.packets(), ClientboundSetEntityDataPacket.class);
             assertEquals(input.dirty() == null ? 0 : 1, dataPackets, "case " + index + ": one data packet at most");
-            assertEquals(input.dirty() != null, update.sentData(), "case " + index + ": the data flag");
+            assertEquals(input.dirty() == null ? null : input.dirty(), update.sentDirty(),
+                "case " + index + ": exactly the captured values are cleared");
 
             final @Nullable ClientboundMoveEntityPacket handOver = first(update.packets(), ClientboundMoveEntityPacket.class);
             final @Nullable ClientboundEntityPositionSyncPacket sync =

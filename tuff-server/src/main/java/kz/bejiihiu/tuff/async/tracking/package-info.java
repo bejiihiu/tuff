@@ -13,7 +13,8 @@
  *     <li>the region copies the entity's state into a {@link kz.bejiihiu.tuff.async.tracking.TrackingInput}
  *     and hands it to the compute pool;</li>
  *     <li>a worker turns it into a {@link kz.bejiihiu.tuff.async.tracking.TrackingUpdate} - the packets
- *     of the tick, in wire order, and the state that becomes true once they are sent;</li>
+ *     of the tick in vanilla's wire order (motion, position, synched data, head rotation), and the state
+ *     that becomes true once they are sent;</li>
  *     <li>the region applies the plan in the same tracker slot on the next tick, sends the packets
  *     through the same synchronizer and only then adopts the state.</li>
  * </ol>

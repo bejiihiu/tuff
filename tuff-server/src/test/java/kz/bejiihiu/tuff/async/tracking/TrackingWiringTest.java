@@ -129,7 +129,7 @@ class TrackingWiringTest {
         assertTrue(lines.getFirst().startsWith("  entity tracking:"), "the summary line: " + lines.getFirst());
         assertTrue(lines.getFirst().contains("capture(s)"), "captures are counted: " + lines.getFirst());
         assertTrue(lines.getFirst().contains("inline"), "the refusals are broken down by reason");
-        assertTrue(lines.getLast().contains("descriptor(s) built off the region"), "the detail line: " + lines.getLast());
+        assertTrue(lines.getLast().contains("plan(s) built off the region"), "the detail line: " + lines.getLast());
         assertTrue(lines.getLast().contains("ns per plan"), "the cost of the moved work is measured");
     }
 

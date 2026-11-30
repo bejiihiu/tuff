@@ -15,6 +15,7 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundBundlePacket;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundProjectilePowerPacket;
 import net.minecraft.network.protocol.game.ClientboundRotateHeadPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
@@ -51,6 +52,15 @@ final class TrackingField {
      */
     private static final Duration IDLE = Duration.ofSeconds(30L);
 
+    /**
+     * How many packets a removal may swallow.
+     *
+     * <p>Four, which is one plan: the entity was removed before the slot of the plan that was in flight,
+     * so that plan's motion, position, data and head rotation are lost and the removal is the last word
+     * about the entity. More than that is not a removal, it is a lost stream.
+     */
+    private static final int MAX_COALESCED_PACKETS = 4;
+
     private final List<Fake> entities = new ArrayList<>();
 
     private final List<Watcher> watchers = new ArrayList<>();
@@ -66,6 +76,8 @@ final class TrackingField {
     private long tick;
 
     private int nextEntityId = 1;
+
+    private boolean removals = true;
 
     private TrackingField(final long seed, final TrackingPool pool, final double radius) {
         this.pool = pool;
@@ -126,6 +138,21 @@ final class TrackingField {
     }
 
     /**
+     * Turns entity removal off for a run whose streams are compared exactly.
+     *
+     * <p>An entity that is removed before the slot of its plan loses that plan, and the tick after it
+     * coalesces two ticks into one packet - a packet that never existed in the reference. That is
+     * harmless for the client (the removal is the last word) and it is covered by its own gate, but it
+     * makes a flat packet comparison meaningless, so the exact gate runs without removals.
+     *
+     * @return this field, for chaining
+     */
+    TrackingField withoutRemovals() {
+        this.removals = false;
+        return this;
+    }
+
+    /**
      * Runs one region tick: mutations, view updates, then the tracker slot of every entity.
      */
     void tick() {
@@ -140,7 +167,7 @@ final class TrackingField {
             }
         }
         for (final Fake entity : this.entities) {
-            entity.mutate(this.mutations);
+            entity.mutate(this.mutations, this.removals);
         }
         for (final Fake entity : this.entities) {
             if (entity.removed) {
@@ -209,6 +236,25 @@ final class TrackingField {
             states.put(entity.id, entity.content());
         }
         return states;
+    }
+
+    /**
+     * Returns the update counter of every entity that is still tracked, the phase of its interval.
+     *
+     * <p>An entity that is removed before the slot of its plan loses that plan, and with it the one
+     * counter advance the plan carried - the removal is the last word about the entity, so nothing is
+     * desynced, but its frozen counter is not comparable. Every surviving entity must match vanilla's.
+     *
+     * @return entity id to its counter
+     */
+    Map<Integer, Integer> phases() {
+        final Map<Integer, Integer> phases = new TreeMap<>();
+        for (final Fake entity : this.entities) {
+            if (!entity.removed) {
+                phases.put(entity.id, entity.phase());
+            }
+        }
+        return phases;
     }
 
     /**
@@ -293,7 +339,9 @@ final class TrackingField {
                 for (int index = 0; index < shared; index++) {
                     if (!want.get(index).equals(got.get(index))) {
                         return "viewer " + entry.getKey() + ", entity " + entity.getKey() + ", packet " + index
-                            + ": expected " + want.get(index) + ", got " + got.get(index);
+                            + ": expected " + want.get(index) + ", got " + got.get(index)
+                            + " [want " + want.size() + ", got " + got.size()
+                            + ", want around " + around(want, index) + ", got around " + around(got, index) + "]";
                     }
                 }
                 if (want.size() != got.size()) {
@@ -331,10 +379,14 @@ final class TrackingField {
             return false;
         }
         int reference = 0;
+        int dropped = 0;
         for (int candidate = 0; candidate < got.size() - 1; candidate++) {
             while (reference < want.size() - 1 && !want.get(reference).equals(got.get(candidate))) {
                 if (want.get(reference).startsWith("spawn ")) {
                     // a spawn is never coalesced away
+                    return false;
+                }
+                if (++dropped > MAX_COALESCED_PACKETS) {
                     return false;
                 }
                 reference++;
@@ -345,7 +397,7 @@ final class TrackingField {
             reference++;
         }
         for (; reference < want.size() - 1; reference++) {
-            if (want.get(reference).startsWith("spawn ")) {
+            if (want.get(reference).startsWith("spawn ") || ++dropped > MAX_COALESCED_PACKETS) {
                 return false;
             }
         }
@@ -366,8 +418,20 @@ final class TrackingField {
         return groups;
     }
 
-    private static int entityOf(final String line) {
-        if (line.startsWith("spawn ")) {
+    /**
+     * Renders a window of a stream around one packet, for a failure message.
+     *
+     * @param stream packets
+     * @param index  the packet the window is around
+     * @return the rendering
+     */
+    private static String around(final List<String> stream, final int index) {
+        final int from = Math.max(0, index - 2);
+        final int to = Math.min(stream.size(), index + 3);
+        return stream.subList(from, to).toString();
+    }
+
+    private static int entityOf(final String line) {        if (line.startsWith("spawn ")) {
             return Integer.parseInt(line.substring(6));
         }
         if (line.startsWith("remove ")) {
@@ -446,9 +510,10 @@ final class TrackingField {
         /**
          * Moves the entity and changes its data for one tick.
          *
-         * @param seeded deterministic random of the run
+         * @param seeded   deterministic random of the run
+         * @param removals whether the entity may be removed by this tick
          */
-        void mutate(final Seeded seeded) {
+        void mutate(final Seeded seeded, final boolean removals) {
             if (this.removed) {
                 return;
             }
@@ -497,7 +562,15 @@ final class TrackingField {
                 this.verticalCollision = seeded.chance(50);
                 this.horizontalCollision = seeded.chance(50);
             }
-            if (seeded.nextInt(500) == 0) {
+            if (seeded.chance(1)) {
+                // a kind that has to stay on the region: a passenger or an item frame
+                if (seeded.chance(50)) {
+                    this.passenger = !this.passenger;
+                } else {
+                    this.itemFrame = !this.itemFrame;
+                }
+            }
+            if (removals && seeded.nextInt(500) == 0) {
                 this.removed = true;
                 for (final Watcher watcher : List.copyOf(this.viewers)) {
                     watcher.stream.add("remove " + this.id);
@@ -550,20 +623,24 @@ final class TrackingField {
          */
         void serve(final long tick, final TrackingPool pool) {
             // the slot of the previous tick's plan, before this tick moves the update counter
-            this.tracking.applyPending(this, tick);
+            final TrackingState.Slot slot = this.tracking.applyPending(this, tick);
             this.lerp.updateTracking(this.position, this.syncPosition);
             if (this.syncPosition) {
                 this.tickCount = this.tickCount / this.period * this.period + this.period;
                 this.syncPosition = false;
             }
-            if (this.tracking.tick(this, tick, pool)) {
+            if (this.tracking.tick(this, tick, pool, slot)) {
                 return;
             }
             this.sendInline(tick);
         }
 
         /**
-         * Runs vanilla's block on this entity: plan the capture, send it, adopt it.
+         * Runs the block on this entity on the region: plan the capture, send it, adopt it.
+         *
+         * <p>This is the region's own path, so it goes through the same planner the worker would use.
+         * That is the point of this rig - what it compares is the pipeline, not the transcription - and
+         * the transcription has its own gate against a literal copy of vanilla's block.
          *
          * @param tick game time
          */
@@ -641,9 +718,17 @@ final class TrackingField {
             return this.id + " pos=" + this.position + " values=" + this.data.values();
         }
 
-        @Override
-        public int trackingId() {
-            return this.id;
+        /**
+         * Renders the update counter, so a long run can compare the interval phase of both runs.
+         *
+         * <p>A plan that is dropped must still advance the counter exactly once for the tick it
+         * described; otherwise the phase of {@code updateInterval.test} and of the forced position every
+         * sixty ticks drifts away from vanilla for the rest of the run.
+         *
+         * @return the update counter
+         */
+        int phase() {
+            return this.tickCount;
         }
 
         @Override
@@ -736,51 +821,60 @@ final class TrackingField {
             }
             return Outcome.APPLIED;
         }
+    }
 
-        /**
-         * Renders one packet as the stream a viewer would see.
-         *
-         * @param entityId entity the packet is about
-         * @param packet   the packet
-         * @return a stable rendering, equal between two runs that sent the same packet
-         */
-        private static String render(final int entityId, final Packet<?> packet) {
-            if (packet instanceof ClientboundMoveEntityPacket.Pos pos) {
-                return entityId + " pos " + pos.getPositionDelta() + " ground=" + pos.isOnGround();
-            }
-            if (packet instanceof ClientboundMoveEntityPacket.PosRot posRot) {
-                return entityId + " posrot " + posRot.getPositionDelta() + " yaw=" + posRot.getYRot()
-                    + " pitch=" + posRot.getXRot() + " ground=" + posRot.isOnGround();
-            }
-            if (packet instanceof ClientboundMoveEntityPacket.Rot rot) {
-                return entityId + " rot yaw=" + rot.getYRot() + " pitch=" + rot.getXRot() + " ground=" + rot.isOnGround();
-            }
-            if (packet instanceof ClientboundEntityPositionSyncPacket sync) {
-                return entityId + " sync " + sync.position() + " yaw=" + sync.yRot()
-                    + " pitch=" + sync.xRot() + " ground=" + sync.onGround();
-            }
-            if (packet instanceof ClientboundSetEntityMotionPacket motion) {
-                return entityId + " motion " + motion.movement();
-            }
-            if (packet instanceof ClientboundSetEntityDataPacket data) {
-                final StringBuilder out = new StringBuilder(entityId + " data[");
-                for (final SynchedEntityData.DataValue<?> value : data.packedItems()) {
-                    out.append(value.id()).append('=').append(value.value()).append(';');
-                }
-                return out.append(']').toString();
-            }
-            if (packet instanceof ClientboundRotateHeadPacket head) {
-                return entityId + " head yaw=" + head.getYHeadRot();
-            }
-            if (packet instanceof ClientboundBundlePacket bundle) {
-                final StringBuilder out = new StringBuilder(entityId + " bundle[");
-                for (final Packet<?> sub : bundle.subPackets()) {
-                    out.append(sub.type()).append(';');
-                }
-                return out.append(']').toString();
-            }
-            return entityId + " " + packet.type();
+    /**
+     * Renders one packet as the stream a viewer would see.
+     *
+     * <p>The fields a client acts on are part of the rendering: the delta, the angles, the ground flag,
+     * the synched value with its serializer, the head yaw, and the power of a bundle sub packet. Two
+     * runs that sent the same packet render the same line.
+     *
+     * @param entityId entity the packet is about
+     * @param packet   the packet
+     * @return a stable rendering
+     */
+    static String render(final int entityId, final Packet<?> packet) {
+        if (packet instanceof ClientboundMoveEntityPacket.Pos pos) {
+            return entityId + " pos " + pos.getPositionDelta() + " ground=" + pos.isOnGround();
         }
+        if (packet instanceof ClientboundMoveEntityPacket.PosRot posRot) {
+            return entityId + " posrot " + posRot.getPositionDelta() + " yaw=" + posRot.getYRot()
+                + " pitch=" + posRot.getXRot() + " ground=" + posRot.isOnGround();
+        }
+        if (packet instanceof ClientboundMoveEntityPacket.Rot rot) {
+            return entityId + " rot yaw=" + rot.getYRot() + " pitch=" + rot.getXRot() + " ground=" + rot.isOnGround();
+        }
+        if (packet instanceof ClientboundEntityPositionSyncPacket sync) {
+            return entityId + " sync " + sync.position() + " yaw=" + sync.yRot()
+                + " pitch=" + sync.xRot() + " ground=" + sync.onGround();
+        }
+        if (packet instanceof ClientboundSetEntityMotionPacket motion) {
+            return entityId + " motion " + motion.movement();
+        }
+        if (packet instanceof ClientboundSetEntityDataPacket data) {
+            final StringBuilder out = new StringBuilder(entityId + " data[");
+            for (final SynchedEntityData.DataValue<?> value : data.packedItems()) {
+                out.append(value.id()).append(':')
+                    .append(EntityDataSerializers.getSerializedId(value.serializer())).append('=')
+                    .append(value.value()).append(';');
+            }
+            return out.append(']').toString();
+        }
+        if (packet instanceof ClientboundRotateHeadPacket head) {
+            return entityId + " head yaw=" + head.getYHeadRot();
+        }
+        if (packet instanceof ClientboundProjectilePowerPacket power) {
+            return entityId + " power " + power.getAccelerationPower();
+        }
+        if (packet instanceof ClientboundBundlePacket bundle) {
+            final StringBuilder out = new StringBuilder(entityId + " bundle[");
+            for (final Packet<?> sub : bundle.subPackets()) {
+                out.append(render(entityId, sub)).append(';');
+            }
+            return out.append(']').toString();
+        }
+        return entityId + " " + packet.type();
     }
 
     /**
@@ -880,3 +974,4 @@ final class TrackingField {
         }
     }
 }
+

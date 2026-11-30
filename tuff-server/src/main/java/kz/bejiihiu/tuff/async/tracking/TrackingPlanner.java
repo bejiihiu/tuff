@@ -77,9 +77,7 @@ public final class TrackingPlanner {
             return new TrackingUpdate(
                 input.capturedTick(),
                 entityId,
-                input.tickCount(),
                 List.of(),
-                false,
                 null,
                 new TrackingUpdate.NextState(
                     previous.lastSentYRot(),
@@ -139,11 +137,9 @@ public final class TrackingPlanner {
         Vec3 positionBase = previous.positionBase();
         byte lastSentYRot = previous.lastSentYRot();
         byte lastSentXRot = previous.lastSentXRot();
-        boolean sentData = false;
         final @Nullable List<SynchedEntityData.DirtyValue> dirty = input.dirty();
         if (move.packet() != null) {
             packets.add(new TrackingUpdate.Delivery(move.packet(), false));
-            sentData = dirty != null;
             if (dirty != null) {
                 packets.add(new TrackingUpdate.Delivery(new ClientboundSetEntityDataPacket(entityId, values(dirty)), true));
             }
@@ -155,7 +151,6 @@ public final class TrackingPlanner {
                 lastSentXRot = xRot;
             }
         } else if (dirty != null) {
-            sentData = true;
             packets.add(new TrackingUpdate.Delivery(new ClientboundSetEntityDataPacket(entityId, values(dirty)), true));
         }
 
@@ -169,9 +164,7 @@ public final class TrackingPlanner {
         return new TrackingUpdate(
             input.capturedTick(),
             entityId,
-            input.tickCount(),
             List.copyOf(packets),
-            sentData,
             dirty,
             new TrackingUpdate.NextState(
                 lastSentYRot,

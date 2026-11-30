@@ -17,23 +17,20 @@ import org.jspecify.annotations.Nullable;
  * have to know which player it is encoding for. Packet objects are immutable snapshot holders built
  * from primitives, so they can be handed to any number of connections as they are.
  *
- * <p>The order of {@link #packets()} is the order the client must see: position, motion, data, head,
- * exactly as the vanilla block emits them.
+ * <p>The order of {@link #packets()} is the order the client must see, which is vanilla's: motion,
+ * then the position packet, then the synched data, then the head rotation. Motion comes first because
+ * the entity has to be moving before the packet that places it arrives.
  *
- * @param capturedTick        game time of the capture this plan belongs to
- * @param entityId            network id the packets were built for
- * @param tickCountAtCapture  the entity's update counter at capture, the staleness key
- * @param packets             packet descriptors in wire order
- * @param sentData            whether a synched data packet is among them
- * @param sentDirty           the dirty values that packet carried, cleared when the plan is applied
- * @param next                state the region adopts after the packets left
+ * @param capturedTick game time of the capture this plan belongs to
+ * @param entityId     network id the packets were built for
+ * @param packets      packet descriptors in wire order
+ * @param sentDirty    the dirty values the data packet carried, cleared when the plan is applied
+ * @param next         state the region adopts after the packets left
  */
 public record TrackingUpdate(
     long capturedTick,
     int entityId,
-    int tickCountAtCapture,
     List<Delivery> packets,
-    boolean sentData,
     @Nullable List<SynchedEntityData.DirtyValue> sentDirty,
     NextState next
 ) {

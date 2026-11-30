@@ -13,13 +13,6 @@ package kz.bejiihiu.tuff.async.tracking;
 public interface TrackingSubject {
 
     /**
-     * Returns the network id of the entity.
-     *
-     * @return the entity id
-     */
-    int trackingId();
-
-    /**
      * Answers whether this tick may be computed off the region.
      *
      * <p>This is the single gate for everything that has to stay on the region: visibility, entity
@@ -127,6 +120,9 @@ public interface TrackingSubject {
 
         /** A viewer started tracking after the capture, so the plan cannot place it correctly. */
         NEW_VIEWER("new viewer"),
+
+        /** The entity became hard colliding after the capture, so this tick needs its absolute sync. */
+        HARD_COLLIDING("hard colliding"),
 
         /** The plan is older than the configured age budget. */
         TOO_OLD("too old");
