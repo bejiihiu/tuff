@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Mon, 30 Nov 2026 07:23:31 +0500
+Subject: [PATCH] Tuff: count map band colours without a multiset
+
+
+diff --git a/net/minecraft/world/item/MapItem.java b/net/minecraft/world/item/MapItem.java
+index 6b51b3a46ba057320379f6355bb4c774992e6390..4f5492a79e2d97d9e143b657beb43484ece84115 100644
+--- a/net/minecraft/world/item/MapItem.java
++++ b/net/minecraft/world/item/MapItem.java
+@@ -1,9 +1,5 @@
+ package net.minecraft.world.item;
+ 
+-import com.google.common.collect.Iterables;
+-import com.google.common.collect.LinkedHashMultiset;
+-import com.google.common.collect.Multiset;
+-import com.google.common.collect.Multisets;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.Direction;
+ import net.minecraft.core.Holder;
+@@ -104,6 +100,7 @@ public class MapItem extends Item {
+             BlockPos.MutableBlockPos blockPos = new BlockPos.MutableBlockPos();
+             BlockPos.MutableBlockPos belowPos = new BlockPos.MutableBlockPos();
+             boolean foundConsecutiveChanges = false;
++            final kz.bejiihiu.tuff.maps.MapColorTally tuffColorTally = new kz.bejiihiu.tuff.maps.MapColorTally(); // Tuff - count the pixel's colours in two arrays instead of a multiset
+ 
+             for (int imgX = playerImgX - radius + 1; imgX < playerImgX + radius; imgX++) {
+                 if ((imgX & 15) == (holdingPlayer.step & 15) || foundConsecutiveChanges) {
+@@ -116,7 +113,7 @@ public class MapItem extends Item {
+                             boolean ditherBlack = distanceToPlayerSqr > (radius - 2) * (radius - 2);
+                             int averagingAreaMinX = (centerX / scale + imgX - 64) * scale;
+                             int averagingAreaMinZ = (centerZ / scale + imgY - 64) * scale;
+-                            Multiset<MapColor> colorCount = LinkedHashMultiset.create();
++                            tuffColorTally.reset(); // Tuff - the tally is reused for every pixel
+                             LevelChunk chunk = level.getChunkIfLoaded( // Paper - Maps shouldn't load chunks // Folia - super important that it uses getChunkIfLoaded
+                                 SectionPos.blockToSectionCoord(averagingAreaMinX), SectionPos.blockToSectionCoord(averagingAreaMinZ)
+                             );
+@@ -127,9 +124,9 @@ public class MapItem extends Item {
+                                     int ceilingNoise = averagingAreaMinX + averagingAreaMinZ * 231871;
+                                     ceilingNoise = ceilingNoise * ceilingNoise * 31287121 + ceilingNoise * 11;
+                                     if ((ceilingNoise >> 20 & 1) == 0) {
+-                                        colorCount.add(Blocks.DIRT.defaultBlockState().getMapColor(level, BlockPos.ZERO), 10);
++                                        tuffColorTally.add(Blocks.DIRT.defaultBlockState().getMapColor(level, BlockPos.ZERO), 10);
+                                     } else {
+-                                        colorCount.add(Blocks.STONE.defaultBlockState().getMapColor(level, BlockPos.ZERO), 100);
++                                        tuffColorTally.add(Blocks.STONE.defaultBlockState().getMapColor(level, BlockPos.ZERO), 100);
+                                     }
+ 
+                                     averageAreaHeight = 100.0;
+@@ -164,13 +161,13 @@ public class MapItem extends Item {
+ 
+                                             data.checkBanners(level, blockPos.getX(), blockPos.getZ());
+                                             averageAreaHeight += (double)columnY / (scale * scale);
+-                                            colorCount.add(state.getMapColor(level, blockPos));
++                                            tuffColorTally.add(state.getMapColor(level, blockPos));
+                                         }
+                                     }
+                                 }
+ 
+                                 waterDepth /= scale * scale;
+-                                MapColor color = Iterables.getFirst(Multisets.copyHighestCountFirst(colorCount), MapColor.NONE);
++                                MapColor color = tuffColorTally.dominant(); // Tuff - the same colour the sorted multiset copy used to return
+                                 MapColor.Brightness brightness;
+                                 if (color == MapColor.WATER) {
+                                     double diff = waterDepth * 0.1 + (imgX + imgY & 1) * 0.2;
