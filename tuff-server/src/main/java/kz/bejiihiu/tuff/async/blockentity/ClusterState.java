@@ -113,6 +113,18 @@ final class ClusterState {
     }
 
     /**
+     * Releases a plan that is still in flight when the window closes. A worker that never answers
+     * must not freeze the cluster forever; the late result, if it ever arrives, goes through the same
+     * generation and fingerprint checks as any other plan.
+     */
+    void closeWindow() {
+        if (this.active == null && this.pending.get() == null && this.inFlight) {
+            this.inFlight = false;
+            this.owner.markDirty();
+        }
+    }
+
+    /**
      * Runs one member tick. The first member of the tick drives the whole cluster; the rest see
      * {@code lastHandledTick} and skip or inline with it.
      *

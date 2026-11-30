@@ -56,10 +56,10 @@ index 79354cc18d3e11102cfb84ea09c9b76e24483d53..d36fa780dbe6765df2ca1fe07793b55e
  
      // time
 diff --git a/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
-index a9b680b8b90c9097acd890309586c1a5546acacb..8690826894d8692b0f07813d0678bcfca5a63ec2 100644
+index a9b680b8b90c9097acd890309586c1a5546acacb..eb89ac5a5c56a2421997035b5e5665785cbbcef1 100644
 --- a/net/minecraft/world/level/block/entity/HopperBlockEntity.java
 +++ b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
-@@ -148,12 +148,36 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -148,12 +148,37 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
          this.cooldownTime = 0;
          this.tickedGameTime = gameTime;
      }
@@ -77,11 +77,12 @@ index a9b680b8b90c9097acd890309586c1a5546acacb..8690826894d8692b0f07813d0678bcfc
 +    // vanilla suppresses the setChanged side of setItem and calls it later, at the point the transfer
 +    // actually reaches; the timeline replays the same sequence, so it needs the same suppression
 +    public static void tuff$setSlotSilently(final Container container, final int slot, final ItemStack itemStack) {
++        final Boolean previous = IGNORE_TILE_UPDATES.get();
 +        IGNORE_TILE_UPDATES.set(Boolean.TRUE);
 +        try {
 +            container.setItem(slot, itemStack);
 +        } finally {
-+            IGNORE_TILE_UPDATES.set(Boolean.FALSE);
++            IGNORE_TILE_UPDATES.set(previous);
 +        }
 +    }
      // Tuff end - block entity park

@@ -104,6 +104,9 @@ final class RegionClusters {
     void closeWindow(final long epoch) {
         if (this.reliefEpoch == epoch) {
             this.reliefEpoch = 0L;
+            for (final ClusterState state : this.clusters) {
+                state.closeWindow();
+            }
         }
     }
 
