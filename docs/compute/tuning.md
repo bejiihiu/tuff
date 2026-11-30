@@ -121,10 +121,12 @@ ids your plugins use. The server registers five built-in feature consumers on it
 (half the capacity, a 1024-capture queue, no wait), `loot-unpack` (half the capacity, a 512-roll queue, no
 wait), `pathfinding` (thirty percent, queue shape from its template section), `entity-tracking` (four plans
 at a time, a 512-plan queue, a one-second wait) and `block-entities` (a fifth of the capacity, a 64-plan
-queue, no expiry, only inside a relief window) - so a `consumers.<id>` section for one of those tunes it
-rather than creating it. Only `pathfinding` has a section in the shipped template; the other four run on
-their built-in policy until a section is added. The chunk adapter also registers `chunk-generation` when the
-first world's chunk system is created; its template section is the live policy for rented generation stages.
+queue, no expiry, only inside a relief window) - so a `consumers.<id>` section for one of those changes
+its policy. Only `pathfinding` has a section in the shipped template; the other four run on
+their built-in policy until a section is added. The chunk adapter also uses `chunk-generation` as the live
+policy for rented generation stages: the adapter is installed with the first world's chunk system, and the
+consumer id is registered at start from the template section (without a section, on the first stage that
+actually rents a worker).
 A `max-threads` ceiling above the budget never binds while `threads: -1`; keep it at the budget as a guard.
 Only a fixed `threads` can go above the live budget, and it does so by skipping the live budget entirely. Any
 `lanes.*` change needs a restart; consumer policies are the only keys a reload applies to an already

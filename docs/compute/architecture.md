@@ -22,14 +22,16 @@ flowchart LR
 
 One engine owns exactly one queue, one worker pool and one metrics collector. Consumers are just ids with
 policies; they do not own threads. The engine registers the `default` consumer, the `region-relief`
-consumer and every configured override at start. Five server subsystems register their own consumer the
-first time they have work: the container slot diff (`container-sync`, on the first tick of the first open
-menu), the loot unpack (`loot-unpack`, on the first open of a loot container), the path search
+consumer and every configured override at start. Five server subsystems are wired to their own consumer
+and start submitting on first use: the container slot diff (`container-sync`, on the first tick of the
+first open menu), the loot unpack (`loot-unpack`, on the first open of a loot container), the path search
 (`pathfinding`, on the first path a mob asks for), entity tracking (`entity-tracking`, on the first
 tracked entity tick) and the hopper cluster planner (`block-entities`, on the first relief window that
-plans a cluster). The chunk adapter adds one more, `chunk-generation`, when the first chunk system is
-created: it submits the body of a parallel-capable generation stage and leaves ordering, area locks and
-shutdown to Moonrise. Every other id is a plugin's own.
+plans a cluster). The chunk adapter adds one more, `chunk-generation`: the adapter is installed with the
+first chunk system and submits the body of a parallel-capable generation stage, leaving ordering, area
+locks and shutdown to Moonrise. The id is registered at start from the shipped section; without that
+section the adapter registers it on the first stage that actually rents. Every other id is a plugin's
+own.
 
 | Component | Responsibility | Source |
 | --- | --- | --- |

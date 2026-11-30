@@ -29,6 +29,12 @@ gates.
 
 Rented work is submitted as the `chunk-generation` consumer with the `CHUNK_GENERATION` task type.
 
+The adapter is installed when a chunk system is created. The consumer id is a separate step: the engine
+registers it at start because the template carries a `consumers.chunk-generation` section; if that
+section is removed, the adapter registers the id on the first parallel-capable stage that actually rents
+a worker. Until then `/tuff compute consumers` shows the id (with the section) or does not list it at all
+(without the section).
+
 - Rented capacity is a concurrency limit on the consumer. With no configured section the adapter registers
   `max(1, Moonrise worker count)` as an absolute limit, which is the generation parallelism the server was
   already sized for.
@@ -112,8 +118,13 @@ first. `MinecraftServer.stopServer` calls
 `TuffChunkGen.awaitRentalDrain(10s)` immediately before `ComputeBootstrap.stop()`:
 
 1. the rental is closed, so every later stage task goes to Moonrise's queue;
-2. the hook waits until no rented body is running, bounded at ten seconds, and logs one line;
-3. then the compute engine stops.
+2. the hook waits until no rented body is running **and** no accepted stage is still waiting in the
+   compute queue, bounded at ten seconds;
+3. whatever is still queued when the wait ends is handed back: the queued engine task is cancelled, its
+   handle completes, and the adapter's completion handler puts the body on Moonrise's queue - the same
+   path a dropped engine takes. A task that started in the meantime keeps running;
+4. one line is logged (the warning names the running and still-queued counts), and then the compute
+   engine stops.
 
 The chunk system then halts on its own schedule. The adapter's `isActive()` counts rented bodies, so the
 sixty second halt wait cannot return while a body is still writing its `ProtoChunk`, and the save starts
@@ -123,7 +134,7 @@ after that.
 
 | Form | Shows |
 | --- | --- |
-| `/tuff gen`, `/tuff gen status` | rented/limit against the consumer, queue depth, fallback and refusal counters, priority moves, cancellations before start and bodies that reached the gate after a cancel. Three lines; the third appends `nothing rented yet` until the first stage is submitted |
+| `/tuff gen`, `/tuff gen status` | rented/limit against the consumer, queue depth, fallback and refusal counters, priority moves, cancellations before start and bodies that reached the gate after a cancel. Three lines. `rented` counts submissions the engine accepted; while it is zero the third line names the cause: `(N submission(s) refused, those stages went to Moonrise)` when the engine refused, `(no stage is renting: N task(s) came back from the engine to Moonrise)` when accepted work was handed back, `(no stage is renting: every stage so far stays on Moonrise)` when only the fallback moved, and `(nothing rented yet: no generation stage has been submitted)` when nothing asked at all. `moonrise` counts area-dependent stages too, so it rises on a healthy server |
 | `/tuff gen digest [radius]` | hashes a square of chunks around chunk `0,0` and writes `debug/gen-digest/seed-<seed>-r<radius>.txt` |
 
 `/tuff gen digest` reads chunks on the region thread that owns them and never loads anything. A chunk

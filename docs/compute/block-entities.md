@@ -174,12 +174,16 @@ barrels and hoppers - because their slot rules are flat and `setChanged` is the 
 effect a transfer has. A furnace, a brewing stand, a composter and an entity container all tick or
 filter on their own, so a hopper that touches one stays on the vanilla body.
 
-Discovery runs only when the region relief trigger opens a window, or after a cluster was dropped.
-It rejects a cluster if any member or container is outside the region (the per-position rule plus the
-chunk cube of the whole group), if a comparator or an observer is next to a container, if a member
-holds a loot table or `ticks-per.hopper-check` is above one, or if a plugin listens for a hopper move
-or a container search. A rejected cluster is not retried until the next window; the hoppers run
-vanilla and the reason is counted.
+Discovery runs when the region relief trigger opens a window. A dropped cluster - a failed check, a
+partial apply, a rebuilt region - only marks the region dirty; the rebuild happens at the next
+discovery, and that is the next window, not the next tick. Discovery rejects a cluster if any member
+or container is outside the region (the per-position rule plus the chunk cube of the whole group), if a
+comparator or an observer is next to a container, if a member holds a loot table or
+`ticks-per.hopper-check` is above one, or if a plugin listens for a hopper move or a container search.
+A cluster rejected at discovery is not retried until the next window; its members run vanilla and the
+reason is counted once per window. A capture that fails after discovery - a snapshot that no longer
+matches, a foreign or loot container, a refused submission - is retried on the next tick while the
+window stays open, and each failed attempt counts one refusal.
 
 ## Snapshot and fingerprint
 
@@ -224,6 +228,11 @@ of the execution capacity, weight 0.5, 64 queued plans, `REJECT` overflow and no
 computed the cluster is frozen, and one offset is applied per region tick afterwards; a new plan is
 captured when the horizon runs out and the window is still open.
 
+The unit itself is registered while the compute engine starts; the consumer id is registered on the
+first plan submission - or at start, if the operator added a `consumers.block-entities` section, because
+a configured override is registered with the engine - so `/tuff compute consumers` does not list
+`block-entities` on a server where no window ever planned a cluster.
+
 The production guarantee is parity at the end of the horizon, not tick by tick: a submitted plan cannot
 come back before the next tick, and a frozen cluster skips its member bodies until it does. The parity
 suite is synchronous, so it can compare every tick - that is a property of the test submitter, not a
@@ -244,12 +253,16 @@ per-operation stack precondition, the fact that a prefix of a log is a reachable
 state (each transfer is minus n at one side and plus n at the other in the same log), and the rule
 that a partial apply skips the rest of the tick instead of replaying a half-moved world.
 
-A cluster stays vanilla, and the reason is counted, on: a changed watched position or member (mismatch),
+A cluster is refused, and the reason is counted, on: a changed watched position or member (mismatch),
 a foreign region or border (foreign), a plugin listener (plugin), a loot table (loot), `hopper-check`
 above one (hopper check), a member that stopped ticking or a removed block entity (chunk unload), a
-rebuilt region (region), a comparator or observer (observed), a shape that is not a block-container
-transfer (ineligible), the size budget (budget), an item precondition (apply mismatch) and a missing
-engine or a refused submission (no engine).
+rebuilt region (region), a comparator or observer (observed), the size budget (budget), an item
+precondition (apply mismatch) and a missing engine or a refused submission (no engine).
+
+A refusal at capture or apply returns the members to their vanilla body for that tick and the cluster
+tries again on the next one while the window stays open. A refused submission is the one case with no
+vanilla body on the attempt tick: the members skip that tick, the cluster has no plan, and it retries
+on the next tick as well.
 
 Furnaces and brewing stands stay on the vanilla body. Their tick has three unconditional Bukkit
 events, a block update for `LIT` or `HAS_BOTTLE`, item drops on remainders and a loot context for the
@@ -288,6 +301,11 @@ Parity numbers from the cluster gate: the draining chain ends sixty ticks with 1
 and three items over 59 applied offsets and 233 mutations; the loop ends forty ticks with 25 360 bytes
 and thirty items over 39 offsets and 126 mutations; the drain ends forty ticks with 5 400 bytes and two
 items over 39 offsets and 56 mutations. Zero mismatches in all three.
+
+Those are numbers from the synchronous gate, not from a farm. This build's smoke run printed the unit
+registration (`1 work unit (block-entities)`) and `0 window(s)` / `0 cluster(s)`, because a server that
+never overruns never opens a window. A live `simulated` count and a live mismatch count are owner-run;
+see [Region relief](region-relief.md#metrics) for what the line prints.
 
 The park parity gate pins the `tickedGameTime` trap in both ticker orders: a push into a sleeping hopper
 gives it a cooldown of seven when the receiver already ticked this game tick and eight when its turn is
