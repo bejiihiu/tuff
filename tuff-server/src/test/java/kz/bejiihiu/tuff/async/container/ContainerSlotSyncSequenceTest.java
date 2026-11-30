@@ -161,12 +161,21 @@ class ContainerSlotSyncSequenceTest {
                 "slot " + slot + ": the capture must see the client as post-apply");
         }
 
+        // the capture the applying broadcast submitted has to be in hand before the next one, exactly like
+        // the gate steps the pipeline: a broadcast that finds no result falls back to the synchronous loop
+        // by design (a tick never waits for the pool), and on a loaded runner the worker can easily miss the
+        // 50 ms between two broadcasts. this test is about the quiet broadcast applying its own result, so
+        // the pool is gated instead of the assertion being relaxed.
+        assertTrue(candidate.awaitIdle(), "the capture of the applying broadcast must finish");
+
         // and the broadcast right after it applies that capture without sending anything: a capture built
         // before the apply would still see the pre-send client and send the same two slots again
         candidate.ticked();
         assertEquals(0, candidate.sent(encoder).count(),
             "the broadcast after an apply must not send the applied slots a second time");
         final ContainerSyncMetrics.Snapshot afterQuiet = ContainerSlotSync.metrics().snapshot();
+        assertEquals(0L, afterQuiet.inlineFallbacks() - afterApply.inlineFallbacks(),
+            "a quiet broadcast with a result in hand must never run the synchronous loop");
         assertEquals(1L, afterQuiet.applied() - afterApply.applied(),
             "the quiet broadcast must apply a result of its own, not fall back to the synchronous loop");
         assertTrue(candidate.awaitIdle(), "the capture of the quiet broadcast must finish");

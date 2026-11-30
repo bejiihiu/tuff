@@ -127,6 +127,8 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   gates.
 - [Recipe lookup cache](recipe-cache.md) - the bounded per-manager cache behind furnace, brewing and
   campfire lookups, its invalidation and its counters.
+- [Map colours](map-colour.md) - how a band's dominant colour is tallied without a multiset, the
+  tie-break it has to reproduce, and the allocation numbers.
 - [Tuning](tuning.md) — server-type presets, lane and spill choices, symptom → knob, anti-patterns.
 - [Operations](operations.md) — command, logs, metrics, JFR recordings, benchmarks, tuning, known limitations.
 - [Benchmarks](benchmarks.md) — JMH numbers for the submission path, dispatch, strategies, cancellation,
