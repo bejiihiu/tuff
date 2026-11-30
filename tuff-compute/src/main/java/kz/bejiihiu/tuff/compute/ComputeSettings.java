@@ -397,7 +397,7 @@ public record ComputeSettings(
      * Metrics and profiling options.
      *
      * <p>Collection itself is unconditional; {@code jfrEnabled} is diagnostics and the rest are
-     * windows. CPU utilisation is always estimated from busy worker time.
+     * windows. CPU utilisation is the process CPU load the runtime reports, not busy worker time.
      *
      * @param jfrEnabled             whether JFR events are emitted for submissions, executions and
      *                               worker state changes

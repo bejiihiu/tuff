@@ -166,7 +166,7 @@ public interface SchedulerMetrics {
     double throughputPerSecond();
 
     /**
-     * Returns the estimated CPU utilisation of the worker pool.
+     * Returns the CPU load of the whole server process as the runtime reports it.
      *
      * @return a value between {@code 0.0} and {@code 1.0}, or {@link Double#NaN} when the runtime
      *     exposes no estimate
