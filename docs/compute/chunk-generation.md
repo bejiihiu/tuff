@@ -29,9 +29,9 @@ gates.
 
 Rented work is submitted as the `chunk-generation` consumer with the `CHUNK_GENERATION` task type.
 
-- The limit is an absolute number of concurrent rented bodies. With no configured section the adapter
-  registers `max(1, Moonrise worker count)`, which is the generation parallelism the server was already
-  sized for.
+- Rented capacity is a concurrency limit on the consumer. With no configured section the adapter registers
+  `max(1, Moonrise worker count)` as an absolute limit, which is the generation parallelism the server was
+  already sized for.
 - If `async-compute.consumers.chunk-generation` already exists - it ships in `config/tuff.yml` - that
   policy is kept as it is. A whole number there is absolute; a decimal is a share of the execution
   capacity. `/tuff gen` reports the limit that was actually resolved.
@@ -123,7 +123,7 @@ after that.
 
 | Form | Shows |
 | --- | --- |
-| `/tuff gen`, `/tuff gen status` | rented/limit against the consumer, queue depth, fallback and refusal counters, priority moves, cancellations before start and bodies that reached the gate after a cancel |
+| `/tuff gen`, `/tuff gen status` | rented/limit against the consumer, queue depth, fallback and refusal counters, priority moves, cancellations before start and bodies that reached the gate after a cancel. Three lines; the third appends `nothing rented yet` until the first stage is submitted |
 | `/tuff gen digest [radius]` | hashes a square of chunks around chunk `0,0` and writes `debug/gen-digest/seed-<seed>-r<radius>.txt` |
 
 `/tuff gen digest` reads chunks on the region thread that owns them and never loads anything. A chunk

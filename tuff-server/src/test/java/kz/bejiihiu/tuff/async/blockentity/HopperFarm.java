@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -31,6 +32,7 @@ import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.HopperBlock;
@@ -38,6 +40,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.FurnaceBlockEntity;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
+import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import org.bukkit.support.RegistryHelper;
@@ -109,8 +112,12 @@ final class HopperFarm {
     private final Map<BlockPos, BlockState> states = new HashMap<>();
     private final Map<BlockPos, BlockEntity> blocks = new HashMap<>();
     private final List<BlockPos> tickers = new ArrayList<>();
+    private final List<TickingBlockEntity> tickerEntities = new ArrayList<>();
     private final Set<Long> changed = new HashSet<>();
     private final Set<Long> before = new HashSet<>();
+    private final Set<Long> watched = new HashSet<>();
+    private final Map<Long, Long> epochs = new HashMap<>();
+    private final AtomicReference<Object> clusterState = new AtomicReference<>();
     private final List<BlockPos> changes = new ArrayList<>();
     private final List<BlockPos> signals = new ArrayList<>();
     private final List<Step> steps = new ArrayList<>();
@@ -132,6 +139,7 @@ final class HopperFarm {
         Mockito.when(this.level.getBlockStateIfLoaded(Mockito.any())).thenAnswer(call -> this.states.get(call.getArgument(0)));
         Mockito.when(this.level.getBlockEntity(Mockito.any())).thenAnswer(call -> this.blocks.get(call.getArgument(0)));
         Mockito.when(this.level.hasChunkAt(Mockito.any())).thenReturn(true);
+        Mockito.when(this.level.shouldTickBlocksAt(Mockito.any(BlockPos.class))).thenReturn(true);
         Mockito.when(this.level.getRedstoneGameTime()).thenAnswer(call -> this.redstoneTime);
         Mockito.when(this.level.getEntitiesOfClass(Mockito.<Class<Entity>>any(), Mockito.any(), Mockito.any()))
             .thenAnswer(call -> {
@@ -143,7 +151,11 @@ final class HopperFarm {
             .thenAnswer(call -> this.changed.contains(call.getArgument(0, Long.class))
                 || this.before.contains(call.getArgument(0, Long.class)));
         Mockito.doAnswer(call -> {
-            this.changed.add(call.getArgument(0, Long.class));
+            final long position = call.getArgument(0, Long.class);
+            this.changed.add(position);
+            if (this.watched.contains(position)) {
+                this.epochs.merge(position, 1L, Long::sum);
+            }
             return null;
         }).when(this.worldData).tuff$noteBlockEntityChange(Mockito.anyLong());
         Mockito.doAnswer(call -> {
@@ -153,6 +165,23 @@ final class HopperFarm {
             this.changed.clear();
             return null;
         }).when(this.worldData).tuff$rotateBlockEntityChanges();
+        Mockito.when(this.worldData.tuff$blockEntityEpoch(Mockito.anyLong()))
+            .thenAnswer(call -> this.epochs.getOrDefault(call.getArgument(0, Long.class), 0L));
+        Mockito.doAnswer(call -> {
+            this.watched.add(call.getArgument(0, Long.class));
+            return null;
+        }).when(this.worldData).tuff$watchBlockEntity(Mockito.anyLong());
+        Mockito.doAnswer(call -> {
+            this.watched.clear();
+            this.epochs.clear();
+            return null;
+        }).when(this.worldData).tuff$clearWatchedBlockEntities();
+        Mockito.when(this.worldData.getBlockEntityTickers()).thenAnswer(call -> this.tickerEntities);
+        Mockito.when(this.worldData.tuff$blockEntityClusters()).thenAnswer(call -> this.clusterState.get());
+        Mockito.doAnswer(call -> {
+            this.clusterState.set(call.getArgument(0));
+            return null;
+        }).when(this.worldData).tuff$blockEntityClusters(Mockito.any());
 
         // what the patched Level.blockEntityChanged does, plus the record the parity gate compares
         Mockito.doAnswer(call -> {
@@ -172,6 +201,29 @@ final class HopperFarm {
 
         // the live answer needs a tick thread, so the harness describes the region instead
         HopperPark.ownership = (checked, pos) -> true;
+        BlockEntityClusters.ownership = permissiveOwnership();
+        BlockEntityClusters.submitter = (task, done) -> {
+            try {
+                done.accept(task.execute());
+            } catch (Exception _) {
+                done.accept(null);
+            }
+        };
+    }
+
+    static BlockEntityClusters.Ownership permissiveOwnership() {
+        return new BlockEntityClusters.Ownership() {
+
+            @Override
+            public boolean owns(final Level level, final BlockPos pos) {
+                return true;
+            }
+
+            @Override
+            public boolean ownsCube(final Level level, final BlockPos origin, final int radius) {
+                return true;
+            }
+        };
     }
 
     /**
@@ -291,6 +343,36 @@ final class HopperFarm {
     void order(final BlockPos... order) {
         this.tickers.clear();
         this.tickers.addAll(List.of(order));
+        this.tickerEntities.clear();
+        for (final BlockPos pos : order) {
+            final BlockEntity block = this.blocks.get(pos);
+            this.tickerEntities.add(new TickingBlockEntity() {
+
+                @Override
+                public void tick() {
+                }
+
+                @Override
+                public boolean isRemoved() {
+                    return block == null || block.isRemoved();
+                }
+
+                @Override
+                public BlockPos getPos() {
+                    return pos;
+                }
+
+                @Override
+                public String getType() {
+                    return "test";
+                }
+
+                @Override
+                public BlockEntity getTileEntity() {
+                    return block;
+                }
+            });
+        }
     }
 
     /**
@@ -303,6 +385,26 @@ final class HopperFarm {
         this.states.put(pos, state);
         // what the patched LevelChunk.setBlockState does
         HopperPark.noteChange(this.level, pos);
+    }
+
+    /**
+     * Places a plain block with no block entity, such as the stone above a loop hopper.
+     *
+     * @param pos   position
+     * @param state block state
+     */
+    void block(final BlockPos pos, final BlockState state) {
+        this.states.put(pos, state);
+    }
+
+    /**
+     * Removes a block entity, the way a chunk unload would.
+     *
+     * @param pos position
+     */
+    void removeBlock(final BlockPos pos) {
+        this.blocks.remove(pos);
+        this.states.remove(pos);
     }
 
     /**
@@ -323,6 +425,29 @@ final class HopperFarm {
             if (park) {
                 HopperBlockEntity.pushItemsTick(this.level, pos, state, hopper);
             } else {
+                HopperBlockEntity.pushItemsTickVanilla(this.level, pos, state, hopper);
+            }
+            this.steps.add(new Step(pos, this.cooldownClasses()));
+        }
+        // what the patched Level.tickBlockEntities does at the end of its loop
+        HopperPark.endTick(this.worldData);
+    }
+
+    /**
+     * Runs one tick with the cluster hook in front of the vanilla body, without the park. The cluster
+     * gate wants the cluster layer on its own; the park gate keeps running the patched body.
+     */
+    void tickCluster() {
+        this.redstoneTime++;
+        this.changes.clear();
+        this.steps.clear();
+        for (final BlockPos pos : this.tickers) {
+            final BlockEntity block = this.blocks.get(pos);
+            if (!(block instanceof HopperBlockEntity hopper) || hopper.isRemoved()) {
+                continue;
+            }
+            final BlockState state = this.stateAt(pos);
+            if (!BlockEntityClusters.tick(this.level, pos, state, hopper)) {
                 HopperBlockEntity.pushItemsTickVanilla(this.level, pos, state, hopper);
             }
             this.steps.add(new Step(pos, this.cooldownClasses()));
@@ -431,7 +556,29 @@ final class HopperFarm {
      * @param rule the rule
      */
     void ownership(final HopperPark.Ownership rule) {
+        this.ownership(rule, true);
+    }
+
+    /**
+     * Replaces the ownership rule for both the park and the cluster cube check.
+     *
+     * @param rule region rule
+     * @param cube whether the cluster cube check also owns its region
+     */
+    void ownership(final HopperPark.Ownership rule, final boolean cube) {
         HopperPark.ownership = rule;
+        BlockEntityClusters.ownership = new BlockEntityClusters.Ownership() {
+
+            @Override
+            public boolean owns(final Level level, final BlockPos pos) {
+                return rule.owns(level, pos);
+            }
+
+            @Override
+            public boolean ownsCube(final Level level, final BlockPos origin, final int radius) {
+                return cube;
+            }
+        };
     }
 
     /**
@@ -541,6 +688,21 @@ final class HopperFarm {
         int total = 0;
         for (int slot = 0; slot < container.getContainerSize(); slot++) {
             total += container.getItem(slot).getCount();
+        }
+        return total;
+    }
+
+    /**
+     * Counts every item in the farm, across every container.
+     *
+     * @return the item total
+     */
+    int totalItems() {
+        int total = 0;
+        for (final BlockEntity block : this.blocks.values()) {
+            if (block instanceof Container container) {
+                total += items(container);
+            }
         }
         return total;
     }

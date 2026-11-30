@@ -174,14 +174,14 @@ The trigger owns no work. A subsystem that has offloadable work registers a
 ```java
 final ReliefTrigger trigger = ComputeBootstrap.reliefTrigger().orElse(null);
 if (trigger != null) {
-    trigger.register(new PathfindingReliefUnit());
+    trigger.register(new MyReliefUnit());
 }
 
-final class PathfindingReliefUnit implements ReliefUnit {
+final class MyReliefUnit implements ReliefUnit {
 
     @Override
     public String id() {
-        return "pathfinding";
+        return "my-subsystem";
     }
 
     @Override
@@ -203,9 +203,12 @@ must be short: capture a snapshot, submit, return. A unit that throws is isolate
 `unitFailures`; the tick and the other units continue. A unit that wants to know whether a region still
 has a window can call `trigger.windowEpoch(regionId)`, which returns zero when the region is calm.
 
-**No built-in work unit ships in vanilla.** Nothing in the server is registered by default, so the trigger on
-a plain server opens windows that nobody listens to and only moves the counters. A plugin or a server
-subsystem has to register a unit before relief offloads anything.
+**One work unit ships: the hopper cluster planner.** `block-entities` is registered on the trigger while the
+compute engine starts, so a window on a stock server is not just a counter: the unit captures the hopper
+clusters of that region, submits their twenty-tick horizons under the `block-entities` consumer and applies
+the ordered log back on the region. Every other subsystem still needs its own unit - a window is a
+permission, not a task, and with every unit unregistered the trigger only moves counters. See
+[Hoppers](block-entities.md).
 
 ### Regions that stop ticking
 
@@ -221,9 +224,18 @@ not from the trigger. This is the honest gap of the current seam.
 
 ### When the trigger acts
 
-The trigger runs with the engine; there is no key that disables it, and a plain server with no registered
-unit keeps it near zero cost: it reads the tick feed, updates one counter per region and opens windows that
-no unit listens to.
+The trigger runs with the engine; there is no key that disables it. On a stock server it is not alone: the
+`block-entities` unit is registered at startup, so an open window actually plans hopper clusters. The cost
+on a calm server is still near zero - the trigger reads the tick feed and updates one counter per region,
+and the unit does nothing outside an open window:
+
+- a region that never overruns never opens a window, so the unit never captures a cluster there;
+- while a window is open, the unit captures a bounded number of clusters per pass and submits their
+  horizons; a cluster whose plan is in flight is frozen instead of ticked twice;
+- closing the window stops new captures, and a plan that arrives later is still applied after its own
+  fingerprint check;
+- an abandoned window runs no unit callback: the region stopped ticking, and there is no owner thread to
+  run it on.
 
 ```yaml
 async-compute:
@@ -280,11 +292,14 @@ The relief counters are part of `SchedulerMetrics#regionRelief()` and printed by
 ```
   region relief: enabled, 0 in flight / 8 per region, reserve 1 core(s)
     12 requests, 10 accepted, 9 completed, 1 stale, 2 inline fallbacks (1 expired), 0 failed, 0 dropped, 3.40 ms estimated saved
-  region relief trigger: on, no work units registered, 3 region(s), 1 window(s) open
+  region relief trigger: on, 1 work unit (block-entities), 3 region(s), 1 window(s) open
     4 windows entered, 3 exited, 0 abandoned; 27 overrun / 1800 calm bodies; 0 unit failures; last window 1.20 s ago
     suppressed 2 by cooldown, 0 by rate
     top offenders: region 5 (11 overrun, 2 windows, open), region 7 (4 overrun, 1 window)
 ```
+
+The `1 work unit (block-entities)` fragment lists the registered ids; with every unit unregistered the line
+reads `no work units registered` and nothing is offloaded.
 
 The word `enabled` on the first line is the report's label for "the path exists on this engine", not a
 state an operator can change: there is no key that turns relief off, and the line reads the same on an
@@ -324,8 +339,9 @@ the startup placeholder never shows up as a peak.
 
 ## Operational notes
 
-- The service and the consumer cost nothing when nothing submits. Register a unit only when there is a
-  region subsystem with genuinely offloadable work; without one the trigger only moves counters.
+- The service and the consumer cost nothing when nothing submits. The shipped `block-entities` unit plans
+  only inside an open window, so a region that never overruns pays nothing. Register another unit only when
+  there is a region subsystem with genuinely offloadable work; with none the trigger only moves counters.
 - Watch `inlineFallbacks` against `accepted`: a high fallback rate means the pool is too small for the relief
   share, the per-region cap is too low, or the queue wait is too short. All three are configuration, not
   corruption.
@@ -342,11 +358,11 @@ the startup placeholder never shows up as a peak.
 There is no switch that turns relief off; the path is part of the engine and a submission that the pool
 cannot take falls back to the region thread. What an operator can change:
 
-1. Deregister the work unit with `trigger.unregister(unit)`. Windows keep being counted, but no callback
-   runs and nothing is submitted.
+1. Deregister a work unit with `trigger.unregister(unit)` - for the shipped planner that is the
+   `block-entities` unit. Windows keep being counted, but no callback runs and nothing is submitted.
 2. A subsystem that stops calling `RegionRelief#submit` simply stops offloading. Queued requests of a region
    are cancelled through `RegionRelief#cancel(owner)` when the region stops.
 3. `reserved-cores: 0` removes the relief reserve from the pool floor; the relief consumer keeps its share of
-   the capacity, which only matters while something submits.
+   the capacity, which matters while a unit has clusters or requests in flight.
 
 No state survives a restart: the window epoch, the counters and the cooldown are rebuilt from zero.

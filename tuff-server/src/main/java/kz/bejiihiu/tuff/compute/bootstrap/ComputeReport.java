@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import kz.bejiihiu.tuff.async.blockentity.BlockEntityClusters;
 import kz.bejiihiu.tuff.async.blockentity.HopperParkMetrics;
 import kz.bejiihiu.tuff.async.container.ContainerSlotSync;
 import kz.bejiihiu.tuff.async.loot.LootUnpack;
@@ -177,6 +178,7 @@ public final class ComputeReport {
         lines.addAll(PathfindingSync.reportLines());
         lines.addAll(TrackingSync.reportLines());
         lines.addAll(HopperParkMetrics.reportLines());
+        lines.addAll(BlockEntityClusters.reportLines());
         trigger.ifPresent(snapshot -> lines.addAll(describeTrigger(snapshot)));
         return List.copyOf(lines);
     }
