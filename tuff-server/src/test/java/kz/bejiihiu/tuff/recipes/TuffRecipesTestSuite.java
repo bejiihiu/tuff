@@ -16,7 +16,7 @@ import org.junit.platform.suite.api.SuiteDisplayName;
 @Suite(failIfNoTests = false)
 @SuiteDisplayName("Tuff recipe cache tests")
 @IncludeTags("AllFeatures")
-@SelectClasses({RecipeCacheParityTest.class, RecipeCacheWorkloadTest.class})
+@SelectClasses({RecipeCacheParityTest.class, RecipeCacheWorkloadTest.class, RecipeCheckWiringTest.class})
 @ConfigurationParameter(key = "TestSuite", value = "AllFeatures")
 public class TuffRecipesTestSuite {
 }
