@@ -1,8 +1,10 @@
-# Hoppers: the park and the region rule
+# Hoppers: the park, the region rule and the cluster timeline
 
 A hopper that provably has nothing to do does not run its tick. A hopper that would have to touch a
-container of another region does not touch it. Both decisions are made on the region, inside the tick,
-and neither of them needs a compute task, a cluster, a snapshot or a queue. There is nothing to enable.
+container of another region does not touch it. A chain of hoppers inside one region can be simulated
+ahead on a compute worker and applied as an ordered log of mutations, but only while the region is
+overrunning and asks for relief. All three decisions are made on the region, and there is nothing to
+enable.
 
 ## What a hopper tick costs, and what is left of it
 
@@ -132,10 +134,11 @@ region rule, which refuses the foreign position either way.
 
 ## Observability
 
-`/tuff compute consumers` prints one line under the consumer table:
+`/tuff compute consumers` prints two lines under the consumer table:
 
 ```
   hopper park: N park(s) entered, N tick(s) skipped (N full, N empty), N wake-up(s) (N destination, ...), N foreign position(s) refused, N hook failure(s)
+  hopper clusters: N cluster(s) seen, N simulated, N refused (N mismatch, ...), N plan tick(s) / N log entrie(s) applied, N hopper tick(s) saved, N ns fingerprint over N check(s), N relief window(s) used, N hook failure(s)
 ```
 
 `tick(s) skipped` split by park is the size of the win: a farm of full hoppers over full chests should
@@ -146,35 +149,140 @@ an item that landed in it, a tick gap, a contents re-read or a rule that changed
 firing means the park is churning instead of sleeping. `foreign position(s) refused` counts positions a
 hopper was not allowed to look at: the count is of refusals, so a position in another region counts
 whether or not a container is actually there, and anything above zero on a single-region server is a
-bug. `hook failure(s)` must stay at zero: a throw out of a block entity ticker loses the hopper with its
-contents, so the hook catches everything and falls back to the vanilla tick.
+bug.
 
-## What this build does not do
+For the cluster line, `cluster(s) seen` is what discovery built, `simulated` is how many produced a
+plan, and `refused` is split by the reasons above. `plan tick(s)` counts applied offsets and
+`log entrie(s)` counts the mutations inside them; `hopper tick(s) saved` is the number of member tick
+bodies that were skipped, which is the size of the win. `relief window(s) used` counts windows where
+the unit actually planned at least one cluster.
 
-The park is stage one. The cluster simulation - a group of hoppers inside one region whose transfers are
-predicted ahead of time on a compute worker and applied as an ordered log of mutations - is not in this
-build. Furnaces and brewing stands are not parked either: their timers are cheap, their tick has
-unconditional Bukkit events, block updates and item drops, and parking them would save a fraction of
-what the hopper park saves while adding a second wake channel to get wrong. A hopper facing a full
-furnace does park, because the hopper is the one doing the reading.
+`hook failure(s)` must stay at zero in both lines: a throw out of a block entity ticker loses the
+hopper with its contents, so the hooks catch everything and fall back to the vanilla body.
+
+## Cluster simulation
+
+A cluster is a set of active hoppers that are connected through the containers they read or write: a
+hopper pushing into another hopper, two hoppers under the same chest and a hopper pulling from a
+hopper above it all end up in the same group. Only three container kinds are accepted - chests,
+barrels and hoppers - because their slot rules are flat and `setChanged` is the only observable side
+effect a transfer has. A furnace, a brewing stand, a composter and an entity container all tick or
+filter on their own, so a hopper that touches one stays on the vanilla body.
+
+Discovery runs only when the region relief trigger opens a window, or after a cluster was dropped.
+It rejects a cluster if any member or container is outside the region (the per-position rule plus the
+chunk cube of the whole group), if a comparator or an observer is next to a container, if a member
+holds a loot table or `ticks-per.hopper-check` is above one, or if a plugin listens for a hopper move
+or a container search. A rejected cluster is not retried until the next window; the hoppers run
+vanilla and the reason is counted.
+
+## Snapshot and fingerprint
+
+The snapshot is an immutable copy of the five hopper slots, the slots of every container (both halves
+of a double chest as one 54-slot compound), each member's cooldown, ticked time, facing, enabled bit
+and max stack, and the four config values the transfer reads. No live container, block entity or
+level crosses to the worker.
+
+The fingerprint is not a hash over every slot. A full-slot hash costs about as much as the vanilla
+tick it is supposed to replace, so it would pay for itself twice. Instead every position the model
+reads keeps a monotonic per-position epoch: the region increments it in the same notification that
+the park already uses (`Level.blockEntityChanged` and `LevelChunk.setBlockState`), the snapshot
+records the epoch of each read position, and the apply compares them. The watched set is exactly the
+members, the containers (both halves), and the block above each member; a block placed at any of
+those positions, a chest split, a redstone toggle or a player menu write increments one of them and
+invalidates the plan.
+
+A chunk epoch would be cheaper by a few entries but it would also fire on unrelated builds in the
+same chunk; the per-position epoch is the same notification stream narrowed to the positions that
+can change the answer. The comparator and observer check is repeated at every apply, so placing one
+during a horizon also invalidates the plan. The fingerprint also re-checks the member identity and
+its index in the ticker list, the redstone bit, the facing, the max stack, the container shapes and
+the config, so a reordered or rebuilt region cannot be applied.
+
+## Ordered mutation log
+
+The worker returns one list of mutations per tick for a horizon of twenty ticks. The operations are
+slot write, count write, hopper state write and a container change notification. The list is in
+vanilla's own order, which matters because a hopper that writes into another hopper is followed by the
+receiver reading that write in the same tick: a per-member end state would lose the value the receiver
+passed on. The region applies the log of one tick in the tick of the cluster's first member, then the
+other members skip their bodies for that tick. Each item operation carries the stack it expects, so a
+write that would land on an unknown stack is refused before it happens. An applied offset is never
+replayed; a plan is dropped as a whole on a fingerprint mismatch.
+
+## Relief unit
+
+The planner is a real `ReliefUnit` on the region relief trigger, the first registered work unit. The
+trigger opens a window when a region keeps overrunning; the unit captures the clusters of that region
+and submits their horizons under the `block-entities` consumer at `NORMAL` priority. While a plan is
+computed the cluster is frozen, and one offset is applied per region tick afterwards; a new plan is
+captured when the horizon runs out and the window is still open.
+
+A calm region does not capture a cluster at all. Computing a horizon on the region would cost more
+than the vanilla tick it replaces, and there is no relief to spend it on: the path is a way to shed
+work when a region is behind, not a second implementation that runs all the time. Closing the window
+stops new captures; work already submitted is still applied after its own fingerprint check.
+
+## Durability and the inline reasons
+
+Items are never created or destroyed. The four checks are: the fingerprint before any offset, the
+per-operation stack precondition, the fact that a prefix of a log is a reachable earlier vanilla
+state (each transfer is minus n at one side and plus n at the other in the same log), and the rule
+that a partial apply skips the rest of the tick instead of replaying a half-moved world.
+
+A cluster stays vanilla, and the reason is counted, on: a changed watched position or member (mismatch),
+a foreign region or border (foreign), a plugin listener (plugin), a loot table (loot), `hopper-check`
+above one (hopper check), a member that stopped ticking or a removed block entity (chunk unload), a
+rebuilt region (region), a comparator or observer (observed), a shape that is not a block-container
+transfer (ineligible), the size budget (budget), an item precondition (apply mismatch) and a missing
+engine (no engine).
+
+Furnaces and brewing stands stay on the vanilla body. Their tick has three unconditional Bukkit
+events, a block update for `LIT` or `HAS_BOTTLE`, item drops on remainders and a loot context for the
+speed multiplier, so they are not a good fit for a cluster in this stage. A hopper facing a full
+furnace is not a cluster member either, because the furnace is not one of the three accepted
+containers; the hopper still runs vanilla and still parks when the furnace input is full.
 
 ## Parity
 
-Two gates in `tuff-server`, both in `kz.bejiihiu.tuff.async.blockentity`:
+Three gates in `tuff-server`, all in `kz.bejiihiu.tuff.async.blockentity`:
 
-- the farm: a chain whose sink is a double chest and whose source chest runs dry, a full hopper over a
-  full chest, a full hopper over a full double chest, a full hopper over a full furnace, two sideways
+- the park farm: a chain whose sink is a double chest and whose source chest runs dry, a full hopper over
+  a full chest, a full hopper over a full double chest, a full hopper over a full furnace, two sideways
   pushes into a sleeping hopper - one with the receiver ticking first, one with the pusher first - a
   hopper whose destination is in the next chunk and a hopper over air. It is ticked four hundred times
   twice, once on the vanilla body and once behind the park, and compares the serialized slots of every
-  container, the cooldown class of every hopper after every ticker step (not only at the end of the
-  tick, which cannot see the difference), the change notifications and the comparator notifications;
-- the guards: one case per row of the tables above, one case per wake channel, a double chest whose far
-  half is freed by a pull, a plugin writing through `Container#setItem` and through the Bukkit inventory
-  view with no `setChanged` at all, a listener for the container search that appears under a sleeping
-  hopper, a border hopper that must not move a foreign chest and the same setup one chunk over that must
-  transfer.
+  container, the cooldown class of every hopper after every ticker step, the change notifications and the
+  comparator notifications;
+- the park guards: one case per row of the tables above, one case per wake channel, a double chest whose
+  far half is freed by a pull, a plugin writing through `Container#setItem` and through the Bukkit
+  inventory view with no `setChanged` at all, a listener for the container search that appears under a
+  sleeping hopper, a border hopper that must not move a foreign chest and the same setup one chunk over
+  that must transfer;
+- the cluster farm: a draining chain, a loop of two hoppers pushing into each other and a hopper draining
+  its source into a sink, ticked twice over forty to sixty ticks. A relief window opens after the first
+  tick, so the plan covers every later tick; the synchronous test submitter removes the production
+  latency, which is why the gate can compare every tick while the production guarantee is the end of a
+  horizon. The gate compares the serialized slots of every container and the item total, and asserts
+  that at least one offset was applied and at least one member tick was skipped;
+- the cluster durability matrix: two hoppers draining one chest, a player insert between the snapshot
+  and the apply, a member removed mid-flight, a container search listener, a loot table and a cluster
+  straddling the region cube. Each case asserts that the cluster stayed on the safe path and that the
+  item total did not move (except for the inserted item, which is still there).
 
-The parity gate pins the `tickedGameTime` trap in both ticker orders: a push into a sleeping hopper gives
-it a cooldown of seven when the receiver already ticked this game tick and eight when its turn is still
-ahead, exactly what vanilla gives it.
+Parity numbers from the cluster gate: the draining chain ends sixty ticks with 11 640 serialized bytes
+and three items over 59 applied offsets and 233 mutations; the loop ends forty ticks with 25 360 bytes
+and thirty items over 39 offsets and 126 mutations; the drain ends forty ticks with 5 400 bytes and two
+items over 39 offsets and 56 mutations. Zero mismatches in all three.
+
+The park parity gate pins the `tickedGameTime` trap in both ticker orders: a push into a sleeping hopper
+gives it a cooldown of seven when the receiver already ticked this game tick and eight when its turn is
+still ahead, exactly what vanilla gives it.
+
+## What this build does not do
+
+The cluster path is deliberately narrow. It does not take a hopper that reads item entities from the
+world, a furnace, a brewing stand, a composter or an entity container; it does not model redstone or a
+comparator; it does not claim a container that is observed; and it does not run while the region is
+calm. Those are not missing pieces of the cluster - each one is a case where the model cannot prove
+the outcome, so the vanilla tick is the correct answer.
