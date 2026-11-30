@@ -117,10 +117,10 @@ class TrackingPlannerParityTest {
         final Vec3 base = new Vec3(seeded.nextInt(400) - 200, seeded.nextInt(64) + 32, seeded.nextInt(400) - 200);
         final Vec3 position = seeded.chance(15)
             ? base.add(seeded.nextInt(400) - 200, seeded.nextInt(64) - 32, seeded.nextInt(400) - 200)
-            : base.add((seeded.nextInt(5) - 2) * 0.25D, 0.0D, (seeded.nextInt(5) - 2) * 0.25D);
+            : base.add((seeded.nextInt(5) - 2) * 0.25d, 0.0d, (seeded.nextInt(5) - 2) * 0.25d);
         final PositionPath path = seeded.chance(40)
             ? PositionPath.stepped(List.of(
-                new PositionStep(position.add(0.25D, 0.0D, 0.0D), 1),
+                new PositionStep(position.add(0.25d, 0.0d, 0.0d), 1),
                 new PositionStep(position, 3)))
             : PositionPath.of(position);
         final List<SynchedEntityData.DirtyValue> dirty = seeded.chance(40)
@@ -145,12 +145,12 @@ class TrackingPlannerParityTest {
             seeded.nextInt(360) - 180,
             seeded.chance(70),
             path,
-            new Vec3(seeded.nextInt(20) - 10, seeded.nextInt(20) - 10, seeded.nextInt(20) - 10).scale(0.01D),
+            new Vec3(seeded.nextInt(20) - 10, seeded.nextInt(20) - 10, seeded.nextInt(20) - 10).scale(0.01d),
             dirty,
             seeded.chance(50),
             seeded.chance(5),
             seeded.chance(5),
-            seeded.nextInt(100) / 100.0D,
+            seeded.nextInt(100) / 100.0d,
             seeded.chance(10),
             itemEntity,
             itemEntity && seeded.chance(50),
@@ -160,7 +160,7 @@ class TrackingPlannerParityTest {
                 (byte) (seeded.nextInt(256) - 128),
                 (byte) (seeded.nextInt(256) - 128),
                 (byte) (seeded.nextInt(256) - 128),
-                new Vec3(seeded.nextInt(20) - 10, seeded.nextInt(20) - 10, seeded.nextInt(20) - 10).scale(0.01D),
+                new Vec3(seeded.nextInt(20) - 10, seeded.nextInt(20) - 10, seeded.nextInt(20) - 10).scale(0.01d),
                 base,
                 seeded.nextInt(500) > 495 ? 401 + seeded.nextInt(10) : seeded.nextInt(40),
                 seeded.chance(4),

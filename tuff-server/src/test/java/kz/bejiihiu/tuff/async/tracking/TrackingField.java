@@ -431,7 +431,8 @@ final class TrackingField {
         return stream.subList(from, to).toString();
     }
 
-    private static int entityOf(final String line) {        if (line.startsWith("spawn ")) {
+    private static int entityOf(final String line) {
+        if (line.startsWith("spawn ")) {
             return Integer.parseInt(line.substring(6));
         }
         if (line.startsWith("remove ")) {
@@ -974,4 +975,3 @@ final class TrackingField {
         }
     }
 }
-

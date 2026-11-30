@@ -129,7 +129,7 @@ public final class TrackingState {
         final @Nullable CompletableFuture<TrackingUpdate> future;
         try {
             future = pool.submit(input);
-        } catch (final RuntimeException _) {
+        } catch (RuntimeException _) {
             // refused by the queue, the consumer limit or a shutdown: nothing reached the pool
             TrackingMetrics.rejected();
             return false;
@@ -170,9 +170,9 @@ public final class TrackingState {
         try {
             future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
             return true;
-        } catch (final TimeoutException _) {
+        } catch (TimeoutException _) {
             return false;
-        } catch (final ExecutionException _) {
+        } catch (ExecutionException _) {
             // the task failed; the counter has it and the region falls back on the next tick
             return true;
         }

@@ -17,6 +17,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.PositionPath;
 import net.minecraft.world.phys.Vec3;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Vanilla's send block, copied by hand, as the reference the planner answers to.
@@ -88,13 +89,11 @@ final class VanillaSendBlock {
                     }
                 }
             } else {
-                // Paper start - reduce allocation of Vec3 here
                 final Vec3 base2 = base;
                 final double dx = currentPosition.x - base2.x;
                 final double dy = currentPosition.y - base2.y;
                 final double dz = currentPosition.z - base2.z;
-                final boolean positionChanged = dx * dx + dy * dy + dz * dz >= 7.62939453125E-6D;
-                // Paper end
+                final boolean positionChanged = dx * dx + dy * dy + dz * dz >= 7.62939453125e-6d;
                 final boolean shouldSendPosition = positionChanged || tickCount % 60 == 0;
                 // createMovePacket(position, yRotn, xRotn, shouldSendPosition, shouldSendRotation)
                 if (input.forceStateResync() || input.requiresPrecisePosition() || teleportDelay > 400 || previous.wasRiding()
@@ -123,7 +122,7 @@ final class VanillaSendBlock {
             if (input.needsSync() || input.trackDelta() || input.fallFlying()) {
                 final Vec3 movement = input.deltaMovement();
                 final double diff = movement.distanceToSqr(lastSentMovement);
-                if (diff > 1.0E-7 || diff > 0.0 && movement.lengthSqr() == 0.0) {
+                if (diff > 1.0e-7 || diff > 0.0 && movement.lengthSqr() == 0.0) {
                     lastSentMovement = movement;
                     if (input.hurtingProjectile()) {
                         sent.add(new TrackingUpdate.Delivery(
@@ -143,7 +142,7 @@ final class VanillaSendBlock {
 
             if (packet != null) {
                 sent.add(new TrackingUpdate.Delivery(packet, false));
-                final @org.jspecify.annotations.Nullable List<SynchedEntityData.DirtyValue> dirty = input.dirty();
+                final @Nullable List<SynchedEntityData.DirtyValue> dirty = input.dirty();
                 if (dirty != null) {
                     sentData = true;
                     sent.add(new TrackingUpdate.Delivery(new ClientboundSetEntityDataPacket(entityId, values(dirty)), true));
@@ -156,7 +155,7 @@ final class VanillaSendBlock {
                     lastSentXRot = xRotn;
                 }
             } else {
-                final @org.jspecify.annotations.Nullable List<SynchedEntityData.DirtyValue> dirty = input.dirty();
+                final @Nullable List<SynchedEntityData.DirtyValue> dirty = input.dirty();
                 if (dirty != null) {
                     sentData = true;
                     sent.add(new TrackingUpdate.Delivery(new ClientboundSetEntityDataPacket(entityId, values(dirty)), true));
@@ -196,13 +195,13 @@ final class VanillaSendBlock {
     private static boolean fullPrecisionRequired(final TrackingInput input, final Vec3 pos, final VecDelta delta) {
         if (input.itemEntity()) {
             if (input.verticalCollision()
-                && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0D
-                || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0D)) {
+                && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0d
+                || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0d)) {
                 return true;
             }
             return input.horizontalCollision()
-                && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0D
-                || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0D);
+                && (delta.hasDeltaX() && VecDeltaCodec.encodingPrecisionLoss(pos.z) != 0.0d
+                || delta.hasDeltaZ() && VecDeltaCodec.encodingPrecisionLoss(pos.x) != 0.0d);
         }
         return false;
     }
