@@ -25,6 +25,7 @@ import org.jspecify.annotations.Nullable;
  *     <li>{@code /tuff scheduler budget} - budget ledger, usable cores and degraded reasons;</li>
  *     <li>{@code /tuff scheduler reset} - zero the scheduler's A/B counters;</li>
  *     <li>{@code /tuff scheduler help} - the scheduler grammar;</li>
+ *     <li>{@code /tuff gen digest [radius]} - hash a square of chunks for an A/B comparison;</li>
  *     <li>{@code /tuff status} and {@code /tuff reload} - shorthands for the two commands above.</li>
  * </ul>
  */
@@ -35,13 +36,18 @@ public final class ComputeCommand {
      */
     public static final String USAGE =
         "/tuff [compute] [consumers|tasks [n]|reload|jfr <start|stop|dump>] | /tuff threads | "
-            + "/tuff scheduler [leases [n]|budget|reset|help]";
+            + "/tuff scheduler [leases [n]|budget|reset|help] | /tuff gen digest [radius]";
 
     /**
      * Usage line of the scheduler subcommand, shown by {@code /tuff scheduler help} and on a wrong
      * scheduler argument.
      */
     public static final String SCHEDULER_USAGE = "/tuff scheduler [leases [n]|budget|reset|help]";
+
+    /**
+     * Usage line of the generation subcommand.
+     */
+    public static final String GEN_USAGE = "/tuff gen [status|digest [radius]]";
 
     /**
      * Number of tasks {@code /tuff compute tasks} shows when no count is given.
@@ -63,10 +69,24 @@ public final class ComputeCommand {
      */
     public static final int MAX_LEASE_LIMIT = 20;
 
-    private static final List<String> ROOT = List.of("compute", "status", "reload", "threads", "scheduler");
+    /**
+     * Radius {@code /tuff gen digest} covers when no radius is given.
+     */
+    public static final int DEFAULT_DIGEST_RADIUS = 8;
+
+    /**
+     * Upper bound for the optional digest radius.
+     *
+     * <p>{@code 32} is a 65 by 65 square, four thousand two hundred twenty five chunks. A larger
+     * square would hash for minutes on a live server and the gate never needs one.
+     */
+    public static final int MAX_DIGEST_RADIUS = 32;
+
+    private static final List<String> ROOT = List.of("compute", "status", "reload", "threads", "scheduler", "gen");
     private static final List<String> COMPUTE = List.of("consumers", "tasks", "reload", "jfr");
     private static final List<String> JFR = List.of("start", "stop", "dump");
     private static final List<String> SCHEDULER = List.of("leases", "budget", "reset", "help");
+    private static final List<String> GEN = List.of("status", "digest");
 
     private ComputeCommand() {
     }
@@ -87,8 +107,39 @@ public final class ComputeCommand {
             case "threads" -> exactly(args, 1, Action.THREADS);
             case "scheduler" -> parseScheduler(args);
             case "compute" -> parseCompute(args);
+            case "gen" -> parseGen(args);
             default -> Request.error("Unknown subcommand '" + args[0] + "'. Usage: " + USAGE);
         };
+    }
+
+    private static Request parseGen(final String[] args) {
+        if (args.length == 1) {
+            return Request.of(Action.GEN_STATUS);
+        }
+        return switch (args[1].toLowerCase(Locale.ROOT)) {
+            case "digest" -> parseDigest(args);
+            case "status" -> exactly(args, 2, Action.GEN_STATUS, GEN_USAGE);
+            default -> Request.error("Unknown gen subcommand '" + args[1] + "'. Usage: " + GEN_USAGE);
+        };
+    }
+
+    private static Request parseDigest(final String[] args) {
+        if (args.length == 2) {
+            return Request.digest(DEFAULT_DIGEST_RADIUS);
+        }
+        if (args.length > 3) {
+            return Request.error("Usage: /tuff gen digest [radius]");
+        }
+        final int requested;
+        try {
+            requested = Integer.parseInt(args[2]);
+        } catch (NumberFormatException _) {
+            return Request.error("'" + args[2] + "' must be a number between 0 and " + MAX_DIGEST_RADIUS);
+        }
+        if (requested < 0) {
+            return Request.error("'" + args[2] + "' must be a number between 0 and " + MAX_DIGEST_RADIUS);
+        }
+        return Request.digest(Math.min(requested, MAX_DIGEST_RADIUS));
     }
 
     private static Request parseScheduler(final String[] args) {
@@ -164,16 +215,17 @@ public final class ComputeCommand {
         final int index = args.length - 1;
         final boolean compute = args[0].equalsIgnoreCase("compute");
         final boolean scheduler = args[0].equalsIgnoreCase("scheduler");
-        if (index >= 1 && !compute && !scheduler) {
+        final boolean gen = args[0].equalsIgnoreCase("gen");
+        if (index >= 1 && !compute && !scheduler && !gen) {
             return List.of();
         }
         if (index >= 2 && !(compute && args[1].equalsIgnoreCase("jfr"))) {
-            // tasks and leases take a number, the other subcommands take nothing: no word to suggest
+            // tasks, leases and the digest radius take a number, the other subcommands take nothing
             return List.of();
         }
         final List<String> candidates = switch (index) {
             case 0 -> ROOT;
-            case 1 -> compute ? COMPUTE : SCHEDULER;
+            case 1 -> gen ? GEN : compute ? COMPUTE : SCHEDULER;
             default -> JFR;
         };
         return filter(candidates, args[index]);
@@ -289,7 +341,17 @@ public final class ComputeCommand {
         /**
          * Copy the current recording to {@code debug/} without stopping it.
          */
-        JFR_DUMP
+        JFR_DUMP,
+
+        /**
+         * Rental snapshot: rented bodies, queue depth and the fallback counters.
+         */
+        GEN_STATUS,
+
+        /**
+         * Hash the chunks of a square around the origin and write the digest file.
+         */
+        GEN_DIGEST
     }
 
     /**
@@ -298,7 +360,7 @@ public final class ComputeCommand {
      * @param action the action to run, {@code null} when parsing failed
      * @param error  the problem to show, {@code null} when parsing succeeded
      * @param limit  requested count for {@link Action#TASKS} and {@link Action#SCHEDULER_LEASES},
-     *               {@code 0} otherwise
+     *               the radius for {@link Action#GEN_DIGEST}, {@code 0} otherwise
      */
     public record Request(@Nullable Action action, @Nullable String error, int limit) {
 
@@ -344,6 +406,16 @@ public final class ComputeCommand {
          */
         static Request leases(final int limit) {
             return new Request(Action.SCHEDULER_LEASES, null, limit);
+        }
+
+        /**
+         * Creates a chunk digest request.
+         *
+         * @param radius chunks to each side of the origin, already clamped into the accepted range
+         * @return the request
+         */
+        static Request digest(final int radius) {
+            return new Request(Action.GEN_DIGEST, null, radius);
         }
 
         /**

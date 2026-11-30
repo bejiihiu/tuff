@@ -541,6 +541,22 @@ final class ComputeEngineImpl implements ComputeEngine, TaskHandle.Owner {
     }
 
     @Override
+    public boolean setPriority(final TaskHandle<?> handle, final ComputePriority priority) {
+        final QueueEntry entry = handle.entry();
+        if (entry == null) {
+            return false;
+        }
+        final QueueEntry moved = this.queue.reprioritise(entry, priority);
+        if (moved == null) {
+            // claimed by a worker, already terminal, or a late sibling move won: the task keeps the
+            // level it is actually queued or running at, which is what the caller is told
+            return false;
+        }
+        handle.reprioritised(moved, priority);
+        return true;
+    }
+
+    @Override
     public boolean requestCancel(final TaskHandle<?> handle) {
         final QueueEntry entry = handle.entry();
         if (entry == null) {

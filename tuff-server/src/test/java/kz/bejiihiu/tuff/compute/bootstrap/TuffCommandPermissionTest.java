@@ -137,7 +137,7 @@ class TuffCommandPermissionTest {
     void tabCompletionOfTheControlPermissionIsTheWholeGrammar() {
         final FakeSender sender = sender(TuffCommand.PERMISSION);
 
-        assertEquals(List.of("compute", "status", "reload", "threads", "scheduler"), this.complete(sender, ""));
+        assertEquals(List.of("compute", "status", "reload", "threads", "scheduler", "gen"), this.complete(sender, ""));
         assertEquals(List.of("consumers", "tasks", "reload", "jfr"), this.complete(sender, "compute", ""));
         assertEquals(List.of("start", "stop"), this.complete(sender, "compute", "jfr", "s"));
         assertEquals(List.of("leases", "budget", "reset", "help"), this.complete(sender, "scheduler", ""));
@@ -147,7 +147,7 @@ class TuffCommandPermissionTest {
     void bothPermissionsTogetherBehaveLikeTheControlOne() {
         final FakeSender sender = sender(TuffCommand.PERMISSION, TuffCommand.SCHEDULER_PERMISSION);
 
-        assertEquals(List.of("compute", "status", "reload", "threads", "scheduler"), this.complete(sender, ""));
+        assertEquals(List.of("compute", "status", "reload", "threads", "scheduler", "gen"), this.complete(sender, ""));
         assertReducesTo("Tuff scheduler: counters not reset", this.execute(sender, "scheduler", "reset"));
     }
 

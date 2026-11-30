@@ -61,6 +61,26 @@ public enum ComputePriority {
     }
 
     /**
+     * Checks whether this priority is at least as urgent as the given one.
+     *
+     * @param other priority to compare against
+     * @return {@code true} if this priority has the same or a higher level than {@code other}
+     */
+    public boolean isHigherOrEqual(final ComputePriority other) {
+        return this.level >= other.level;
+    }
+
+    /**
+     * Checks whether this priority is at most as urgent as the given one.
+     *
+     * @param other priority to compare against
+     * @return {@code true} if this priority has the same or a lower level than {@code other}
+     */
+    public boolean isLowerOrEqual(final ComputePriority other) {
+        return this.level <= other.level;
+    }
+
+    /**
      * Resolves a numeric level back to a priority.
      *
      * @param level level as returned by {@link #level()}, must be between {@code 0} and {@code 3}

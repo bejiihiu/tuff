@@ -57,6 +57,19 @@ final class TaskHandle<T> implements ComputeTaskHandle<T> {
         boolean requestCancel(TaskHandle<?> handle);
 
         /**
+         * Moves a handle that is still queued to another priority.
+         *
+         * <p>The handle has already checked that it is in {@link ComputeTaskHandle.State#QUEUED};
+         * the owner owns the queue and therefore the only copy of the entry that can be relocated.
+         * A refused move leaves the handle untouched.
+         *
+         * @param handle   handle to move
+         * @param priority priority to move it to
+         * @return {@code true} if the queue moved the entry
+         */
+        boolean setPriority(TaskHandle<?> handle, ComputePriority priority);
+
+        /**
          * Called exactly once when the handle reaches a terminal state.
          *
          * @param handle handle that ended
@@ -67,7 +80,14 @@ final class TaskHandle<T> implements ComputeTaskHandle<T> {
     private final long taskId;
     private final String consumerId;
     private final ComputeTaskType taskType;
-    private final ComputePriority priority;
+    /**
+     * Priority the task is queued with.
+     *
+     * <p>Not final: a queued task may be moved to another level, and every diagnostic that reads the
+     * priority afterwards has to see the level it is actually queued at, not the one it was
+     * submitted with.
+     */
+    private volatile ComputePriority priority;
     private final Instant submittedAt;
     private final long submittedAtNanos;
     private final String label;
@@ -200,6 +220,21 @@ final class TaskHandle<T> implements ComputeTaskHandle<T> {
      */
     void bindEntry(final QueueEntry queueEntry) {
         this.entry = queueEntry;
+    }
+
+    /**
+     * Follows a queue entry that was relocated to another priority bucket.
+     *
+     * <p>Cancellation finds the entry through this handle, so the bound copy has to be the one the
+     * queue currently holds; otherwise a cancel after a move would look in the old bucket and fall
+     * back to cooperative cancellation for a task that is still queued.
+     *
+     * @param moved       entry as the queue holds it now
+     * @param newPriority priority the entry was moved to
+     */
+    void reprioritised(final QueueEntry moved, final ComputePriority newPriority) {
+        this.entry = moved;
+        this.priority = newPriority;
     }
 
     /**
@@ -487,6 +522,33 @@ final class TaskHandle<T> implements ComputeTaskHandle<T> {
     @Override
     public boolean isDone() {
         return this.state.get().isTerminal();
+    }
+
+    @Override
+    public boolean setPriority(final ComputePriority priority) {
+        Objects.requireNonNull(priority, "priority");
+        if (this.state.get() != State.QUEUED || this.priority == priority) {
+            return false;
+        }
+        return this.owner.setPriority(this, priority);
+    }
+
+    @Override
+    public boolean raisePriority(final ComputePriority priority) {
+        Objects.requireNonNull(priority, "priority");
+        if (this.state.get() != State.QUEUED || this.priority.isHigherOrEqual(priority)) {
+            return false;
+        }
+        return this.owner.setPriority(this, priority);
+    }
+
+    @Override
+    public boolean lowerPriority(final ComputePriority priority) {
+        Objects.requireNonNull(priority, "priority");
+        if (this.state.get() != State.QUEUED || priority.isHigherOrEqual(this.priority)) {
+            return false;
+        }
+        return this.owner.setPriority(this, priority);
     }
 
     @Override

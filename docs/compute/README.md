@@ -136,6 +136,9 @@ See [Operations § Command](operations.md#command) for output details and JFR li
   lifecycle and idle latency, with the harness caveats.
 - [Chunk system](chunk-system.md) — why the chunk system's ordered streams stay on their own executors and
   what would break if its tasks were moved onto this queue.
+- [Chunk generation rental](chunk-generation.md) — which generation stages may run on a rented compute
+  worker, the arity discriminator that keeps area-dependent stages on Moonrise, the cancellation gate,
+  the queue move and the digest harness.
 - [Updating from upstream](../upstream.md) — merging Folia, rebuilding the patch stack, and the build,
   test and smoke checks that gate a merge. Not specific to the compute module, but every merge has to
   keep the engine hooks alive.

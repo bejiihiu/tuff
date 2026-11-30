@@ -1,6 +1,8 @@
 package kz.bejiihiu.tuff.compute.internal.queue;
 
 import java.util.Collection;
+import java.util.Objects;
+import kz.bejiihiu.tuff.compute.ComputePriority;
 import kz.bejiihiu.tuff.compute.ConsumerPolicy;
 import kz.bejiihiu.tuff.compute.OverflowPolicy;
 import org.jspecify.annotations.Nullable;
@@ -143,6 +145,33 @@ public interface ComputeQueue {
      * @return {@code true} if the entry was still queued and is now removed
      */
     boolean remove(QueueEntry entry);
+
+    /**
+     * Moves a queued entry to another priority bucket.
+     *
+     * <p>This is the queue side of {@link kz.bejiihiu.tuff.compute.ComputeTaskHandle#setPriority}:
+     * the entry is relocated, not re-offered, so its submission sequence and its acceptance
+     * timestamp are the ones it was queued with. Aging and FIFO are computed from those two values,
+     * which means the moved task neither loses the age it already earned nor jumps ahead of work
+     * that was queued before it at the new level.
+     *
+     * <p>The move is refused once a worker claimed the entry, when the entry is no longer queued,
+     * and when the entry is already at that level. Depth counters are unchanged by a successful
+     * move: the queue holds the same number of entries before and after.
+     *
+     * <p>The default implementation refuses every move, which keeps a queue written against the
+     * older contract usable.
+     *
+     * @param entry    entry to move, as bound to its handle
+     * @param priority priority to move it to, never {@code null}
+     * @return the entry as queued at the new priority, or {@code null} when the move did not happen
+     * @throws NullPointerException if an argument is {@code null}
+     */
+    default @Nullable QueueEntry reprioritise(final QueueEntry entry, final ComputePriority priority) {
+        Objects.requireNonNull(entry, "entry");
+        Objects.requireNonNull(priority, "priority");
+        return null;
+    }
 
     /**
      * Returns the number of queued tasks across all consumers.

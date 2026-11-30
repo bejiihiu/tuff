@@ -3,6 +3,9 @@ package kz.bejiihiu.tuff.compute.bootstrap;
 import io.papermc.paper.threadedregions.RegionizedServer;
 import java.util.ArrayList;
 import java.util.List;
+import kz.bejiihiu.tuff.async.gen.ChunkGenDigest;
+import kz.bejiihiu.tuff.async.gen.ChunkGenReport;
+import kz.bejiihiu.tuff.async.gen.TuffChunkGen;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
 import kz.bejiihiu.tuff.threads.ThreadManagementSettings;
@@ -16,6 +19,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -132,6 +136,8 @@ public final class TuffCommand extends Command implements TabCompleter {
             case RELOAD -> this.reload(sender);
             case JFR_START -> this.startRecording(sender);
             case JFR_STOP, JFR_DUMP -> this.controlRecording(sender, action == ComputeCommand.Action.JFR_STOP);
+            case GEN_DIGEST -> this.genDigest(sender, request.limit());
+            case GEN_STATUS -> this.send(sender, ChunkGenReport.overview(TuffChunkGen.snapshot()));
         }
         return true;
     }
@@ -271,7 +277,8 @@ public final class TuffCommand extends Command implements TabCompleter {
     private static boolean readOnly(final ComputeCommand.Action action) {
         return switch (action) {
             case THREADS, SCHEDULER, SCHEDULER_LEASES, SCHEDULER_BUDGET, SCHEDULER_HELP -> true;
-            case SUMMARY, CONSUMERS, TASKS, RELOAD, JFR_START, JFR_STOP, JFR_DUMP, SCHEDULER_RESET -> false;
+            case SUMMARY, CONSUMERS, TASKS, RELOAD, JFR_START, JFR_STOP, JFR_DUMP, SCHEDULER_RESET, GEN_STATUS,
+                GEN_DIGEST -> false;
         };
     }
 
@@ -289,6 +296,8 @@ public final class TuffCommand extends Command implements TabCompleter {
             case JFR_STOP -> "/tuff compute jfr stop";
             case JFR_DUMP -> "/tuff compute jfr dump";
             case SCHEDULER_RESET -> "/tuff scheduler reset";
+            case GEN_STATUS -> "/tuff gen";
+            case GEN_DIGEST -> "/tuff gen digest";
             case THREADS, SCHEDULER, SCHEDULER_LEASES, SCHEDULER_BUDGET, SCHEDULER_HELP -> "/tuff";
         };
         return "You do not have permission to run " + form + ": it needs " + PERMISSION
@@ -374,6 +383,42 @@ public final class TuffCommand extends Command implements TabCompleter {
         } else {
             ComputeJfr.dump(result -> this.sendResult(sender, result));
         }
+    }
+
+    /**
+     * Hashes a square of chunks on the region threads and reports the digest file.
+     *
+     * <p>The command is owner run: it reads every chunk in the square and serializes it, which is
+     * expensive and only makes sense on a stand that is being compared, not on a live server. Region
+     * routing is done by the digest itself, so this only hops to the global tick thread to read the
+     * level and then waits for the callback.
+     *
+     * @param sender who asked
+     * @param radius chunks to each side of the origin
+     */
+    private void genDigest(final CommandSender sender, final int radius) {
+        final @Nullable MinecraftServer server = MinecraftServer.getServer();
+        if (server == null || !server.isRunning()) {
+            sender.sendMessage(Component.text(
+                "The server is not running, so there is no chunk data to hash.", NamedTextColor.RED));
+            return;
+        }
+        sender.sendMessage(Component.text(
+            "Hashing " + (2 * radius + 1) * (2 * radius + 1) + " chunks around 0,0...", NamedTextColor.GRAY));
+        RegionizedServer.getInstance().addTask(() -> {
+            if (!server.isRunning()) {
+                sender.sendMessage(Component.text(
+                    "The server stopped before the digest started.", NamedTextColor.RED));
+                return;
+            }
+            final ServerLevel level = server.overworld();
+            ChunkGenDigest.capture(level, radius, result -> {
+                final NamedTextColor colour = result.success() ? NamedTextColor.GREEN : NamedTextColor.RED;
+                for (final String line : result.lines()) {
+                    sender.sendMessage(Component.text(line, colour));
+                }
+            });
+        });
     }
 
     private void sendResult(final CommandSender sender, final ComputeJfr.Result result) {
