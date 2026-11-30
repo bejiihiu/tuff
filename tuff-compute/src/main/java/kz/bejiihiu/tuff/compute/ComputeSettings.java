@@ -401,7 +401,8 @@ public record ComputeSettings(
      *
      * @param jfrEnabled             whether JFR events are emitted for submissions, executions and
      *                               worker state changes
-     * @param throughputWindow       rolling window used for throughput and averages, must be positive
+     * @param throughputWindow       rolling window used for throughput and rate; latency is kept for
+     *                               the life of the process, must be positive
      * @param sampleInterval         how often gauges are sampled for JFR and periodic logging, must be
      *                               positive
      */
