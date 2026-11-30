@@ -59,25 +59,29 @@ index cb569d164a29e4d910d47644a4d1691e6b15eeea..4d57a9b149f731b6c005385da54b9754
  
      public void onBlockEntityAdded(final BlockEntity blockEntity) {
 diff --git a/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
-index bdfce5533041d609f6ee94c888a6298a138a4e92..8176fc6c4b2efd6438bc71af23874e3ce95574d8 100644
+index bdfce5533041d609f6ee94c888a6298a138a4e92..a9b680b8b90c9097acd890309586c1a5546acacb 100644
 --- a/net/minecraft/world/level/block/entity/HopperBlockEntity.java
 +++ b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
-@@ -37,6 +37,8 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -37,6 +37,9 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
      private NonNullList<ItemStack> items = NonNullList.withSize(5, ItemStack.EMPTY);
      public int cooldownTime = -1;
      private long tickedGameTime = Long.MIN_VALUE; // Folia - region threading
 +    public byte tuff$parkState; // Tuff - block entity park, see kz.bejiihiu.tuff.async.blockentity.HopperPark
 +    public long tuff$parkStamp; // Tuff - block entity park: the region tick this hopper last ran on
++    public long tuff$parkWatch; // Tuff - block entity park: the other half of a watched double chest
      private Direction facing;
  
      // CraftBukkit start - add fields and methods
-@@ -138,7 +140,22 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -138,7 +141,25 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
          return DEFAULT_NAME;
      }
  
 +    // Tuff start - block entity park
-+    public long tuff$tickedGameTime() {
-+        return this.tickedGameTime;
++    // the two writes vanilla makes on a tick where the hopper does nothing: the countdown is reset to
++    // zero and the tick time moves, which is the value a pushing hopper compares against
++    public void tuff$idleTick(final long gameTime) {
++        this.cooldownTime = 0;
++        this.tickedGameTime = gameTime;
 +    }
 +    // Tuff end - block entity park
 +
@@ -94,7 +98,7 @@ index bdfce5533041d609f6ee94c888a6298a138a4e92..8176fc6c4b2efd6438bc71af23874e3c
          entity.cooldownTime--;
          entity.tickedGameTime = level.getRedstoneGameTime(); // Folia - region threading
          if (!entity.isOnCooldown()) {
-@@ -153,11 +170,11 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -153,11 +174,11 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
      }
  
      // Paper start - Perf: Optimize Hoppers
@@ -110,7 +114,7 @@ index bdfce5533041d609f6ee94c888a6298a138a4e92..8176fc6c4b2efd6438bc71af23874e3c
          hopper.unpackLootTable(null);
  
          final List<ItemStack> hopperItems = hopper.items;
-@@ -498,7 +515,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -498,7 +519,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
          return slots;
      }
  
@@ -119,7 +123,7 @@ index bdfce5533041d609f6ee94c888a6298a138a4e92..8176fc6c4b2efd6438bc71af23874e3c
          int[] slots = getSlots(container, direction);
  
          for (int slot : slots) {
-@@ -512,7 +529,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -512,7 +533,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
      }
  
      public static boolean suckInItems(final Level level, final Hopper hopper) {
@@ -128,33 +132,43 @@ index bdfce5533041d609f6ee94c888a6298a138a4e92..8176fc6c4b2efd6438bc71af23874e3c
          BlockPos blockPos = BlockPos.containing(hopper.getLevelX(), hopper.getLevelY() + 1.0, hopper.getLevelZ());
          BlockState blockState = level.getBlockState(blockPos);
          Container container = getSourceContainer(level, hopper, blockPos, blockState);
-@@ -640,9 +657,14 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
-             if (success) {
-                 if (wasEmpty && container instanceof HopperBlockEntity hopperBlockEntity && !hopperBlockEntity.isOnCustomCooldown()) {
-                     int skipTickCount = 0;
--                    if (from instanceof HopperBlockEntity fromHopper && hopperBlockEntity.tickedGameTime >= fromHopper.tickedGameTime) {
-+                    // Tuff start - block entity park: a parked receiver stopped writing tickedGameTime, so
-+                    // the answer vanilla would have written on the ticks it slept through is "now"
-+                    if (from instanceof HopperBlockEntity fromHopper
-+                        && kz.bejiihiu.tuff.async.blockentity.HopperPark.tickTime(hopperBlockEntity, hopperBlockEntity.level)
-+                            >= kz.bejiihiu.tuff.async.blockentity.HopperPark.tickTime(fromHopper, fromHopper.level)) {
-                         skipTickCount = 1;
-                     }
-+                    // Tuff end
+@@ -675,7 +696,15 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+     private static @Nullable Container getAttachedContainer(final Level level, final BlockPos blockPos, final HopperBlockEntity self) {
+         // Paper start
+         BlockPos searchPosition = blockPos.relative(self.facing);
+-        Container inventory = getContainerAt(level, searchPosition);
++        // Tuff start - region ownership: the state is read here anyway, so the refusal costs nothing extra
++        BlockState searchState = level.getBlockState(searchPosition);
++        if (kz.bejiihiu.tuff.async.blockentity.HopperPark.outsideRegion(level, searchPosition, searchState)) {
++            return null;
++        }
++        Container inventory = getContainerAt(
++            level, searchPosition, searchState, searchPosition.getX() + 0.5, searchPosition.getY() + 0.5, searchPosition.getZ() + 0.5, true
++        );
++        // Tuff end
+         if (org.bukkit.event.inventory.HopperInventorySearchEvent.getHandlerList().getRegisteredListeners().length == 0) return inventory;
  
-                     hopperBlockEntity.setCooldown(hopperBlockEntity.level.spigotConfig.hopperTransfer - skipTickCount); // Spigot
-                 }
-@@ -726,6 +748,9 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+         org.bukkit.craftbukkit.block.CraftBlock hopper = org.bukkit.craftbukkit.block.CraftBlock.at(level, blockPos);
+@@ -691,6 +720,9 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+ 
+     private static @Nullable Container getSourceContainer(final Level level, final Hopper hopper, final BlockPos pos, final BlockState state) {
+         // Paper start
++        if (kz.bejiihiu.tuff.async.blockentity.HopperPark.outsideRegion(level, pos, state)) { // Tuff - region ownership
++            return null;
++        }
+         final Container inventory = HopperBlockEntity.getContainerAt(level, pos, state, hopper.getLevelX(), hopper.getLevelY() + 1.0, hopper.getLevelZ());
+         if (org.bukkit.event.inventory.HopperInventorySearchEvent.getHandlerList().getRegisteredListeners().length == 0) return inventory;
+ 
+@@ -726,6 +758,8 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
          final boolean optimizeEntities
      ) {
          // Paper end - Perf: Optimize Hoppers
-+        if (kz.bejiihiu.tuff.async.blockentity.HopperPark.foreignContainer(level, pos, state)) { // Tuff - region ownership
-+            return null;
-+        }
++        // Tuff - region ownership moved to the hopper paths: a dropper or a crafter uses this method too and
++        // must keep its vanilla behaviour at a region border
          Container result = getBlockContainer(level, pos, state);
          if (result == null && (!optimizeEntities || !level.paperConfig().hopper.ignoreOccludingBlocks || !state.getBukkitMaterial().isOccluding())) { // Paper - Perf: Optimize Hoppers
              result = getEntityContainer(level, x, y, z);
-@@ -734,7 +759,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -734,7 +768,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
          return result;
      }
  
@@ -163,7 +177,7 @@ index bdfce5533041d609f6ee94c888a6298a138a4e92..8176fc6c4b2efd6438bc71af23874e3c
          if (!level.spigotConfig.hopperCanLoadChunks && !level.hasChunkAt(pos)) return null; // Spigot
          Block block = state.getBlock();
          if (block instanceof WorldlyContainerHolder worldlyContainerHolder) {
-@@ -807,6 +832,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+@@ -807,6 +841,7 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
          if (entity instanceof ItemEntity itemEntity
              && !itemEntity.getItem().isEmpty()
              && entity.getBoundingBox().move(-pos.getX(), -pos.getY(), -pos.getZ()).intersects(hopper.getSuckAabb())) {

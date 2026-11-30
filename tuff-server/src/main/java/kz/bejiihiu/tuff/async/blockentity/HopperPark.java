@@ -39,32 +39,33 @@ import org.bukkit.event.inventory.HopperInventorySearchEvent;
  *       {@code setChanged}, no comparator update, no event.</li>
  *   <li>{@link #PARKED_EMPTY}: no slot holds anything, so vanilla does not eject; it does pull, and
  *       the container above is a block entity container with no items in it, so every slot of the pull
- *       loop fails. Again nothing is written.</li>
+ *       loop fails. Again no item moves.</li>
  * </ul>
  *
- * <p>Everything that could make vanilla do work instead is refused before the park is entered: a
- * cooldown, a hopper switched off by redstone, a loot table that {@code getFullState} would unpack, a
- * plugin listening for the container search, a destination that is an entity container or a
- * composter, and a {@code hopper-check} above one - that last one makes vanilla put the hopper to sleep
- * on its own cooldown, and a park would move the tick at which it looks again.
+ * <p>Everything that could make vanilla do work instead is refused before the park is entered, and the
+ * same check runs again on every parked tick because a plugin or a config reload can change it while
+ * hoppers sleep: a cooldown, a hopper switched off by redstone, a loot table that {@code getFullState}
+ * would unpack, a plugin listening for the container search, a destination that is an entity container
+ * or a composter, and a {@code hopper-check} above one - that last one makes vanilla put the hopper to
+ * sleep on its own cooldown, and a park would move the tick at which it looks again.
  *
  * <h2>What wakes a parked hopper</h2>
  *
  * <p>The region keeps the positions whose contents or block changed in the current tick
- * ({@link #noteChange}, cleared by {@link #endTick}), and a parked hopper asks about the three
- * positions it depends on: its own, the destination and the source. Every inventory mutation in the
- * game funnels through {@code Level.blockEntityChanged} - a hopper pushing or pulling, a player moving
- * an item in a menu, a double chest writing both halves, a loot table being unpacked - so there is no
- * mutation that can miss this. An item dropped into the hopper block wakes it from {@code entityInside}
- * instead, before the hopper's own tick would run.
+ * ({@link #noteChange}, rotated by {@link #endTick}), and a parked hopper asks about four: its own, the
+ * destination (or source), the other half of a connected chest, and its own slots re-read. A mutation
+ * that goes through {@code setChanged} - a hopper pushing or pulling, a player moving an item in a menu,
+ * a loot table being unpacked - lands in the change list; a mutation that does not - a plugin calling
+ * {@code Container#setItem} or the Bukkit inventory view, which is how a sorting plugin writes - does
+ * not, which is why the slot state itself is re-read on every parked tick. An item dropped into the
+ * hopper block wakes it from {@code entityInside} instead, before the hopper's own tick would run.
  *
- * <p>Two values do not match vanilla afterwards and neither is observable: {@code cooldownTime} stops
- * counting down (it only matters as "above zero", and both paths agree there) and
- * {@code tickedGameTime} stops advancing. The second one is the trap: {@code tryMoveInItem} compares
- * the receiver's {@code tickedGameTime} against the pusher's to give a receiver that already ticked
- * this game tick one tick less cooldown. A frozen receiver would lose that tick forever, so
- * {@link #tickTime} answers "now" for a parked hopper - which is exactly what vanilla would have
- * written on every tick the hopper slept through.
+ * <p>A parked tick writes exactly the two fields vanilla writes on a tick where nothing moves: the
+ * cooldown is reset to zero and {@code tickedGameTime} moves to now. That second one matters because
+ * {@code tryMoveInItem} compares a receiver's tick time against the pusher's to give a receiver that
+ * already ticked this game tick one tick less cooldown, so a frozen value would shift every transfer
+ * into a sleeping hopper by one tick - and the answer has to be vanilla's at any ticker order, not just
+ * when the receiver happens to tick after the pusher.
  */
 public final class HopperPark {
 
@@ -150,18 +151,19 @@ public final class HopperPark {
      *
      * <p>A hopper that gets {@code true} must not read that container: the block entity behind it lives
      * in another region's chunk and its slots would be mutated from this thread, with the other region's
-     * comparator never told.
+     * comparator never told. Called from the two places a hopper resolves a container, so a dropper or a
+     * crafter - which share {@code getContainerAt} - keeps its own behaviour.
      *
      * @param level level the container is in
      * @param pos   position of the container
      * @param state block state at that position
      * @return {@code true} when the container is not this region's
      */
-    public static boolean foreignContainer(final Level level, final BlockPos pos, final BlockState state) {
+    public static boolean outsideRegion(final Level level, final BlockPos pos, final BlockState state) {
         if (owned(level, pos, state)) {
             return false;
         }
-        HopperParkMetrics.foreignContainer();
+        HopperParkMetrics.refusedPosition();
         return true;
     }
 
@@ -191,18 +193,6 @@ public final class HopperPark {
         data.tuff$rotateBlockEntityChanges();
     }
 
-    /**
-     * Answers what {@code tryMoveInItem} should compare for a hopper: its own tick time, or "now" for a
-     * hopper that stopped writing it.
-     *
-     * @param hopper the hopper, receiver or pusher
-     * @param level  level of the hopper
-     * @return the tick time vanilla would have written
-     */
-    public static long tickTime(final HopperBlockEntity hopper, final Level level) {
-        return hopper.tuff$parkState == TICKING ? hopper.tuff$tickedGameTime() : level.getRedstoneGameTime();
-    }
-
     private static boolean decide(final Level level, final BlockPos pos, final BlockState state, final HopperBlockEntity hopper) {
         if (level.isClientSide()) {
             return false;
@@ -219,9 +209,11 @@ public final class HopperPark {
         if (kind == TICKING) {
             return false;
         }
+        final long now = level.getRedstoneGameTime();
         hopper.tuff$parkState = kind;
-        hopper.tuff$parkStamp = level.getRedstoneGameTime();
-        HopperParkMetrics.park();
+        hopper.tuff$parkStamp = now;
+        hopper.tuff$idleTick(now);
+        HopperParkMetrics.park(kind);
         return true;
     }
 
@@ -248,19 +240,24 @@ public final class HopperPark {
         if (data.tuff$changedBlockEntity(pos.asLong())) {
             return wake(hopper, WakeReason.OWN);
         }
-        if (kind == PARKED_EMPTY) {
-            if (data.tuff$changedBlockEntity(BlockPos.asLong(pos.getX(), pos.getY() + 1, pos.getZ()))) {
-                return wake(hopper, WakeReason.SOURCE);
-            }
-        } else {
-            final Direction facing = state.getValue(HopperBlock.FACING);
-            if (data.tuff$changedBlockEntity(
-                BlockPos.asLong(pos.getX() + facing.getStepX(), pos.getY() + facing.getStepY(), pos.getZ() + facing.getStepZ())
-            )) {
-                return wake(hopper, WakeReason.DESTINATION);
-            }
+        final WakeReason watched = kind == PARKED_EMPTY ? WakeReason.SOURCE : WakeReason.DESTINATION;
+        if (data.tuff$changedBlockEntity(watchedPosition(pos, state, kind))) {
+            return wake(hopper, watched);
+        }
+        if (data.tuff$changedBlockEntity(hopper.tuff$parkWatch)) {
+            // the other half of a double chest: hopperPull marks only the half it took from
+            return wake(hopper, watched);
+        }
+        if (unparkable(level, hopper)) {
+            return wake(hopper, WakeReason.RULES);
+        }
+        if (HopperBlockEntity.getFullState(hopper) != (kind == PARKED_FULL ? HopperBlockEntity.HOPPER_IS_FULL : HopperBlockEntity.HOPPER_EMPTY)) {
+            // the slots moved without anybody telling us: a plugin writing through Container#setItem or the
+            // Bukkit inventory view does not call setChanged, so the state is re-read every parked tick
+            return wake(hopper, WakeReason.CONTENTS);
         }
         hopper.tuff$parkStamp = now;
+        hopper.tuff$idleTick(now);
         HopperParkMetrics.parkedTick(kind);
         return true;
     }
@@ -275,15 +272,7 @@ public final class HopperPark {
         if (hopper.cooldownTime > 0 || !state.getValue(HopperBlock.ENABLED)) {
             return TICKING;
         }
-        if (level.spigotConfig.hopperCheck > 1) {
-            return TICKING;
-        }
-        if (hopper.getLootTable() != null) {
-            // getFullState unpacks the table, which rewrites the whole inventory behind our back
-            return TICKING;
-        }
-        if (HopperInventorySearchEvent.getHandlerList().getRegisteredListeners().length != 0) {
-            // a plugin may hand vanilla a container that is not the block at that position
+        if (unparkable(level, hopper)) {
             return TICKING;
         }
         final int fullState = HopperBlockEntity.getFullState(hopper);
@@ -291,9 +280,32 @@ public final class HopperPark {
             return classifyFull(level, pos, state, hopper);
         }
         if (fullState == HopperBlockEntity.HOPPER_EMPTY) {
-            return classifyEmpty(level, pos);
+            return classifyEmpty(level, pos, hopper);
         }
         return TICKING;
+    }
+
+    /**
+     * Answers whether something outside the slots makes a park unsafe, re-checked on every parked tick
+     * because a plugin or a config reload can change it while hoppers sleep.
+     *
+     * @param level  level of the hopper
+     * @param hopper the hopper
+     * @return {@code true} when the hopper must not sleep
+     */
+    private static boolean unparkable(final Level level, final HopperBlockEntity hopper) {
+        // getFullState unpacks the table, which would rewrite the whole inventory behind our back
+        if (hopper.getLootTable() != null) {
+            return true;
+        }
+        // with an interval above one vanilla already puts the hopper to sleep on its own cooldown, and a
+        // park would move the tick at which it looks again
+        if (level.spigotConfig.hopperCheck > 1) {
+            return true;
+        }
+        // a plugin may hand vanilla a container that is not the block at that position, and vanilla sends
+        // that event on every tick a hopper looks for a container
+        return HopperInventorySearchEvent.getHandlerList().getRegisteredListeners().length != 0;
     }
 
     private static byte classifyFull(final Level level, final BlockPos pos, final BlockState state, final HopperBlockEntity hopper) {
@@ -312,10 +324,11 @@ public final class HopperPark {
         if (container == null || !HopperBlockEntity.isFullContainer(container, facing.getOpposite())) {
             return TICKING;
         }
+        hopper.tuff$parkWatch = partnerOf(destination, destinationState, pos);
         return PARKED_FULL;
     }
 
-    private static byte classifyEmpty(final Level level, final BlockPos pos) {
+    private static byte classifyEmpty(final Level level, final BlockPos pos, final HopperBlockEntity hopper) {
         final BlockPos source = pos.above();
         final BlockState sourceState = level.getBlockState(source);
         if (!sourceState.hasBlockEntity()) {
@@ -330,7 +343,32 @@ public final class HopperPark {
         if (container == null || !container.isEmpty()) {
             return TICKING;
         }
+        hopper.tuff$parkWatch = partnerOf(source, sourceState, pos);
         return PARKED_EMPTY;
+    }
+
+    /**
+     * Returns the second position a parked hopper has to watch: the other half of a connected chest, or
+     * its own position when the container cannot be paired.
+     *
+     * @param container position of the container
+     * @param state     block state of the container
+     * @param own       position of the hopper
+     * @return the extra position to watch, as a packed long
+     */
+    private static long partnerOf(final BlockPos container, final BlockState state, final BlockPos own) {
+        if (state.getBlock() instanceof ChestBlock && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+            return ChestBlock.getConnectedBlockPos(container, state).asLong();
+        }
+        return own.asLong();
+    }
+
+    private static long watchedPosition(final BlockPos pos, final BlockState state, final byte kind) {
+        if (kind == PARKED_EMPTY) {
+            return BlockPos.asLong(pos.getX(), pos.getY() + 1, pos.getZ());
+        }
+        final Direction facing = state.getValue(HopperBlock.FACING);
+        return BlockPos.asLong(pos.getX() + facing.getStepX(), pos.getY() + facing.getStepY(), pos.getZ() + facing.getStepZ());
     }
 
     private static boolean owned(final Level level, final BlockPos pos, final BlockState state) {

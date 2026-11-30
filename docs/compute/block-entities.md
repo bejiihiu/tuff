@@ -23,14 +23,18 @@ What a parked hopper does not skip: its ticker is still called by the region (so
 timer and the ticking-chunk check still happen), the block entity is still saved, and the comparator
 still reads the slots it has. Only the body is gone.
 
-Everything that could make vanilla do work instead is refused before the hopper is allowed to sleep:
+Everything that could make vanilla do work instead is refused before the hopper is allowed to sleep, and
+the same checks run again on every parked tick so a plugin or a config reload cannot slip under a
+sleeping hopper:
 
 - the hopper is on a cooldown - the countdown is state vanilla would still advance;
 - the hopper is switched off by redstone - it is not ticked at all, and being switched on is a block
   update;
-- the hopper holds a loot table - reading its state unpacks the whole table;
+- the hopper holds a loot table - reading its state unpacks the whole table (an empty hopper's source
+  container is a loot container too, and `isEmpty()` on one unpacks it; vanilla would unpack it in the
+  same tick, so the park only moves that work, it does not add or drop it);
 - a plugin listens for `HopperInventorySearchEvent` - it may hand vanilla a container that is not the
-  block at that position;
+  block at that position, and it gets that event on every tick a hopper looks for a container;
 - the destination is not a block entity container - a composter has no block entity to be notified, and
   an entity container (a hopper minecart) costs an entity lookup and the level random;
 - the source is not a block entity container - a hopper over air reads item entities every tick, and an
@@ -42,32 +46,46 @@ Everything that could make vanilla do work instead is refused before the hopper 
 
 The region records the positions whose contents changed (`Level.blockEntityChanged`) and the positions
 whose block changed (`LevelChunk.setBlockState`) and keeps them for the tick that is running and the
-tick after it. A parked hopper looks at the three positions it depends on - its own, its destination
-and its source - and runs its vanilla tick in the tick it notices.
+tick after it. A parked hopper looks at four things and runs its vanilla tick in the tick it notices
+any of them:
+
+- its own position and its own slots. Most mutations go through `setChanged` and land in the change
+  list - a hopper pushing or pulling, a player moving an item in a menu, a loot table being unpacked -
+  but not all of them do: `HopperBlockEntity.setItem` is overridden without `setChanged`, and
+  `CraftInventory#setItem` does not add one, so a sorting plugin writing through `Container#setItem` or
+  through `Bukkit.getInventory()` moves an item with no notification at all. That is why the slot state
+  itself is re-read on every parked tick: five slot reads, against the container lookup, the is-full
+  scan and the pull loop vanilla would have run;
+- the destination (or the source for an empty hopper), plus the other half of a connected chest:
+  `hopperPull` marks only the half it took from, so a double chest needs both positions;
+- a block change on any of those positions, which is how a redstone switch, a placed or broken chest and
+  a facing change arrive;
+- the rules: a loot table attached while the hopper slept, a `ticks-per.hopper-check` above one, or a
+  plugin registering a listener for the container search. Those are re-checked on every parked tick, not
+  only when the park starts, because a plugin or a config reload can change them under a sleeping hopper.
 
 Two ticks of history, not one, because a hopper that already had its turn in a tick must still see a
 change made later in that same tick: the hopper above pushes down into a sleeping hopper after that
 hopper's turn has passed, and without the second tick it would never learn about the item.
 
-Every inventory mutation in the game funnels through `Level.blockEntityChanged` - a hopper pushing or
-pulling, a player moving an item in a menu, a double chest writing both halves, a loot table being
-unpacked - so there is no mutation that can miss this. An item dropped into the hopper block wakes it
-from `entityInside` before the hopper's own tick would run.
+An item dropped into the hopper block wakes the hopper from `entityInside` before the hopper's own tick
+would run.
 
 A hopper that was not ticked for a whole region tick - its chunk stopped being a ticking chunk, or the
 region was rebuilt - wakes and revalidates, because the change list it would have read is gone by then.
 
-## Two values that stop matching vanilla
+## The two fields an idle tick writes
 
-Neither is observable by a player, a comparator or another hopper:
+A parked tick writes exactly what vanilla writes on a tick where nothing moves: `cooldownTime` is reset
+to zero (vanilla decrements, then resets it because it is not on a cooldown) and `tickedGameTime` moves
+to now. The second one is not cosmetic. `tryMoveInItem` compares the receiver's `tickedGameTime`
+against the pusher's to give a receiver that already ticked this game tick one tick less cooldown, so a
+frozen value would make every transfer into a sleeping hopper one tick slower - but only when the
+pusher's turn comes first, which is exactly the ticker order a farm built in one direction has. Writing
+the two fields makes the answer vanilla's at any order, and it also means the two values save and load
+the same way.
 
-- `cooldownTime` stops counting down while the hopper sleeps. Only "above zero" matters to vanilla, and
-  both paths agree on that; the raw value is what `/data get block` would show.
-- `tickedGameTime` stops advancing. It is written on every vanilla tick and read in one place:
-  `tryMoveInItem` compares the receiver's value against the pusher's to give a receiver that already
-  ticked this game tick one tick less cooldown. A frozen receiver would lose that tick forever and every
-  transfer into it would be one tick slower, so the comparison asks for "now" when the hopper is asleep.
-  That is exactly what vanilla would have written on every tick it slept through.
+`/data get block` on a sleeping hopper therefore shows a normal idle tick: `TransferCooldown: 0`.
 
 ## The region rule
 
@@ -83,15 +101,26 @@ ticking; otherwise the read is refused, counted, and the hopper behaves as if th
 there. A chest half is checked together with its partner, because a double chest is read through both
 block entities.
 
+The rule is the hopper's: it sits in the two places a hopper resolves a container, not in the shared
+`getContainerAt` helper, so a dropper and a crafter keep exactly the behaviour they had - they still
+read a container across the border, with the same pre-existing thread-safety hole this rule closes for
+hoppers only.
+
 Consequences worth knowing:
 
 - a hopper whose destination is in another region does not push into it. It keeps ticking; nothing is
-  lost, the items stay in the hopper;
+  lost, the items stay in the hopper, and `foreign position(s) refused` counts the decisions;
 - the block state at the search position is still read before the refusal, exactly as vanilla reads it,
   and it is an immutable value;
-- the source of a hopper is in the hopper's own chunk by construction, so the pull side is not affected;
-- an entity container (a hopper minecart) at a border is not covered: that read happens inside
-  `getEntitiesOfClass`, which throws for a foreign area in vanilla as well and is left alone here.
+- the source of a hopper is in the hopper's own chunk in X and Z, so the pull side is only refused for
+  one case: a double chest that spans the border, where the far half is another region's;
+- a refused position does not fire `HopperInventorySearchEvent`: vanilla would announce the container it
+  found, and there is no container to announce because the lookup stopped before reading it. A plugin
+  that listens for that event and looks at a border position sees one event fewer, not a `null`
+  inventory;
+- an entity container (a hopper minecart) at a border is not covered. `Level.getEntitiesOfClass` has no
+  ownership check of its own (unlike `Level.getEntities`), but the guard refuses the position before the
+  entity fallback is reached, so a hopper never gets that far; a dropper can, and did before this build.
 
 ## Configuration
 
@@ -99,23 +128,25 @@ None. The feature is on, and the numbers it reads are the ones a server already 
 `ticks-per.hopper-transfer` and `ticks-per.hopper-check` from `spigot.yml`, through the same
 `SpigotWorldConfig` the vanilla tick reads. The park does not touch `hopper-amount`,
 `hopper-can-load-chunks` or the Paper hopper settings: `hopper-can-load-chunks: true` is handled by the
-region rule, which refuses the foreign container either way.
+region rule, which refuses the foreign position either way.
 
 ## Observability
 
 `/tuff compute consumers` prints one line under the consumer table:
 
 ```
-  hopper park: N park(s) entered, N tick(s) skipped (N full, N empty), N wake-up(s) (N destination, ...), N foreign container(s) refused, N hook failure(s)
+  hopper park: N park(s) entered, N tick(s) skipped (N full, N empty), N wake-up(s) (N destination, ...), N foreign position(s) refused, N hook failure(s)
 ```
 
 `tick(s) skipped` split by park is the size of the win: a farm of full hoppers over full chests should
-show almost every tick skipped, a working chain almost none. `wake-up(s)` breaks down by what moved -
-the hopper's own slots, the source, the destination, redstone, an item that landed in it, or a tick gap
-- and a wake that keeps firing means the park is churning instead of sleeping. `foreign container(s)
-refused` counts reads the region rule refused; anything but zero on a server with hoppers at region
-borders means the rule is doing its job, and the same counter above zero with a single region is a bug.
-`hook failure(s)` must stay at zero: a throw out of a block entity ticker loses the hopper with its
+show almost every tick skipped, a working chain almost none. The tick a hopper enters a park on is
+counted in both numbers, so `tick(s) skipped` is the real total and not the total minus `park(s)`.
+`wake-up(s)` breaks down by what moved - the hopper's own slots, the source, the destination, redstone,
+an item that landed in it, a tick gap, a contents re-read or a rule that changed - and a wake that keeps
+firing means the park is churning instead of sleeping. `foreign position(s) refused` counts positions a
+hopper was not allowed to look at: the count is of refusals, so a position in another region counts
+whether or not a container is actually there, and anything above zero on a single-region server is a
+bug. `hook failure(s)` must stay at zero: a throw out of a block entity ticker loses the hopper with its
 contents, so the hook catches everything and falls back to the vanilla tick.
 
 ## What this build does not do
@@ -131,13 +162,19 @@ furnace does park, because the hopper is the one doing the reading.
 
 Two gates in `tuff-server`, both in `kz.bejiihiu.tuff.async.blockentity`:
 
-- the farm: a chain over a chest that runs dry, a full hopper over a full chest, a full hopper over a
-  full furnace, a hopper pushing sideways into a sleeping hopper, a hopper whose destination is in the
-  next chunk, and a hopper over air, ticked four hundred times twice - once on the vanilla body and once
-  behind the park - comparing the serialized slots of every container, the cooldown class of every
-  hopper, the change notifications and the comparator notifications after every tick;
-- the guards: one case per row of the tables above, plus one case per wake channel, plus a border
-  hopper that must not move a foreign chest and the same setup one chunk over that must transfer.
+- the farm: a chain whose sink is a double chest and whose source chest runs dry, a full hopper over a
+  full chest, a full hopper over a full double chest, a full hopper over a full furnace, two sideways
+  pushes into a sleeping hopper - one with the receiver ticking first, one with the pusher first - a
+  hopper whose destination is in the next chunk and a hopper over air. It is ticked four hundred times
+  twice, once on the vanilla body and once behind the park, and compares the serialized slots of every
+  container, the cooldown class of every hopper after every ticker step (not only at the end of the
+  tick, which cannot see the difference), the change notifications and the comparator notifications;
+- the guards: one case per row of the tables above, one case per wake channel, a double chest whose far
+  half is freed by a pull, a plugin writing through `Container#setItem` and through the Bukkit inventory
+  view with no `setChanged` at all, a listener for the container search that appears under a sleeping
+  hopper, a border hopper that must not move a foreign chest and the same setup one chunk over that must
+  transfer.
 
-The parity gate also pins the `tickedGameTime` trap: the sideways push into a sleeping hopper gives it a
-cooldown of seven, not eight.
+The parity gate pins the `tickedGameTime` trap in both ticker orders: a push into a sleeping hopper gives
+it a cooldown of seven when the receiver already ticked this game tick and eight when its turn is still
+ahead, exactly what vanilla gives it.
