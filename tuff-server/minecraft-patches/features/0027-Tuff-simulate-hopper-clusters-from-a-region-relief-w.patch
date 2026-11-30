@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: xs <bungeepithub@gmail.com>
+Date: Mon, 30 Nov 2026 12:11:39 +0500
+Subject: [PATCH] Tuff: simulate hopper clusters from a region relief window
+
+
+diff --git a/io/papermc/paper/threadedregions/RegionizedWorldData.java b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+index 79354cc18d3e11102cfb84ea09c9b76e24483d53..d36fa780dbe6765df2ca1fe07793b55e1e61acdb 100644
+--- a/io/papermc/paper/threadedregions/RegionizedWorldData.java
++++ b/io/papermc/paper/threadedregions/RegionizedWorldData.java
+@@ -372,6 +372,10 @@ public final class RegionizedWorldData {
+ 
+     public void tuff$noteBlockEntityChange(final long position) {
+         this.tuff$changedBlockEntities.add(position);
++        // the cluster fingerprint needs the change to stay visible for a whole horizon, not one tick
++        if (!this.tuff$watchedBlockEntities.isEmpty() && this.tuff$watchedBlockEntities.contains(position)) {
++            this.tuff$blockEntityEpochs.addTo(position, 1L);
++        }
+     }
+ 
+     public void tuff$rotateBlockEntityChanges() {
+@@ -380,6 +384,35 @@ public final class RegionizedWorldData {
+         this.tuff$changedBlockEntitiesBefore = this.tuff$changedBlockEntities;
+         this.tuff$changedBlockEntities = before;
+     }
++
++    // Tuff start - hopper cluster fingerprint
++    // a watched position keeps a monotonic counter instead of a one-tick set: an ordered timeline lives
++    // for a whole horizon, so "changed since the snapshot" has to survive the rotation above
++    private final it.unimi.dsi.fastutil.longs.LongOpenHashSet tuff$watchedBlockEntities = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
++    private final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap tuff$blockEntityEpochs = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
++    private Object tuff$blockEntityClusters;
++
++    public void tuff$watchBlockEntity(final long position) {
++        this.tuff$watchedBlockEntities.add(position);
++    }
++
++    public void tuff$clearWatchedBlockEntities() {
++        this.tuff$watchedBlockEntities.clear();
++        this.tuff$blockEntityEpochs.clear();
++    }
++
++    public long tuff$blockEntityEpoch(final long position) {
++        return this.tuff$blockEntityEpochs.get(position);
++    }
++
++    public Object tuff$blockEntityClusters() {
++        return this.tuff$blockEntityClusters;
++    }
++
++    public void tuff$blockEntityClusters(final Object clusters) {
++        this.tuff$blockEntityClusters = clusters;
++    }
++    // Tuff end - hopper cluster fingerprint
+     // Tuff end - block entity park
+ 
+     // time
+diff --git a/net/minecraft/world/level/block/entity/HopperBlockEntity.java b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
+index a9b680b8b90c9097acd890309586c1a5546acacb..8690826894d8692b0f07813d0678bcfca5a63ec2 100644
+--- a/net/minecraft/world/level/block/entity/HopperBlockEntity.java
++++ b/net/minecraft/world/level/block/entity/HopperBlockEntity.java
+@@ -148,12 +148,36 @@ public class HopperBlockEntity extends RandomizableContainerBlockEntity implemen
+         this.cooldownTime = 0;
+         this.tickedGameTime = gameTime;
+     }
++
++    // the two fields a timeline tick writes, in the same shape vanilla writes them
++    public void tuff$timelineState(final int cooldown, final long gameTime) {
++        this.cooldownTime = cooldown;
++        this.tickedGameTime = gameTime;
++    }
++
++    public long tuff$tickedGameTime() {
++        return this.tickedGameTime;
++    }
++
++    // vanilla suppresses the setChanged side of setItem and calls it later, at the point the transfer
++    // actually reaches; the timeline replays the same sequence, so it needs the same suppression
++    public static void tuff$setSlotSilently(final Container container, final int slot, final ItemStack itemStack) {
++        IGNORE_TILE_UPDATES.set(Boolean.TRUE);
++        try {
++            container.setItem(slot, itemStack);
++        } finally {
++            IGNORE_TILE_UPDATES.set(Boolean.FALSE);
++        }
++    }
+     // Tuff end - block entity park
+ 
+     public static void pushItemsTick(final Level level, final BlockPos pos, final BlockState state, final HopperBlockEntity entity) {
+         if (kz.bejiihiu.tuff.async.blockentity.HopperPark.skipTick(level, pos, state, entity)) { // Tuff - block entity park
+             return;
+         }
++        if (kz.bejiihiu.tuff.async.blockentity.BlockEntityClusters.tick(level, pos, state, entity)) { // Tuff - hopper clusters
++            return;
++        }
+         pushItemsTickVanilla(level, pos, state, entity);
+     }
+ 

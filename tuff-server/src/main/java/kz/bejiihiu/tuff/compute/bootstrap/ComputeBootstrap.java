@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import kz.bejiihiu.tuff.api.compute.TuffCompute;
+import kz.bejiihiu.tuff.async.blockentity.BlockEntityClusters;
 import kz.bejiihiu.tuff.bstats.BstatsBootstrap;
 import kz.bejiihiu.tuff.compute.AsyncComputeScheduler;
 import kz.bejiihiu.tuff.compute.ComputeSettings;
@@ -568,12 +569,13 @@ public final class ComputeBootstrap {
         final ReliefTrigger trigger = new ReliefTrigger(settings);
         reliefTrigger = trigger;
         TickObservers.addListener(trigger);
+        BlockEntityClusters.registerRelief(trigger);
         LOGGER.info("Tuff compute: region relief trigger armed (overrun {} ms, enter {}, exit {}, cooldown {} s, "
                 + "{} window(s) per {} s)",
             settings.overrun().toMillis(), settings.enterOverruns(), settings.exitCalm(),
             settings.cooldown().toSeconds(), settings.maxWindows(), settings.rateWindow().toSeconds());
-        LOGGER.info("Tuff compute: no built-in work unit exists; a subsystem has to register one before a window "
-            + "does anything");
+        LOGGER.info("Tuff compute: the hopper cluster planner is the registered work unit; a window with no data "
+            + "does nothing until a region reports overruns");
     }
 
     private static void stopReliefTrigger() {
